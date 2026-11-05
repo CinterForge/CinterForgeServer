@@ -1,2 +1,3 @@
-# CinterForgeServer
-CinterFogre Production Python Server
+# CinterForge
+CinterForge main repository.  CinterForgeDesktop and build system
+Coming soon!

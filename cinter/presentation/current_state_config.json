@@ -1,0 +1,170 @@
+{
+  "schema": "cinterforge.if.presentation.v1",
+  "documentation": {
+    "purpose": "Human-editable presentation configuration. Unknown fields are ignored by the viewer.",
+    "paths": "Keep asset paths relative to the staged STORY viewer; never store machine-specific absolute paths.",
+    "agents": "Controls presentation order and portrait references for Player, Agatha, and the specialist agents.",
+    "map_categories": "Defines the first row of Map palette tabs.",
+    "map_context_controls": "Maps each first-row category to the controls shown in the second row.",
+    "defaults": "default_theme, default_stage, default_agent, and default_map_category select initial UI state only.",
+    "strings": "Dictionary for viewer-owned UI strings added by the Interactive Fiction presentation."
+  },
+  "default_theme": "dark",
+  "default_stage": "graph",
+  "default_agent": "Player",
+  "agents": [
+    {
+      "name": "Player",
+      "portrait": "../Thumbnails/Agents/player.png"
+    },
+    {
+      "name": "Agatha",
+      "portrait": "../Thumbnails/Agents/agatha.png"
+    },
+    {
+      "name": "Perot",
+      "portrait": "../Thumbnails/Agents/perot.png"
+    },
+    {
+      "name": "Holmes",
+      "portrait": "../Thumbnails/Agents/holmes.png"
+    },
+    {
+      "name": "Watson",
+      "portrait": "../Thumbnails/Agents/watson.png"
+    }
+  ],
+  "map_categories": [
+    {
+      "key": "floors",
+      "label": "Floors"
+    },
+    {
+      "key": "3d",
+      "label": "3D"
+    },
+    {
+      "key": "agents",
+      "label": "Agents"
+    },
+    {
+      "key": "complications",
+      "label": "Complications"
+    }
+  ],
+  "map_context_controls": {
+    "floors": [
+      "map-section-buttons"
+    ],
+    "3d": [
+      "map-mode-chess",
+      "map-mode-diagram"
+    ],
+    "agents": [
+      "map-mode-player",
+      "map-mode-agatha",
+      "map-mode-perot",
+      "map-mode-holmes",
+      "map-mode-watson"
+    ],
+    "complications": [
+      "map-room-labels",
+      "map-character-labels",
+      "map-agent-floor",
+      "map-connections"
+    ]
+  },
+  "default_map_category": "3d",
+  "strings": {
+    "run_time_label": "Time",
+    "solution_panel_label": "Solution",
+    "solution_empty": "No preloaded solution. Agents must discover it.",
+    "solutions_loaded_label": "Solutions loaded",
+    "solution_requires_label": "Requires",
+    "solution_at_label": "At",
+    "solution_when_label": "When",
+    "solution_do_label": "Do",
+    "puzzle_actuation": "Use a Control",
+    "puzzle_banking": "Store Things",
+    "puzzle_break_barrier": "Break Through",
+    "puzzle_capture": "Catch Something",
+    "puzzle_climb": "Climb Up",
+    "puzzle_consumption": "Eat or Drink to Change",
+    "puzzle_containment": "Put Something Inside",
+    "puzzle_creature_blocker": "Get Past a Creature",
+    "puzzle_darkness": "Need Light",
+    "puzzle_dig": "Dig Something Up",
+    "puzzle_environment_change": "Change the Area",
+    "puzzle_exchange": "Trade Something",
+    "puzzle_explosive": "Set Off an Explosion",
+    "puzzle_force_open": "Force It Open",
+    "puzzle_growth": "Grow Something",
+    "puzzle_helper_command": "Tell a Helper What to Do",
+    "puzzle_ignition": "Light Something",
+    "puzzle_liquid_transport": "Carry Liquid",
+    "puzzle_lock": "Unlock Something",
+    "puzzle_lubrication": "Unstick Something",
+    "puzzle_magic_word": "Say a Magic Word",
+    "puzzle_pacify": "Calm a Creature",
+    "puzzle_payment": "Pay Someone",
+    "puzzle_placement": "Put It in the Right Place",
+    "puzzle_pressure": "Pump Something Up",
+    "puzzle_protection": "Protect Yourself",
+    "puzzle_reading": "Read and Learn",
+    "puzzle_retrieval": "Get Something Out",
+    "puzzle_reveal": "Find Something Hidden",
+    "puzzle_ritual": "Do the Steps in Order",
+    "puzzle_state_machine": "Set the Controls",
+    "puzzle_tether": "Tie Something Down",
+    "puzzle_transformation": "Change Something",
+    "puzzle_transport": "Use Transportation",
+    "puzzle_type_discovery": "Find Things",
+    "puzzle_type_traversal": "Get There",
+    "puzzle_type_access": "Get Through",
+    "puzzle_type_light": "Need Light",
+    "puzzle_type_power": "Turn It On",
+    "puzzle_type_acquisition": "Get Something",
+    "puzzle_type_containment": "Put / Carry Things",
+    "puzzle_type_exchange_value": "Trade / Pay",
+    "puzzle_type_character": "Deal With Someone",
+    "puzzle_type_device": "Use Something",
+    "puzzle_type_resource": "Use Supplies",
+    "puzzle_type_transformation": "Change Something",
+    "puzzle_type_combat_hazard": "Fight / Danger",
+    "puzzle_type_information": "Learn Something",
+    "puzzle_type_sequence_state": "Do Things in Order",
+    "puzzle_type_general": "Other Puzzle",
+    "puzzle_group_discovery": "Find Something",
+    "puzzle_group_access": "Get Through",
+    "puzzle_group_darkness": "Need Light",
+    "puzzle_group_prerequisite": "Need Something First",
+    "puzzle_group_character": "Someone's in the Way",
+    "puzzle_group_hazard": "Danger / Obstacle",
+    "puzzle_group_conditional": "Special Way Through",
+    "puzzle_group_navigation": "Find the Way",
+    "puzzle_group_other": "Other Puzzle",
+    "puzzle_guarded_item": "Get a Guarded Item",
+    "run_mode_play": "Play",
+    "run_mode_solve": "Solve",
+    "run_mode_play_title": "Play the verified solution from the beginning",
+    "run_mode_solve_title": "Let Agatha and the specialists solve autonomously",
+    "run_mode_play_status": "PLAY",
+    "run_mode_solve_status": "SOLVE",
+    "player_welcome": "Welcome to CinterForge Interactive Fiction Player. You have loaded “{story}”.",
+    "run_mode_pause": "Pause",
+    "active_game_title": "Active Interactive Fiction game",
+    "room_browser_loading": "Rooms",
+    "room_browser_unavailable": "Unified spatial scene unavailable",
+    "room_browser_title": "Room Browser",
+    "canonical_room_id": "Canonical room ID",
+    "game_label": "Game",
+    "world_xyz_label": "World XYZ",
+    "group_label": "Group",
+    "game_cca_agent": "CCA — Agatha",
+    "game_zork1_agent": "Zork I — Holmes",
+    "game_zork2_agent": "Zork II — Perot",
+    "game_zork3_agent": "Zork III — Watson",
+    "active_game_status": "Active",
+    "spatial_edit_failed": "Spatial edit failed"
+  }
+}

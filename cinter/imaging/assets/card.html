@@ -1,0 +1,164 @@
+<html>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+
+    <head>
+        <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+        <title>Babylon Template</title>
+
+        <style>
+            html, body {
+                overflow: hidden;
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                padding: 0;
+            }
+            #renderCanvas {
+                width: 100%;
+                height: 100%;
+                touch-action: none;
+            }
+        </style>
+
+    <script src="https://cdn.babylonjs.com/babylon.js"></script>
+<script src="https://cdn.babylonjs.com/materialsLibrary/babylonjs.materials.min.js"></script>
+<script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script>
+<script src="https://cdn.babylonjs.com/postProcessesLibrary/babylonjs.postProcess.min.js"></script>
+<script src="https://cdn.babylonjs.com/proceduralTexturesLibrary/babylonjs.proceduralTextures.min.js"></script>
+<script src="https://cdn.babylonjs.com/serializers/babylonjs.serializers.min.js"></script>
+<script src="https://cdn.babylonjs.com/gui/babylon.gui.min.js"></script>
+<script src="https://cdn.babylonjs.com/inspector/babylon.inspector.bundle.js"></script>
+<script src="https://cdn.babylonjs.com/viewer/babylon.viewer.js"></script>
+<script>
+    var getJSON = function(url, callback) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.responseType = 'json';
+    xhr.onload = function() {
+      var status = xhr.status;
+      if (status === 200) {
+        callback(null, xhr.response);
+      } else {
+        callback(status, xhr.response);
+      }
+    };
+    xhr.send();
+};
+</script>
+    </head>
+
+   <body>
+
+	<canvas id="renderCanvas"></canvas>
+
+	<script>
+
+        const canvas = document.getElementById("renderCanvas"); // Get the canvas element
+        const engine = new BABYLON.Engine(canvas, true); // Generate the BABYLON 3D engine
+        const createScene = function () {
+            
+            // Creates a basic Babylon Scene object
+            const scene = new BABYLON.Scene(engine);
+            // Creates and positions a free camera
+            const camera = new BABYLON.ArcRotateCamera("camera1", 
+                0, 0, 3, new BABYLON.Vector3(0, -1, -10), scene);
+            // Targets the camera to scene origin
+            camera.setTarget(BABYLON.Vector3.Zero());
+            // This attaches the camera to the canvas
+            camera.attachControl(canvas, true);
+            // Creates a light, aiming 0,1,0 - to the sky
+            const light = new BABYLON.HemisphericLight("light", 
+                new BABYLON.Vector3(0, 1, 0), scene);
+            // Dim the light a small amount - 0 to 1
+            light.intensity = 0.7;
+            var registry_url = "https://ucreg.io/reg/"
+            var card_requested = "MAGI.2025.WIZC.ANYDFT.001.1"
+            //https://ucreg.io/uci/?0/129771/MAGI.2025.WIZC.ANYDFT.001.1.jpg
+            if(location.href.indexOf("?") != -1) {
+                 card_requested = location.href.split("?")[1]
+            }
+            
+
+            var card_parts = card_requested.split(".")
+
+            
+            var gltf_path = registry_url + card_parts[0] + "/"+ card_parts[1] + "/"+ card_parts[2] + "/"+ card_parts[3] + "/"
+            var gltf_file = card_parts[0] + "."+ card_parts[1] + "."+ card_parts[2] + "."+ card_parts[3] + ".gltf"
+            var image_file = card_requested
+             // console.log(scene.meshes[0])
+            var num_vertex_buffers = 7
+            var num_built_in_images = 2
+            var image_index = 0
+            var offset = 0
+            var length = 0
+            var texture_url = "https://ucreg.io/uci/?"
+            var gltf_json;
+            var card_index = 2
+
+            BABYLON.SceneLoader.Append(gltf_path, gltf_file, scene, (scene) => {
+              // console.log('Equal:', this.scene === scene); // Result: true
+                
+                var assetsManager = new BABYLON.AssetsManager(scene);
+                getJSON(gltf_path + gltf_file,
+                function(err, gltf) {
+                if (err !== null) {
+                    console.log(err)
+                } else {
+                    // console.log(gltf)
+                    gltf_json = gltf
+                    if(card_parts.length == 4) {
+                        //set
+                        texture_url_2 = texture_url + gltf.images[card_index].uri
+                        scene.materials[0].albedoTexture = new BABYLON.Texture(texture_url_2, scene, false, false);
+                        setInterval(function() {
+                            texture_url_2 = texture_url + gltf.images[card_index].uri
+                            var textureTask = assetsManager.addTextureTask("tex_request",texture_url_2, false, false);
+                            textureTask.onSuccess = function (task) {
+                                scene.materials[0].albedoTexture = task.texture;
+                            
+                            }
+                            assetsManager.useDefaultLoadingScreen = false;
+                            assetsManager.load();
+                            // scene.materials[0].albedoTexture = new BABYLON.Texture(texture_url_2, scene, false, false);
+                            card_index = card_index + 1
+                            if(card_index > gltf.images.length) {
+                                card_index = 2
+                            }
+                        }, 3000);
+                    } else {
+                        //Single card
+                        console.log(image_file)
+                        for(image_index = 0; image_index < gltf.images.length;image_index++) {
+                            // console.log(gltf.images[image_index])
+                            if(gltf.images[image_index].uri.includes(image_file)) {
+                                texture_url_2 = texture_url + gltf.images[image_index].uri
+                                scene.materials[0].albedoTexture = new BABYLON.Texture(texture_url_2, scene, false, false);
+                            }
+                        }
+                    }
+                }
+                });
+                // console.log( scene.images)
+                
+                // scene.materials[1].albedoTexture = new BABYLON.Texture('https://ucreg.io/apple-touch-icon.png', scene);
+                const {min, max} = scene.getWorldExtends();
+                const center = min.add(max).scale(0.5);
+                camera.setTarget(center)
+            });
+            return scene;
+        };
+        const scene = createScene(); //Call the createScene function
+        // Register a render loop to repeatedly render the scene
+        engine.runRenderLoop(function () {
+                scene.render();
+        });
+        // Watch for browser/canvas resize events
+        window.addEventListener("resize", function () {
+                engine.resize();
+        });
+	</script>
+
+   </body>
+
+</html>

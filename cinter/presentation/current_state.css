@@ -1,0 +1,2090 @@
+/*
+ * CinterForge Interactive Fiction presentation theme
+ * ==================================================
+ *
+ * This stylesheet owns presentation only: Photoshop-inspired panel chrome,
+ * responsive layout, semantic light/dark colors, map controls, Session styling,
+ * and CR80 card geometry. Solver state and story semantics do not belong here.
+ *
+ * CR80 cards must always preserve the exact 85.60 / 53.98 aspect ratio and
+ * scale uniformly. Theme changes may alter colors, never card geometry.
+ */
+
+:root {
+    --top: 70px;
+    --bottom: 72px;
+    --left: 300px;
+    --right: 390px;
+    --blue: #2675c9;
+    --surface: #e9e9e9;
+    --ink: #202020;
+    --soft-surface: #f4f4f4;
+    --muted: #5e5e5e;
+    --border: #a9a9a9;
+    --panel-line: #c9c9c9;
+    --panel: #f7f7f7;
+    --tab-strip: #d6d6d6;
+    --tab-face: #c7c7c7;
+    --tab-active: #f2f2f2;
+    --tab-hover: #dddddd;
+    --tab-edge: #9b9b9b;
+    --map-control-surface: rgba(214,214,214,.96);
+    --map-button-surface: #c7c7c7;
+    --room-accent: #7e22ce;
+    --room-accent-readable: #6b21a8;
+    --agent-accent: #2563eb;
+    --object-accent: #d97706;
+    --session-human: #15803d;
+    --session-game: #b45309;
+    --session-perot: #6d28d9;
+    --session-holmes: #be185d;
+    --session-watson: #0f766e;
+    --card-title-on-accent: #111827;
+    --success: #15803d;
+    --danger: #b91c1c;
+    --danger-soft: #fca5a5;
+    --player: #1677ff;
+    --footer-text: #334155;
+    --footer-response: #475569;
+    --fixed-light-ink: #334155;
+    --fixed-light-surface: #f8fafc;
+    --fixed-on-art: #fff;
+}
+
+body.dark-ui {
+    --surface: #323232;
+    --ink: #f0f0f0;
+    --soft-surface: #3a3a3a;
+    --muted: #cbd5e1;
+    --border: #1f1f1f;
+    --panel-line: #4c4c4c;
+    --panel: #3f3f3f;
+    --tab-strip: #252525;
+    --tab-face: #383838;
+    --tab-active: #535353;
+    --tab-hover: #454545;
+    --tab-edge: #1d1d1d;
+    --map-control-surface: rgba(37,37,37,.96);
+    --map-button-surface: #383838;
+    --room-accent: #c084fc;
+    --room-accent-readable: #d8b4fe;
+    --agent-accent: #60a5fa;
+    --object-accent: #fbbf24;
+    --session-human: #4ade80;
+    --session-game: #fbbf24;
+    --session-perot: #c4b5fd;
+    --session-holmes: #f9a8d4;
+    --session-watson: #5eead4;
+    --card-title-on-accent: #0b0f14;
+    --success: #4ade80;
+    --danger: #fca5a5;
+    --danger-soft: #fecaca;
+    --player: #60a5fa;
+    --footer-text: #cbd5e1;
+    --footer-response: #e2e8f0;
+    --fixed-light-ink: #334155;
+    --fixed-light-surface: #f8fafc;
+    --fixed-on-art: #fff;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+}
+
+/* Photoshop-inspired panel tabs: compact square-edged chrome with a clearly
+   raised active tab. These are visual conventions only; no docking behavior. */
+
+#stage-tabs,#properties-tabs,#inventory-tabs,#property-subtabs,#session-agent-tabs,.learning-source-tabs {
+    background: var(--tab-strip);
+}
+
+#stage-tabs {
+    position: fixed;
+    z-index: 60;
+    left: 0;
+    right: 0;
+    top: 38px;
+    height: 32px;
+    border-bottom: 1px solid var(--tab-edge);
+    display: flex;
+    justify-content: center;
+    gap: 1px;
+    padding: 4px 4px 0;
+}
+
+.stage-tab,.property-tab,.inventory-tab,.subtype-tab,.session-agent-tab,.learning-source-tab,.map-control {
+    border: 1px solid var(--tab-edge);
+    border-bottom-color: #777;
+    background: var(--tab-face);
+    color: var(--muted);
+    border-radius: 0;
+    padding: 4px 9px;
+    font: 600 11px/1.15 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+    text-align: center;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14);
+}
+
+.stage-tab:hover,.property-tab:hover,.inventory-tab:hover,.subtype-tab:hover,.session-agent-tab:hover,.learning-source-tab:hover,.map-control:hover {
+    background: var(--tab-hover);
+    color: var(--ink);
+}
+
+.stage-tab.active,.property-tab.active,.inventory-tab.active,.subtype-tab.active,.session-agent-tab.active,.learning-source-tab.active,.map-control.active {
+    background: var(--tab-active);
+    color: var(--ink);
+    border-bottom-color: var(--tab-active);
+    box-shadow: inset 0 2px 0 var(--blue);
+    text-decoration: none;
+}
+
+.stage-tab {
+    min-width: 92px;
+    padding: 4px 18px;
+}
+
+.stage-tab.active {
+    color: var(--ink);
+}
+
+#top-status-bar {
+    position: fixed;
+    z-index: 50;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: var(--top);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 1px 3px rgba(0,0,0,.18);
+    color: var(--blue);
+    font: 600 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+}
+
+#top-progress-status {
+    position: absolute;
+    left: 12px;
+    top: 17px;
+    transform: translateY(-50%);
+    font-weight: 700;
+}
+
+#top-objects-progress {
+    color: var(--session-human);
+}
+
+#top-rooms-progress {
+    color: var(--room-accent-readable);
+}
+
+#story-title {
+    position: absolute;
+    left: 50%;
+    top: 17px;
+    transform: translate(-50%,-50%);
+    color: var(--ink);
+    font-size: 17px;
+    font-weight: 700;
+    white-space: nowrap;
+    max-width: 46%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#top-current-room {
+    position: absolute;
+    right: 12px;
+    top: 17px;
+    transform: translateY(-50%);
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+}
+
+#traversal-pause,#generate-cards,.run-mode-control {
+    border: 1px solid var(--tab-edge);
+    background: var(--tab-face);
+    color: var(--ink);
+    border-radius: 2px;
+    padding: 3px 10px;
+    font: 700 11px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    cursor: pointer;
+}
+
+#generate-cards:disabled,#traversal-pause:disabled,.run-mode-control:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+
+.run-mode-control.active {
+ outline: 1px solid currentColor;
+ outline-offset: -2px;
+}
+#traversal-pause[data-paused="true"] {
+    box-shadow: inset 0 2px 0 #3aa655;
+}
+
+#top-run-time-progress {
+    color: var(--session-human);
+    min-width: 72px;
+    text-align: left;
+    white-space: nowrap;
+}
+
+#left-column,#right-column {
+    position: fixed;
+    z-index: 40;
+    top: var(--top);
+    bottom: var(--bottom);
+    background: var(--surface);
+    overflow: hidden;
+}
+
+#left-column {
+    left: 0;
+    width: var(--left);
+    border-right: 1px solid var(--border);
+}
+
+#right-column {
+    right: 0;
+    width: var(--right);
+    border-left: 1px solid var(--border);
+}
+
+.column-title {
+    height: 52px;
+    padding: 7px 10px 5px;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    border-bottom: 1px solid var(--tab-edge);
+    background: var(--soft-surface);
+}
+
+.column-keyhint {
+    margin-top: 3px;
+    color: var(--muted);
+    font: 600 9px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    white-space: nowrap;
+}
+
+#properties-tabs,#inventory-tabs {
+    padding: 4px 5px 0;
+    display: flex;
+    gap: 1px;
+    align-items: flex-end;
+    border-bottom: 1px solid var(--tab-edge);
+}
+
+#properties-tabs {
+    flex-wrap: wrap;
+}
+
+.property-tab,.inventory-tab {
+    flex: 1 1 auto;
+    min-height: 24px;
+    padding: 4px 5px;
+}
+
+.inventory-tab span {
+    font-size: 9px;
+    font-weight: 700;
+    color: inherit;
+    opacity: .72;
+}
+
+#properties-tabs .property-tab {
+    flex: 1 1 23%;
+    min-width: 76px;
+}
+
+#property-subtabs {
+    display: none;
+    padding: 3px 5px 0;
+    flex-wrap: wrap;
+    gap: 1px;
+    align-items: flex-end;
+    border-bottom: 1px solid var(--tab-edge);
+}
+
+.subtype-tab {
+    padding: 3px 7px;
+    font-size: 10px;
+}
+
+#map-section-buttons {
+    display: flex;
+    gap: 1px;
+    align-items: flex-end;
+    justify-content: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+.map-control-group {
+    display: flex;
+    align-items: flex-end;
+    gap: 1px;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.map-control-group-label {
+    font: 700 var(--map-control-font-size,10px) -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    color: var(--muted);
+    padding: 0 5px 4px 1px;
+    letter-spacing: .01em;
+}
+
+#viewport {
+    position: fixed;
+    z-index: 10;
+    left: var(--left);
+    right: var(--right);
+    top: var(--top);
+    bottom: var(--bottom);
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+    background: var(--surface);
+}
+
+#viewport.dragging {
+    cursor: grabbing;
+}
+
+#viewport>svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+#map-canvas {
+    display: none;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    outline: none;
+}
+
+#map-controls {
+    display: none;
+    position: absolute;
+    z-index: 35;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
+    flex-direction: column;
+    gap: 3px;
+    align-items: stretch;
+    justify-content: center;
+    padding: 4px;
+    border: 1px solid var(--tab-edge);
+    border-radius: 2px;
+    background: var(--map-control-surface);
+    box-shadow: 0 2px 8px rgba(0,0,0,.22);
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.map-control-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1px;
+    min-width: 0;
+}
+
+.map-control-row-floors {
+    padding-bottom: 2px;
+    border-bottom: 1px solid var(--tab-edge);
+}
+
+.map-control {
+    font-size: var(--map-control-font-size,10px);
+    padding: var(--map-control-pad-y,4px) var(--map-control-pad-x,8px);
+    min-width: max-content;
+}
+
+.map-section-control {
+    padding-left: var(--map-section-pad-x,7px);
+    padding-right: var(--map-section-pad-x,7px);
+}
+
+.map-section-control.agent-section {
+    border-top-color: var(--section-agent-color) !important;
+    box-shadow: inset 0 2px 0 var(--section-agent-color);
+}
+
+.map-section-control.agent-section::before {
+    content: "● ";
+    color: var(--section-agent-color);
+}
+
+.map-section-control.player-section {
+    font-weight: 700;
+}
+
+.map-control.connection-off {
+    color: var(--danger);
+    box-shadow: inset 0 2px 0 var(--danger);
+}
+
+body.map-mode #map-controls {
+    display: flex;
+}
+
+body.map-mode #viewport>svg,body.map-mode #player-overlay {
+    display: none;
+}
+
+body.map-mode #map-canvas {
+    display: block;
+}
+
+#player-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+}
+
+#player-marker {
+    position: absolute;
+    display: none;
+    z-index: 30;
+    transform: translate(-50%,-50%);
+}
+
+#player-marker-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--player);
+    border: 3px solid var(--surface);
+    box-shadow: 0 1px 5px rgba(0,0,0,.45);
+}
+
+#player-marker-label {
+    position: absolute;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    color: var(--player);
+    background: var(--surface);
+    border: 1px solid color-mix(in srgb,var(--player) 35%,transparent);
+    border-radius: 2px;
+    padding: 2px 5px;
+    font: 700 12px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+}
+
+.column-legend-shell {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    background: var(--surface);
+    padding: 4px 8px 6px;
+    border-top: 1px solid var(--border);
+}
+
+.column-legend-shell:empty {
+    display: none;
+}
+
+.panel-frame {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--surface);
+    overflow: auto;
+}
+
+.html-panel {
+    padding: 12px 14px 18px;
+    color: var(--ink);
+    font-size: 12px;
+    line-height: 1.35;
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.panel-main {
+    min-width: 0;
+}
+
+.column-legend {
+    margin-top: auto;
+    padding-top: 5px;
+    border-top: 2px solid var(--panel-line);
+    flex: 0 0 auto;
+}
+
+.column-legend-title {
+    color: var(--blue);
+    font-size: 9px;
+    font-weight: 900;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+}
+
+.column-legend-rows {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: 2px 7px;
+}
+
+.column-legend-row {
+    display: grid;
+    grid-template-columns: 9px minmax(0,1fr);
+    gap: 4px;
+    align-items: center;
+    font-size: 8px;
+    line-height: 1.05;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.column-legend-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    display: block;
+}
+
+.panel-heading {
+    font-size: 17px;
+    font-weight: 800;
+    margin: 0 0 10px;
+    border-bottom: 1px solid var(--panel-line);
+    padding-bottom: 7px;
+}
+
+.panel-section-heading {
+    margin: 12px 0 6px;
+    color: var(--blue);
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+
+.panel-kv {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 5px 12px;
+    align-items: start;
+}
+
+.panel-key {
+    color: var(--muted);
+    font-weight: 700;
+}
+
+.panel-value {
+    color: var(--ink);
+    font-weight: 700;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.panel-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.panel-list li {
+    padding: 5px 0;
+    border-bottom: 1px solid var(--panel-line);
+}
+
+.panel-row-primary {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.panel-row-secondary,.panel-row-state {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.35;
+    margin-top: 3px;
+    overflow-wrap: anywhere;
+}
+
+.panel-row-state {
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+
+.panel-bullet-list {
+    margin: 0;
+    padding-left: 17px;
+}
+
+.panel-bullet-list li {
+    margin: 3px 0;
+}
+
+.panel-command {
+    font-family: Menlo,Consolas,monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.inventory-role {
+    margin-top: 11px;
+}
+
+.inventory-role-title {
+    font-size: 12px;
+    font-weight: 900;
+}
+
+.inventory-item {
+    display: grid;
+    grid-template-columns: 13px minmax(0,1fr) auto;
+    gap: 7px;
+    align-items: center;
+    padding: 4px 0;
+}
+
+.inventory-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+}
+
+.inventory-item.current .inventory-dot {
+    background: currentColor;
+}
+
+.inventory-state {
+    font-size: 9px;
+    color: var(--muted);
+    text-transform: uppercase;
+}
+
+#inventory-frame {
+    top: 0;
+}
+
+#bottom-strip {
+    position: fixed;
+    z-index: 50;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--bottom);
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -1px 4px rgba(0,0,0,.08);
+    padding: 7px 12px;
+    color: var(--footer-text);
+    font-size: 11px;
+    overflow: hidden;
+}
+
+#bottom-row {
+    display: flex;
+    gap: 16px;
+    white-space: nowrap;
+}
+
+#live-indicator {
+    color: var(--blue);
+    font-weight: 700;
+}
+
+#bottom-explorer-status {
+    color: var(--success);
+    font-weight: 800;
+}
+
+#hint {
+    margin-left: auto;
+    color: var(--muted);
+}
+
+#bottom-response {
+    margin-top: 5px;
+    white-space: normal;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    color: var(--footer-response);
+}
+
+@media (max-width:1100px) {
+    :root {
+        --left: 200px;
+        --right: 330px;
+    }
+
+    .property-tab {
+        font-size: 10px;
+    }
+
+}
+
+/* Graph connectors must scale with the graph. Keeping them in SVG space prevents
+   distant zoom levels from turning every connection into a dominant screen-space
+   cable while still leaving them readable when the user zooms in. */
+
+#viewport>svg g.edge path,#viewport>svg g.edge polyline {
+    stroke-width: 1.15px !important;
+}
+
+#viewport>svg g.edge polygon {
+    stroke-width: .95px !important;
+}
+
+/* Graphviz may carry presentation attributes/styles on its primitive shapes.
+   The traversal renderer stamps authoritative data-map-state/data-room-* flags
+   on every room group, so enforce the legend contract here as a final browser
+   presentation guard.  This makes the overview visibly color-coded even if a
+   Graphviz fill declaration would otherwise win over the generated SVG attrs. */
+
+#viewport>svg g.node[data-map-state="unvisited"]>ellipse,#viewport>svg g.node[data-map-state="unvisited"]>polygon,#viewport>svg g.node[data-map-state="unvisited"]>path {
+    fill: #94a3b8 !important;
+}
+
+#viewport>svg g.node[data-map-state="visited"]>ellipse,#viewport>svg g.node[data-map-state="visited"]>polygon,#viewport>svg g.node[data-map-state="visited"]>path {
+    fill: #7e22ce !important;
+}
+
+#viewport>svg g.node[data-map-state="edge"]>ellipse,#viewport>svg g.node[data-map-state="edge"]>polygon,#viewport>svg g.node[data-map-state="edge"]>path {
+    fill: #be185d !important;
+}
+
+#viewport>svg g.node[data-map-state="frontier"]>ellipse,#viewport>svg g.node[data-map-state="frontier"]>polygon,#viewport>svg g.node[data-map-state="frontier"]>path {
+    fill: #2563eb !important;
+}
+
+#viewport>svg g.node[data-map-state="completed"]>ellipse,#viewport>svg g.node[data-map-state="completed"]>polygon,#viewport>svg g.node[data-map-state="completed"]>path {
+    fill: #16a34a !important;
+}
+
+#viewport>svg g.node[data-room-portal="true"]>ellipse,#viewport>svg g.node[data-room-portal="true"]>polygon,#viewport>svg g.node[data-room-portal="true"]>path {
+    fill: #16a34a !important;
+}
+
+#viewport>svg g.node[data-room-maze="true"]>ellipse,#viewport>svg g.node[data-room-maze="true"]>polygon,#viewport>svg g.node[data-room-maze="true"]>path {
+    fill: #d97706 !important;
+}
+
+#viewport>svg g.node[data-room-orphaned="true"]>ellipse,#viewport>svg g.node[data-room-orphaned="true"]>polygon,#viewport>svg g.node[data-room-orphaned="true"]>path {
+    fill: #64748b !important;
+}
+
+/* Compact diagnostic columns: keep Properties and Inventory information-dense
+   without changing legend footprint, tab geometry, or graph layout. */
+
+#property-panel,#inventory-panel {
+    padding: 8px 12px 12px;
+    line-height: 1.22;
+}
+
+#property-panel .panel-heading,#inventory-panel .panel-heading {
+    margin-bottom: 6px;
+    padding-bottom: 4px;
+}
+
+#property-panel .panel-section-heading,#inventory-panel .panel-section-heading {
+    margin: 7px 0 3px;
+}
+
+#property-panel .panel-kv,#inventory-panel .panel-kv {
+    gap: 2px 10px;
+}
+
+#property-panel .panel-list li,#inventory-panel .panel-list li {
+    padding: 3px 0;
+}
+
+#property-panel .panel-row-secondary,#property-panel .panel-row-state,#inventory-panel .panel-row-secondary,#inventory-panel .panel-row-state {
+    margin-top: 1px;
+}
+
+#property-panel .panel-bullet-list,#inventory-panel .panel-bullet-list {
+    line-height: 1.18;
+}
+
+#property-panel .panel-bullet-list li,#inventory-panel .panel-bullet-list li {
+    margin: 1px 0;
+}
+
+#inventory-panel .inventory-role {
+    margin-top: 6px;
+}
+
+#inventory-panel .inventory-role:first-child {
+    margin-top: 0;
+}
+
+#inventory-panel .inventory-role-title {
+    line-height: 1.15;
+}
+
+#inventory-panel .inventory-item {
+    gap: 6px;
+    padding: 2px 0;
+    line-height: 1.15;
+}
+
+/* Speculative specialist markers; authoritative Agatha marker is unchanged. */
+
+#specialist-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 22;
+}
+
+.specialist-marker {
+    position: absolute;
+    transform: translate(-50%,-50%);
+    pointer-events: none;
+}
+
+.specialist-marker.waiting {
+    opacity: 1;
+}
+
+.specialist-marker-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--specialist-color);
+    border: 2px solid #fff;
+    box-shadow: 0 1px 5px rgba(0,0,0,.45);
+}
+
+.specialist-marker-label {
+    position: absolute;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+    font: 700 12px/1.2 sans-serif;
+    color: var(--specialist-color);
+    background: #fff !important;
+    border: 1px solid var(--specialist-color);
+    border-radius: 4px;
+    padding: 2px 5px;
+    text-shadow: none;
+    box-shadow: 0 1px 4px rgba(15,23,42,.22);
+}
+
+.dark-ui .specialist-marker-label {
+    text-shadow: none;
+}
+
+#viewport svg .character-label-background {
+    fill: var(--surface);
+    fill-opacity: .94;
+    stroke: #e11d48;
+    stroke-opacity: .7;
+    stroke-width: 1.2;
+}
+
+.inventory-empty {
+    padding-top: 3px;
+}
+
+.inventory-change-value {
+    max-width: 150px;
+    white-space: normal;
+}
+
+.inventory-list {
+    margin-bottom: 1px;
+}
+
+.inventory-list .panel-row-state {
+    font-size: 9px;
+}
+
+.specialist-inventory-brief {
+    font: 600 9px/1.1 sans-serif;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: .82;
+    margin-top: 1px;
+}
+
+/* v429 Inventory deliberately mirrors Properties: neutral content, link tabs, dense rows. */
+
+#inventory-panel .panel-row-primary,#inventory-panel .panel-value {
+    color: var(--ink);
+}
+
+#inventory-panel .panel-row-state,#inventory-panel .panel-key {
+    color: var(--muted);
+}
+
+/* Full-window game mode.  Tab toggles this body class in the generated viewer.
+   Every HTML chrome/overlay surface disappears; only the graph/Babylon viewport
+   remains and is expanded to the full browser window. */
+
+body.game-mode #top-status-bar,
+body.game-mode #stage-tabs,
+body.game-mode #left-column,
+body.game-mode #right-column,
+body.game-mode #bottom-strip,
+body.game-mode #map-controls,
+body.game-mode #player-overlay {
+    display: none !important;
+}
+
+body.game-mode #viewport {
+    left: 0 !important;
+    right: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    z-index: 100 !important;
+}
+
+/* Agent panel: three landscape CR80 cards with square image wells.  Agent
+   and Room are pinned above the elastic Inventory scroll region; Current
+   Object is pinned at the bottom. */
+
+#inventory-frame {
+    overflow: hidden;
+}
+
+#inventory-panel {
+    height: 100%;
+    min-height: 0;
+    padding: 4px 6px !important;
+    overflow: hidden !important;
+}
+
+#inventory-panel>.agent-panel-shell {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.agent-card-pair {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 0 0 auto;
+}
+
+/* One shared CR80 component for Agent, Room, and Current Object.
+   The OUTER CARD stays exact CR80 landscape (85.60 x 53.98 mm).  Card stock
+   follows the UI theme.  Artwork is flush on the left with no frame of its own;
+   the copy area carries the category accent as a three-sided stroke plus title bar. */
+
+.portrait-cr80-card {
+    --card-bg: #050505;
+    --card-fg: #fff;
+    --card-muted: #d1d5db;
+    --card-accent: var(--agent-accent);
+    --card-title-fg: var(--card-title-on-accent);
+    width: 100%;
+    aspect-ratio: 85.60/53.98;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: var(--card-bg);
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+    color: var(--card-fg);
+}
+
+body.dark-ui .portrait-cr80-card {
+    --card-bg: #050505;
+    --card-fg: #fff;
+    --card-muted: #e5e7eb;
+    --card-title-fg: var(--card-title-on-accent);
+}
+
+.agent-portrait-card {
+    --card-accent: var(--agent-accent);
+}
+
+.room-portrait-card {
+    --card-accent: var(--room-accent);
+}
+
+.current-object-portrait-card {
+    --card-accent: var(--object-accent);
+}
+
+.portrait-card-image {
+    width: 29%;
+    height: 100%;
+    min-width: 0;
+    flex: 0 0 29%;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    background: var(--card-bg);
+    display: flex;
+    align-items: stretch;
+    justify-content: stretch;
+}
+
+.portrait-card-image img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    object-position: center;
+    display: block;
+    background: transparent;
+}
+
+.portrait-card-copy {
+    position: relative;
+    min-width: 0;
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-rows: 30px repeat(3,minmax(0,1fr));
+    align-items: stretch;
+    gap: 0;
+    overflow: hidden;
+    padding: 0;
+    background: var(--card-bg);
+    border-top: 3px solid var(--card-accent);
+    border-right: 3px solid var(--card-accent);
+    border-bottom: 3px solid var(--card-accent);
+    border-left: 0;
+}
+
+.portrait-card-name {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: 30px;
+    margin: 0;
+    padding: 2px 7px;
+    background: var(--card-accent);
+    color: var(--card-title-fg);
+    font-size: 14px;
+    font-weight: 900;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    overflow-wrap: normal;
+}
+
+.portrait-card-detail {
+    display: grid;
+    grid-template-columns: 50px minmax(0,1fr);
+    gap: 5px;
+    align-items: center;
+    min-width: 0;
+    padding: 1px 7px;
+    font-size: 10.5px;
+    line-height: 1.08;
+    border-top: 1px solid color-mix(in srgb,var(--card-accent) 25%,transparent);
+}
+
+.portrait-card-detail b {
+    color: var(--card-accent);
+    font-size: 9.25px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: .025em;
+    white-space: nowrap;
+}
+
+.portrait-card-detail span {
+    color: var(--card-fg);
+    font-size: 10.5px;
+    font-weight: 800;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+    text-align: right;
+}
+
+.room-card-image-empty {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 900 16px/1 sans-serif;
+    color: var(--fixed-light-ink);
+    background: var(--fixed-light-surface);
+}
+
+.agent-inventory-middle {
+    min-height: 96px;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--panel-line);
+    border-bottom: 1px solid var(--panel-line);
+    overflow: hidden;
+}
+
+.agent-inventory-bar {
+    height: 19px;
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 1px 1px;
+    font-size: 9px;
+    color: var(--ink);
+}
+
+.agent-inventory-bar strong {
+    font-size: 11px;
+}
+
+.agent-inventory-bar span {
+    color: var(--muted);
+    font-size: 8px;
+    font-weight: 700;
+}
+
+.agent-inventory-scroll {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+}
+
+.inventory-select-item {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 14px minmax(0,1fr) auto;
+    gap: 4px;
+    align-items: center;
+    border: 0;
+    border-bottom: 1px solid var(--panel-line);
+    background: transparent;
+    color: var(--ink);
+    padding: 3px 2px;
+    font: 700 9px/1.08 sans-serif;
+    text-align: left;
+    cursor: pointer;
+}
+
+.inventory-select-item:hover,.inventory-select-item.active {
+    background: rgba(22,119,255,.10);
+}
+
+.inventory-select-item.active {
+    box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.inventory-select-index {
+    color: var(--muted);
+    text-align: center;
+}
+
+.inventory-select-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.inventory-select-role {
+    color: var(--muted);
+    font-size: 7px;
+    text-transform: uppercase;
+    max-width: 58px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.inventory-empty {
+    color: var(--muted);
+    font-size: 9px;
+    padding: 7px 2px;
+}
+
+.current-object-zone {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    min-height: 0;
+}
+
+.current-object-title {
+    align-self: stretch;
+    color: var(--ink);
+    font-size: 9px;
+    font-weight: 900;
+    line-height: 1;
+    border-bottom: 1px solid var(--panel-line);
+    padding-bottom: 1px;
+}
+
+.current-object-portrait-card {
+    width: 100%;
+    flex: 0 0 auto;
+}
+
+.current-object-portrait-card.empty {
+    opacity: .7;
+}
+
+.object-card-art {
+    width: 100%;
+    height: 100%;
+    background: var(--object-art-fill,#475569);
+    display: flex;
+    align-items: flex-start;
+    padding: 6px;
+    color: var(--fixed-on-art);
+    font: 900 10px/1.05 sans-serif;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.object-card-art span {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-shadow: 0 1px 2px rgba(0,0,0,.65);
+}
+
+@keyframes cinter-command-pulse {
+    0%,100% {
+        opacity: .28;
+        transform: scale(.75);
+    }
+
+    50% {
+        opacity: 1;
+        transform: scale(1.15);
+    }
+
+}
+
+#bottom-explorer-status.command-active::after {
+    content: " ●";
+    display: inline-block;
+    margin-left: 4px;
+    color: var(--blue);
+    animation: cinter-command-pulse .8s ease-in-out infinite;
+    transform-origin: center;
+}
+
+.command-activity-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.command-activity-live::before {
+    content: "●";
+    color: var(--blue);
+    animation: cinter-command-pulse .8s ease-in-out infinite;
+    transform-origin: center;
+}
+
+/* Human-in-the-Loop session console -------------------------------------------------
+   The center stage can switch from Graph/Map to a full-height transcript without
+   disturbing either renderer. Agatha keeps running; this is presentation only. */
+
+#session-console {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: var(--surface);
+    color: var(--ink);
+    padding: 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+body.session-mode #session-console {
+    display: flex;
+}
+
+body.session-mode #viewport>svg,body.session-mode #map-canvas,body.session-mode #map-controls,body.session-mode #player-overlay {
+    display: none !important;
+}
+
+#session-console-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    flex: 0 0 auto;
+}
+
+#session-console-head strong {
+    font-size: 15px;
+}
+
+#session-connection {
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 700;
+}
+
+#session-history {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 16px 20px;
+    font-family: Menlo,Consolas,monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    scrollbar-gutter: stable;
+}
+
+.session-event {
+    padding: 7px 0 8px;
+    border-bottom: 1px solid var(--panel-line);
+}
+
+.session-event-meta {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    font-family: -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;
+}
+
+.session-event-meta span {
+    font-weight: 900;
+}
+
+.session-event-meta time {
+    font-size: 9px;
+    color: var(--muted);
+}
+
+.session-event-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin-top: 2px;
+}
+
+.session-event-command {
+    margin-top: 3px;
+    color: var(--muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.session-agatha .session-event-meta span {
+    color: var(--agent-accent);
+}
+
+.session-human .session-event-meta span {
+    color: var(--session-human);
+}
+
+.session-game .session-event-meta span {
+    color: var(--session-game);
+}
+
+.session-system .session-event-meta span {
+    color: var(--muted);
+}
+
+#session-questions {
+    flex: 0 0 auto;
+    max-height: 30%;
+    overflow: auto;
+    padding: 0 16px;
+}
+
+.session-question {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin: 6px 0;
+    background: var(--panel);
+}
+
+.session-question-title {
+    font-size: 11px;
+    font-weight: 800;
+    margin-bottom: 7px;
+}
+
+.session-question-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.session-question-choices button {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 6px;
+    padding: 6px 8px;
+    cursor: pointer;
+    font-size: 10px;
+    text-align: left;
+}
+
+.session-question-choices button:hover {
+    border-color: var(--blue);
+}
+
+.session-question-choices b {
+    color: var(--blue);
+    margin-right: 4px;
+}
+
+#session-form {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    flex: 0 0 auto;
+}
+
+#session-input {
+    width: 100%;
+    min-width: 0;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--ink);
+    border-radius: 7px;
+    padding: 9px 10px;
+    font: 12px Menlo,Consolas,monospace;
+    outline: none;
+}
+
+#session-input:focus {
+    border-color: var(--blue);
+}
+
+#session-send {
+    border: 0;
+    background: var(--blue);
+    color: white;
+    border-radius: 7px;
+    padding: 8px 14px;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+#session-send:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+#session-help {
+    padding: 0 14px 10px;
+    color: var(--muted);
+    font-size: 9px;
+    flex: 0 0 auto;
+}
+
+#session-help code {
+    font-family: Menlo,Consolas,monospace;
+}
+
+/* Vocabulary browser ---------------------------------------------------------------
+   Vocabulary data is fetched from the live local traversal process so additions
+   made by the human operator appear without regenerating the dashboard. */
+
+.vocabulary-browser {
+    gap: 8px;
+}
+
+.vocabulary-count {
+    font-size: 9px;
+    color: var(--muted);
+    font-weight: 700;
+    margin-left: 6px;
+}
+
+.vocabulary-filter {
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    padding: 7px 8px;
+    border-radius: 6px;
+    font-size: 10px;
+    outline: none;
+}
+
+.vocabulary-filter:focus {
+    border-color: var(--blue);
+}
+
+.vocabulary-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.vocabulary-group {
+    border: 1px solid var(--panel-line);
+    border-radius: 6px;
+    background: var(--surface);
+}
+
+.vocabulary-group>summary {
+    cursor: pointer;
+    padding: 7px 8px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    align-items: center;
+    font-size: 9px;
+    font-weight: 900;
+    overflow-wrap: anywhere;
+}
+
+.vocabulary-group>summary small {
+    font-size: 8px;
+    color: var(--muted);
+    font-weight: 700;
+    text-align: right;
+}
+
+.vocabulary-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 8px 8px;
+}
+
+.vocabulary-item {
+    display: inline-block;
+    border: 1px solid var(--panel-line);
+    border-radius: 10px;
+    padding: 2px 6px;
+    font: 8px Menlo,Consolas,monospace;
+    background: var(--panel);
+    overflow-wrap: anywhere;
+    max-width: 100%;
+}
+
+.vocabulary-add {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 5px;
+    padding: 0 8px 8px;
+}
+
+.vocabulary-add input {
+    min-width: 0;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--ink);
+    border-radius: 5px;
+    padding: 5px 6px;
+    font-size: 9px;
+}
+
+.vocabulary-add button {
+    border: 0;
+    background: var(--blue);
+    color: white;
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-size: 9px;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+.vocabulary-readonly {
+    padding: 0 8px 8px;
+    color: var(--muted);
+    font-size: 8px;
+}
+
+/* Secondary panel tab strips use the same chrome as World. */
+
+.learning-source-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    margin: 0 0 10px;
+    padding: 3px 3px 0;
+    border-bottom: 1px solid var(--tab-edge);
+}
+
+.learning-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.learning-row {
+    position: relative;
+    border: 1px solid var(--panel-line);
+    border-radius: 6px;
+    padding: 7px 28px 7px 8px;
+    background: var(--soft-surface);
+}
+
+.learning-row.learning-retracted {
+    opacity: .58;
+}
+
+.learning-delete {
+    position: absolute;
+    right: 5px;
+    top: 5px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--danger-soft);
+    border-radius: 4px;
+    background: var(--fixed-light-surface);
+    color: var(--danger);
+    font: 900 15px/17px sans-serif;
+    cursor: pointer;
+}
+
+body.dark-ui .learning-delete {
+    background: #1f0a0a;
+    color: var(--danger-soft);
+}
+
+.learning-meta {
+    font-size: 9px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+
+.learning-statement {
+    margin-top: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.learning-retracted-label {
+    margin-top: 4px;
+    color: var(--danger);
+    font-size: 9px;
+    font-weight: 900;
+}
+
+/* Learnings explain both the fact and why Agatha should care about it. */
+
+.learning-why {
+    margin-top: 5px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.learning-why b {
+    color: var(--ink);
+}
+
+/* Agent transcript selector is another Photoshop-style panel tab strip. */
+
+#session-agent-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    padding: 4px 8px 0;
+    border-bottom: 1px solid var(--tab-edge);
+    flex: 0 0 auto;
+    background: var(--tab-strip);
+}
+
+.session-agent-tab {
+    min-width: 72px;
+}
+
+.session-perot .session-event-meta span {
+    color: var(--session-perot);
+}
+
+.session-holmes .session-event-meta span {
+    color: var(--session-holmes);
+}
+
+.session-watson .session-event-meta span {
+    color: var(--session-watson);
+}
+
+/* Photoshop-style agent toolbox --------------------------------------------------
+   The rail behaves like a tool palette: one selected agent drives the one visible
+   Agent panel. The card itself remains exact CR80; extra width becomes breathing
+   room rather than distortion. */
+
+:root {
+    --left: 300px;
+}
+
+@media (max-width:1100px) {
+    :root {
+        --left: 270px;
+        --right: 330px;
+    }
+
+}
+
+#left-column {
+    padding-left: 46px;
+}
+
+#left-column>.column-title {
+    margin-left: -46px;
+    padding-left: 56px;
+}
+
+#inventory-tabs.agent-tool-rail {
+    position: absolute;
+    z-index: 12;
+    left: 0;
+    top: 52px;
+    bottom: 0;
+    width: 46px;
+    margin: 0;
+    padding: 5px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    background: var(--tab-strip);
+    border-right: 1px solid var(--tab-edge);
+    border-bottom: 0;
+}
+
+#inventory-tabs .agent-tool {
+    position: relative;
+    flex: 0 0 38px;
+    width: 38px;
+    height: 38px;
+    min-height: 38px;
+    padding: 2px;
+    border: 1px solid var(--tab-edge);
+    border-radius: 0;
+    background: var(--tab-face);
+    overflow: hidden;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14);
+}
+
+#inventory-tabs .agent-tool:hover {
+    background: var(--tab-hover);
+}
+
+#inventory-tabs .agent-tool.active {
+    background: var(--tab-active);
+    box-shadow: inset 3px 0 0 var(--blue);
+}
+
+#inventory-tabs .agent-tool img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+}
+
+#inventory-tabs .agent-tool span {
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    min-width: 12px;
+    padding: 1px 2px;
+    background: rgba(0,0,0,.72);
+    color: white;
+    font: 800 8px/1 sans-serif;
+    text-align: center;
+}
+
+#inventory-frame {
+    left: 46px !important;
+    right: 0 !important;
+}
+
+#inventory-legend {
+    left: 46px;
+}
+
+/* Map category/context tabs ------------------------------------------------------
+   Row one selects the conceptual map palette. Row two contains only controls that
+   belong to that palette, mirroring Photoshop's tool/options relationship. */
+
+#map-controls {
+    gap: 0;
+    padding: 0;
+    border-radius: 0;
+    background: var(--tab-strip);
+    overflow: visible;
+}
+
+.map-tab-strip {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1px;
+    min-height: 29px;
+    padding: 4px 5px 0;
+    border-bottom: 1px solid var(--tab-edge);
+    background: var(--tab-strip);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+}
+
+#map-context-tabs {
+    min-height: 31px;
+    padding-top: 3px;
+    background: var(--soft-surface);
+}
+
+.map-category-tab {
+    border: 1px solid var(--tab-edge);
+    border-bottom-color: #777;
+    background: var(--tab-face);
+    color: var(--muted);
+    border-radius: 0;
+    padding: 4px 14px;
+    font: 700 11px/1.15 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14);
+}
+
+.map-category-tab:hover {
+    background: var(--tab-hover);
+    color: var(--ink);
+}
+
+.map-category-tab.active {
+    background: var(--tab-active);
+    color: var(--ink);
+    border-bottom-color: var(--tab-active);
+    box-shadow: inset 0 2px 0 var(--blue);
+}
+
+#map-context-tabs>.map-control,#map-section-buttons>.map-control {
+    font-size: 10px;
+    padding: 4px 9px;
+}
+
+#map-section-buttons {
+    display: flex;
+    gap: 1px;
+    align-items: flex-end;
+    justify-content: center;
+    flex-wrap: nowrap;
+    min-width: max-content;
+    white-space: nowrap;
+}
+
+/* ==========================================================================
+   PLAYER / AGATHA DUAL-GAME PRESENTATION
+   Player owns an independent interpreter; these controls keep perspectives
+   explicit instead of silently mixing human and solver state.
+   ========================================================================== */
+#top-progress-status { display:flex; flex-direction:column; align-items:flex-start; gap:1px; line-height:1.05; }
+.progress-owner-row { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+.progress-owner-label { min-width:42px; font-weight:800; color:var(--text-primary); }
+.player-progress-row { font-size:12px; }
+.agatha-progress-row { font-size:10px; opacity:.78; }
+#world-owner-tabs { display:grid; grid-template-columns:1fr 1fr; gap:2px; padding:4px 5px 3px; border-bottom:1px solid var(--border-muted); }
+.world-owner-tab { min-height:24px; border:1px solid var(--border-muted); background:var(--surface-raised); color:var(--text-secondary); font-weight:800; cursor:pointer; }
+.world-owner-tab.active { color:var(--text-primary); border-color:#1d8cff; box-shadow:inset 0 -2px 0 #1d8cff; }
+
+/* Per-specialist run controls share the existing Photoshop-inspired tab chrome. */
+#specialist-session-controls {
+    display: flex;
+    gap: 1px;
+    padding: 3px 5px;
+    border-bottom: 1px solid var(--tab-edge);
+    background: var(--soft-surface);
+}
+.specialist-session-toggle {
+    flex: 1 1 0;
+    min-width: 0;
+    border: 1px solid var(--tab-edge);
+    border-radius: 1px;
+    background: var(--tab-face);
+    color: var(--muted);
+    padding: 3px 5px;
+    font: 700 9px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.specialist-session-toggle.active {
+    color: var(--ink);
+    box-shadow: inset 0 2px 0 #3aa655;
+}
+.specialist-session-toggle[data-enabled="false"] {
+    opacity: .72;
+}
+/* Save-role subtabs remain a fixed compact strip rather than stretching or clipping rows. */
+#property-subtabs .subtype-tab {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#player-save-controls {
+    display: flex;
+    gap: 2px;
+    padding: 3px 5px;
+    border-bottom: 1px solid var(--tab-edge);
+    background: var(--soft-surface);
+}
+#player-save-controls select {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--tab-edge);
+    font: 600 10px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+}
+#player-save-controls button {
+    border: 1px solid var(--tab-edge);
+    border-radius: 1px;
+    background: var(--tab-face);
+    color: var(--ink);
+    padding: 3px 7px;
+    font: 700 9px -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+}
+#player-save-controls button:disabled { opacity: .45; }
+/* World subtype strip is a single fixed-height Photoshop-style row.  In
+   particular, the longer Game Saves label must shrink with its siblings rather
+   than wrapping into an unmeasured second row and drawing over panel content. */
+#property-subtabs {
+    flex-wrap: nowrap;
+    overflow: hidden;
+}
+#property-subtabs .subtype-tab {
+    flex: 1 1 0;
+}
+
+/* Human-authored rescue hints live directly on unsolved puzzle/frontier rows. */
+.puzzle-hint-title {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.puzzle-hint-title .panel-row-primary {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.puzzle-hint-toggle,
+.puzzle-hint-save,
+.puzzle-hint-delete {
+    flex: 0 0 auto;
+    border: 1px solid var(--panel-line);
+    background: var(--panel-bg);
+    color: var(--ink);
+    border-radius: 3px;
+    font: inherit;
+    font-size: 11px;
+    padding: 2px 7px;
+    cursor: pointer;
+}
+
+.puzzle-hint-toggle:hover,
+.puzzle-hint-save:hover,
+.puzzle-hint-delete:hover:not(:disabled) {
+    border-color: var(--muted);
+}
+
+.puzzle-hint-editor {
+    margin-top: 7px;
+    padding: 7px;
+    border: 1px solid var(--panel-line);
+    background: var(--panel-soft, rgba(127,127,127,.06));
+}
+
+.puzzle-hint-input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    border: 1px solid var(--panel-line);
+    background: var(--panel-bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 7px;
+}
+
+.puzzle-hint-repeat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 6px 8px 0 0;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.puzzle-hint-delete:disabled { opacity: .45; cursor: default; }
+
+/* Human-readable Solution panel: compact chain cards with ordered executable steps. */
+.solution-chain-list { display:flex; flex-direction:column; gap:8px; }
+.solution-chain { border-bottom:1px solid var(--panel-line, rgba(127,127,127,.28)); padding:6px 2px 10px; }
+.solution-steps { margin:6px 0 0 20px; padding:0; }
+.solution-steps li { margin:0 0 7px 0; line-height:1.3; }
+.solution-steps .panel-command { display:inline; }
+
+/* IFPlayer unified spatial Room Browser. */
+.room-browser-select { width:100%; margin:6px 0 10px; }
+.room-browser-card { aspect-ratio:85.60/53.98; max-width:210px; width:70%; margin:8px auto 12px; padding:12px; box-sizing:border-box; border:1px solid currentColor; overflow:auto; }
+.room-browser-card-title { font-weight:700; margin-bottom:8px; }
+.spatial-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin:8px 0; }
+.spatial-grid label { display:grid; grid-template-columns:auto 1fr; gap:4px; align-items:center; }
+.spatial-coordinate { width:100%; min-width:0; box-sizing:border-box; }
+.spatial-group { margin-top:10px; padding-top:8px; border-top:1px solid currentColor; }
