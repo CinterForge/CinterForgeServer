@@ -34,7 +34,20 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 from common.unicode_paths import assistant_project_entries, archive_identity, normalized_archive_name, resolve_existing_path
-from external.external_template_sources import sync_external_template_sources
+def sync_external_template_sources(repo_root: Path):
+    """Delegate legacy Server source-sync calls to Plugins-owned Setup code.
+
+    This is a transitional distribution caller, not an alternate producer.
+    """
+    import importlib.util
+    plugin_source = Path(__file__).resolve().parents[4] / "CinterForgePlugins" / "pipeline" / "setup" / "external" / "external_template_sources.py"
+    if not plugin_source.is_file():
+        raise FileNotFoundError(f"Plugins Setup owns external template synchronization: {plugin_source}")
+    spec = importlib.util.spec_from_file_location("cinterforge_plugins_external_template_sources", plugin_source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.sync_external_template_sources(repo_root)
+
 import platform
 import shutil
 import subprocess
@@ -48,8 +61,8 @@ DEFAULT_REPO_ROOT = SCRIPT_DIR.parents[2]
 
 
 def builds_root(repo_root: Path) -> Path:
-    """Delegate build-root ownership to the shared CinterFileIO service."""
-    from cf.io.CinterFileIO import cinterforgeBuildsRootPath
+    """Use the lightweight source/build path authority without server runtimes."""
+    from cf.io.CinterIO import cinterforgeBuildsRootPath
 
     return cinterforgeBuildsRootPath(repo_root)
 
@@ -212,11 +225,7 @@ def _run(args: list[str], *, cwd: Path | None = None, env: dict[str, str] | None
 
 
 def _sync_script(repo_root: Path) -> Path:
-    return repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge" / "publishing/cloudflare_r2_sync.py"
-
-
-def _normalize_script(repo_root: Path) -> Path:
-    return repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge" / "assets/normalize_usdz_assets.py"
+    return repo_root / "CinterForgeServer" / "cf" / "build_cinterforge" / "publishing/cloudflare_r2_sync.py"
 
 
 def _run_cloudflare_sync(
@@ -277,94 +286,51 @@ def _explicit_publish_allowed(args: argparse.Namespace) -> bool:
     )
 
 
-def _find_source_usdz_dir(cinter_root: Path, repo_root: Path) -> Path | None:
-    env_path = os.environ.get("CINTERFORGE_SOURCE_USDZ_DIR")
-    candidates: list[Path] = []
-    if env_path:
-        candidates.append(Path(env_path).expanduser())
-    candidates.extend([
-        builds_root(repo_root) / "Research" / "3D" / "CraftMaster" / "Minecraft Models" / "5 Exported from Reality Composer",
-        cinter_root / "USD" / "USDZ" / "source",
-        cinter_root / "USDZ" / "source",
-        cinter_root / "CinterForgeAssets" / "USDZ",
-        cinter_root / "Assets" / "USDZ",
-        cinter_root / "Source" / "USDZ",
-        cinter_root / "USDZ",
-        repo_root / "CinterForgeAssets" / "USDZ",
-        repo_root / "Assets" / "USDZ",
-        repo_root / "Source" / "USDZ",
-        repo_root / "USDZ",
-    ])
-    for candidate in candidates:
-        try:
-            if candidate.is_dir() and any(candidate.glob("*.usdz")):
-                return candidate
-        except Exception:
-            continue
-    return None
-
-
 def publish_usdz(repo_root: Path, cinter_root: Path, config: Path, *, no_publish: bool, env: dict[str, str] | None = None) -> None:
+    """Publish only Companion-staged and integrity-verified USDZ products.
+
+    The Companion lifecycle owns authoring, normalization and stage validation;
+    Server's distribution step never rebuilds USDZ from source.
+    """
     if os.environ.get("HOPE_SETUP_SKIP_USDZ_PUBLISH") == "1":
-        log("USDZ source publish skipped because HOPE_SETUP_SKIP_USDZ_PUBLISH=1")
+        log("Companion USDZ publication skipped by configuration")
         return
-    if platform.system() != "Darwin":
-        log("USDZ source publish skipped: this machine is not macOS")
+    builds = builds_root(repo_root)
+    manifest = builds / "Companion" / "Staged" / "USDZ" / "manifest.json"
+    if not manifest.is_file():
+        warn(f"No Companion-staged USDZ manifest: {manifest}; run CinterForgeCompanion ./Cinter all usdz first")
         return
-    source_dir = _find_source_usdz_dir(cinter_root, repo_root)
-    if source_dir is None:
-        log("No local source USDZ folder found; source publish skipped")
-        return
-    missing_tools = [tool for tool in ("usdcat", "usdzip") if shutil.which(tool) is None]
-    if missing_tools:
-        warn("Local USDZ source exists, but required USD tools are missing: " + ", ".join(missing_tools))
-        return
-    normalize_script = _normalize_script(repo_root)
-    if not normalize_script.is_file():
-        warn(f"normalize_usdz_assets.py not found; USDZ source publish skipped: {normalize_script}")
-        return
-    upload_dir = builds_root(repo_root) / "USD" / "Upload"
-    usda_dir = builds_root(repo_root) / "USD" / "USDA"
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    usda_dir.mkdir(parents=True, exist_ok=True)
-    log(f"USDZ source folder: {source_dir}")
-    rc = _run([sys.executable, str(normalize_script), "--source", str(source_dir), "--runtime", str(upload_dir), "--usda", str(usda_dir)])
-    if rc != 0:
-        warn("USDZ normalization failed; local outputs were kept if any")
-        return
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    if data.get("schema") != "cinterforge.companion.usdz.v2" or not data.get("products"):
+        raise RuntimeError(f"Invalid Companion USDZ stage manifest: {manifest}")
+    upload_dir = builds / "Companion" / "Staged" / "USDZ"
+    for item in data["products"]:
+        name = item["file"]
+        if Path(name).name != name or not name.lower().endswith(".usdz"):
+            raise RuntimeError(f"Companion USDZ unsafe product path: {name!r}")
+        src = upload_dir / name
+        if not src.is_file() or _sha256_file(src) != item["sha256"]:
+            raise RuntimeError(f"Companion USDZ staged content is missing or changed: {name}")
+    log(f"Verified {len(data['products'])} Companion USDZ product(s) for distribution")
     if no_publish:
-        log("no-publish requested: generated local USDZ outputs but skipped Cloudflare upload")
+        log("no-publish requested: verified Companion USDZ but skipped Cloudflare upload")
         return
-    _run_cloudflare_sync(repo_root, config, "cloudflare_r2_usdz", "upload-sync", upload_dir, ".usdz", env=env, allow_upload=True)
+    if not _run_cloudflare_sync(repo_root, config, "cloudflare_r2_usdz", "upload-sync", upload_dir, ".usdz", env=env, allow_upload=True):
+        raise RuntimeError("Companion USDZ publication failed")
 
 
 def publish_examples(repo_root: Path, cinter_root: Path, config: Path, *, no_publish: bool, env: dict[str, str] | None = None) -> Path | None:
-    if os.environ.get("HOPE_SETUP_SKIP_EXAMPLES_PUBLISH") == "1":
-        log("Examples publish skipped because HOPE_SETUP_SKIP_EXAMPLES_PUBLISH=1")
-        return None
-    source_dir = Path(os.environ.get("CINTERFORGE_EXAMPLES_SOURCE_DIR", "")).expanduser() if os.environ.get("CINTERFORGE_EXAMPLES_SOURCE_DIR") else builds_root(repo_root) / "Research" / "Examples"
+    """Legacy caller: Companion owns Example sources and developer CDN publishing.
+
+    Do not recreate Builds/Examples or another ExamplesUpload archive. The
+    catalogued dev publisher reflects only Builds/Companion/Examples sources.
+    """
+    source_dir = builds_root(repo_root) / 'Companion' / 'Examples' / 'Cards'
     if not source_dir.is_dir():
-        log(f"Examples source folder not found; publish skipped: {source_dir}")
+        warn(f'Companion Examples not found: {source_dir}')
         return None
-    zip_path = builds_root(repo_root) / "ExamplesUpload" / "Examples.zip"
-    changed = _copy_tree_zip(source_dir, zip_path)
-    log(("Updated" if changed else "Unchanged") + f" Examples archive: {zip_path}")
-
-    # The local Examples source is authoritative during setup.  Even if the
-    # Cloudflare provider is missing, unavailable, or intentionally skipped,
-    # install the freshly staged archive into Builds/Examples so local testing
-    # immediately sees the checked-in Research/Examples content.
-    try:
-        _replace_folder_from_zip(zip_path, builds_root(repo_root) / "Examples")
-    except Exception as exc:
-        warn(f"Local Examples archive could not be installed into Builds/Examples; continuing. Detail: {exc}")
-
-    if no_publish:
-        log("no-publish requested: generated and locally installed Examples.zip but skipped Cloudflare upload")
-        return zip_path
-    provider = os.environ.get("HOPE_EXAMPLES_CLOUDFLARE_PROVIDER", "cloudflare_r2_examples")
-    _run_cloudflare_sync(repo_root, config, provider, "upload-sync", zip_path.parent, ".zip", env=env, allow_upload=True)
-    return zip_path
+    log(f'Companion Examples live at {source_dir}; publish with catalogued Builds dev assets')
+    return source_dir
 
 
 def _replace_folder_from_zip(zip_path: Path, dest_dir: Path) -> bool:
@@ -1375,7 +1341,7 @@ def _validate_update_data_publish_readiness(repo_root: Path) -> dict[str, Any]:
 
 
 def publish_developer_runtime(repo_root: Path, config: Path, *, no_publish: bool, env: dict[str, str] | None = None) -> None:
-    from runtime.developer_runtime_bundle import prepare_target_directory
+    from cf.build_cinterforge.runtime.developer_runtime_bundle import prepare_target_directory
     provider = _developer_runtime_provider()
     # The Mac maintainer is the producer for every desktop target.  Publish both
     # independently addressable consumer components from its already-staged
@@ -1396,7 +1362,7 @@ def publish_developer_runtime(repo_root: Path, config: Path, *, no_publish: bool
             raise RuntimeError(f"Developer runtime Cloudflare upload failed for {target}")
 
 def download_developer_runtime(repo_root: Path, config: Path) -> None:
-    from runtime.developer_runtime_bundle import install_directory
+    from cf.build_cinterforge.runtime.developer_runtime_bundle import install_directory
     cache=builds_root(repo_root) / 'Intermediates/Download/DeveloperRuntimeExpanded'; provider,prefix=_developer_runtime_provider(),_developer_runtime_prefix()
     if not _run_cloudflare_sync(repo_root,config,provider,"download-sync",cache,"",prefix=prefix): raise RuntimeError("Developer runtime Cloudflare download failed")
     result=install_directory(repo_root,cache); log(f"Installed published developer runtime: roots={','.join(x['path'] for x in result.get('roots', []))}")
@@ -1515,22 +1481,16 @@ def download_runtime_assets(repo_root: Path, config: Path) -> None:
         log("Cloudflare download syncs skipped because HOPE_SETUP_SKIP_CLOUDFLARE_DOWNLOADS=1")
         return
     registry_dir = builds_root(repo_root) / "Registry" / "Output" / "zips"
-    usdz_dir = builds_root(repo_root) / "USD" / "USDZ" / "assets"
-    examples_download_dir = builds_root(repo_root) / "ExamplesDownload"
     _run_cloudflare_sync(repo_root, config, "cloudflare_r2_registry", "download-sync", registry_dir, "")
-    _run_cloudflare_sync(repo_root, config, "cloudflare_r2_usdz", "download-sync", usdz_dir, ".usdz")
-    provider = os.environ.get("HOPE_EXAMPLES_CLOUDFLARE_PROVIDER", "cloudflare_r2_examples")
-    if _run_cloudflare_sync(repo_root, config, provider, "download-sync", examples_download_dir, ".zip"):
-        examples_zip = examples_download_dir / "Examples.zip"
-        if examples_zip.is_file():
-            try:
-                _replace_folder_from_zip(examples_zip, builds_root(repo_root) / "Examples")
-            except Exception as exc:
-                warn(f"Examples archive could not be unpacked; keeping existing Builds/Examples. Detail: {exc}")
-        else:
-            warn(f"Examples download sync completed but Examples.zip was not found in {examples_download_dir}")
-    elif (builds_root(repo_root) / "Examples").is_dir():
-        log("Examples download skipped/failed, but local Builds/Examples already exists; keeping it")
+    # One private source namespace for Companion. Never sync its generated
+    # Products, Staged, Intermediates or DerivedData.
+    companion = builds_root(repo_root) / 'Companion'
+    provider = os.environ.get('CINTERFORGE_COMPANION_CLOUDFLARE_PROVIDER', 'cloudflare_r2_companion')
+    for source_kind in ('3D', 'Examples'):
+        if not _run_cloudflare_sync(repo_root, config, provider, 'download-sync',
+                                    companion / source_kind, '',
+                                    prefix=f'Companion/{source_kind}', no_delete=True):
+            warn(f'Companion private source sync unavailable: {source_kind}; keeping local files')
     download_and_overlay_source_templates(repo_root, config)
     download_template_rags(repo_root, config)
     download_generated_templates(repo_root, config)

@@ -404,7 +404,7 @@ def _list_remote(cfg: dict, prefix: str) -> dict[str, dict]:
 def _should_skip_filesystem_entry(path: Path) -> bool:
     """Return True for local metadata/temp files that must never be synced."""
     for part in path.parts:
-        if part == _HASH_CACHE_NAME or part == ".DS_Store" or part.startswith("._"):
+        if part == _HASH_CACHE_NAME or part.startswith("."):
             return True
     return False
 

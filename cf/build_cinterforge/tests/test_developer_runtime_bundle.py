@@ -2,6 +2,13 @@ import json, tarfile
 from pathlib import Path
 from cf.build_cinterforge.runtime import developer_runtime_bundle as d
 
+import pytest
+
+@pytest.fixture(autouse=True)
+def _isolated_builds_root(monkeypatch):
+    """Legacy fixtures use repo/Builds; production uses centralized CinterIO."""
+    monkeypatch.setattr(d, "_builds", lambda repo: Path(repo) / "Builds")
+
 
 def _tools(repo:Path):
  tools=repo/'Builds/InteractiveFiction/Tools'; (tools/'Inform/test').mkdir(parents=True)

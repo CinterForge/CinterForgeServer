@@ -14,7 +14,7 @@ def test_developer_runtime_custom_prefix_stays_platform_scoped(monkeypatch):
 def test_mac_publish_targets_include_windows_x86(monkeypatch,tmp_path):
  monkeypatch.setattr(sync.platform,'system',lambda:'Darwin'); monkeypatch.setattr(sync.platform,'machine',lambda:'arm64')
  prepared=[]; uploaded=[]
- import developer_runtime_bundle as bundle
+ from cf.build_cinterforge.runtime import developer_runtime_bundle as bundle
  def fake_prepare(repo,staging,target):
   prepared.append(target); staging.mkdir(parents=True,exist_ok=True); return {'roots':[1,2]}
  monkeypatch.setattr(bundle,'prepare_target_directory',fake_prepare)

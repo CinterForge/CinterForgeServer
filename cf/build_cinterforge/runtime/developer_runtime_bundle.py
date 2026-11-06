@@ -14,11 +14,11 @@ _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parent.parent
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
 
-# CinterFileIO is the sole Python authority for developer storage locations.
+# CinterIO is the sole Python authority for developer storage locations.
 _SERVER_ROOT = _BUILD_CINTERFORGE_ROOT.parents[1]
 if str(_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_SERVER_ROOT))
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterIO import cinterforgeBuildsRootPath
 
 
 def _builds(repo: Path) -> Path:

@@ -10,7 +10,20 @@ _CINTER_SERVER_ROOT = Path(__file__).resolve().parents[3]
 if str(_CINTER_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_CINTER_SERVER_ROOT))
 from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeSteamAppInstallRootPath
-from cf.build_cinterforge.creativeSuite.shared.source.source_artwork import converter_extensions as _converter_artwork_extensions
+# Artwork-extension discovery belongs to CFOS, not the retired Server Creative Suite tree.
+# Load its optional source module directly without importing CFOS build side effects.
+def _converter_artwork_extensions():
+    import importlib.util
+    source = Path(__file__).resolve().parents[4] / 'CinterForgeOS' / 'build' / 'creativeSuite' / 'shared' / 'source' / 'source_artwork.py'
+    if not source.is_file():
+        return frozenset(), {'status': 'cfos_source_not_installed'}
+    spec = importlib.util.spec_from_file_location('cinterforge_cfos_artwork_extensions', source)
+    if spec is None or spec.loader is None:
+        return frozenset(), {'status': 'cfos_source_unavailable'}
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.converter_extensions()
+
 import argparse, json, os, re, time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +84,17 @@ def is_reflected_builds_path(relative: str) -> bool:
         return len(names) > 3 and not any(p in _NON_REFLECTED_NAMES for p in names)
     if names[0] in _NON_REFLECTED_ROOTS or any(p in _NON_REFLECTED_NAMES for p in names):
         return False
+    # Companion source-input contract: the private dev CDN mirrors only
+    # Builds/Companion/{3D,Examples}. No generated build state is reflected.
+    if names[0] == 'companion':
+        if len(names) == 1:
+            return True
+        if names[1] not in ('3d', 'examples', 'resources'):
+            return False
+        if any(n in ('examplesupload', 'examplesdownload', '.swiftpm', 'xcodepackages', 'deriveddata', 'build', '.build')
+               for n in names[2:]):
+            return False
+        return True
     # These two relocated, internal-CDN-only trees may contain review or
     # authoring data. Never traverse explicitly private subtrees.
     if names[0] in {"legal", "universes"} and any(
@@ -123,6 +147,8 @@ def is_reflected_builds_file(relative: str) -> bool:
     if not is_reflected_builds_path(relative):
         return False
     names = tuple(p.casefold() for p in relative.replace("\\", "/").split("/"))
+    if names[0] == 'companion':
+        return len(names) >= 3 and names[1] in ('3d', 'examples', 'resources')
     if names[:3] == _REGISTRY_IMAGE_PREFIX:
         return len(names) > 3 and Path(relative).suffix.casefold() in _REGISTRY_IMAGE_SUFFIXES
     if names[:2] == ("creativesuite", "cinterforgeartwork"):
@@ -317,6 +343,10 @@ def classify_builds_path(relative: str, *, production_paths: set[str] | None = N
     # full (including build scripts/binaries) for maintainers running Setup,
     # Build and Update Data. Hidden paths, cache/log trees and credentials
     # remain excluded by the preceding checks and traversal pruning.
+    if first.casefold() == 'companion':
+        if not is_reflected_builds_file(relative):
+            return {'classification': 'local', 'kind': 'generated', 'object_key': None}
+        return {'classification': 'development', 'kind': 'companion-input', 'object_key': relative}
     if tuple(part.casefold() for part in parts[:2]) == _MODEL_PACKAGES_PREFIX:
         if not is_reflected_builds_file(relative):
             return {"classification": "local", "kind": "generated", "object_key": None}

@@ -8,6 +8,15 @@
 
 set -euo pipefail
 
+# Beta 1 owner cutover: no legacy global data/asset producer dispatch.
+for legacy in "$@"; do
+  case "$legacy" in
+    --update-data|--update_data|--update-assets|--update_assets|--update-rags|--update_rags|--update-registry|--update_registry|--update-cinter|--update_cinter)
+      echo "[Cinter] RETIRED: $legacy. Use CinterForgePlugins ./Cinter <setup|build|stage|test> plugins; WebApp IFPlayer lifecycle; Converter ./CC; or CFOS ./CFOS models." >&2
+      exit 64 ;;
+  esac
+done
+
 # The native Desktop exposes ./Cinter. This independently maintained Server
 # checkout implements the command lifecycle and owns its Python backend,
 # recipes, data production, tests and publishing. No parent monorepo or

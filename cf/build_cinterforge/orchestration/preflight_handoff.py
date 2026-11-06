@@ -791,7 +791,7 @@ print(f'[preflight] restored staged prerequisites into {dst}')
 
     # The same proven outputs are also a normal product artifact. Publish later
     # uploads this archive; a second developer machine consumes it via setup only.
-    from runtime.developer_runtime_bundle import ARCHIVE_NAME as DEV_ARCHIVE_NAME, prepare_archive as prepare_developer_runtime
+    from cf.build_cinterforge.runtime.developer_runtime_bundle import ARCHIVE_NAME as DEV_ARCHIVE_NAME, prepare_archive as prepare_developer_runtime
     dev_archive = external_builds_root(repo) / 'Intermediates/Publish/DeveloperRuntime' / DEV_ARCHIVE_NAME
     dev = prepare_developer_runtime(repo, dev_archive)
     print(f"[preflight] developer runtime staged: {dev_archive} sha256={dev['sha256'][:12]}", flush=True)
