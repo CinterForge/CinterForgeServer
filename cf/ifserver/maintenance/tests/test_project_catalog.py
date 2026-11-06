@@ -1,6 +1,6 @@
 from pathlib import Path
 import json
-from cinter.ifserver.data import project_catalog
+from cf.ifserver.data import project_catalog
 
 
 def test_catalog_includes_only_supported_editor_source_and_uses_story_names(tmp_path: Path):

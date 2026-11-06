@@ -3,8 +3,8 @@ import json, tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from cinter.ifserver.assets import asset_management as am
-from cinter.ifserver.data import world_data as wd
+from cf.ifserver.assets import asset_management as am
+from cf.ifserver.data import world_data as wd
 
 
 

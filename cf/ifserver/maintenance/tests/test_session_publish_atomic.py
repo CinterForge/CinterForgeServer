@@ -1,7 +1,7 @@
 import errno
 from pathlib import Path
 
-from cinter.ifserver.engine import ifplayer
+from cf.ifserver.engine import ifplayer
 
 
 def test_publish_generated_session_replaces_live_without_rmtree_live(tmp_path, monkeypatch):

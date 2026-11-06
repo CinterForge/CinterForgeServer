@@ -6,7 +6,7 @@ import re
 import json
 from pathlib import Path
 
-from cinter.ifserver.maintenance.install import codeoss_install as ci
+from cf.ifserver.maintenance.install import codeoss_install as ci
 
 
 def _fake_built_source(root: Path) -> Path:
@@ -663,7 +663,7 @@ def test_stage_web_excludes_test_resolver_from_production_runtime(tmp_path):
 
 
 def test_ensure_extension_nls_files_fills_only_missing_catalogs(tmp_path):
-    from cinter.ifserver.maintenance.install.codeoss_install import _ensure_extension_nls_files
+    from cf.ifserver.maintenance.install.codeoss_install import _ensure_extension_nls_files
 
     missing = tmp_path / "extensions" / "missing"
     existing = tmp_path / "extensions" / "existing"
@@ -824,7 +824,7 @@ def test_unchanged_upstream_refreshes_stale_static_workbench_bootstrap(tmp_path,
 
 
 def test_prune_static_web_runtime_removes_debug_build_and_desktop_extension_material(tmp_path):
-    from cinter.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
+    from cf.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
 
     web = tmp_path / "Web"
     (web / "out").mkdir(parents=True)
@@ -868,7 +868,7 @@ def test_prune_static_web_runtime_removes_debug_build_and_desktop_extension_mate
 
 
 def test_prune_static_web_runtime_removes_non_editor_web_surfaces_and_server_platform_products(tmp_path):
-    from cinter.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
+    from cf.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
 
     web = tmp_path / "Web"
     (web / "out" / "vs" / "workbench" / "api" / "node").mkdir(parents=True)
@@ -907,7 +907,7 @@ def test_prune_static_web_runtime_removes_non_editor_web_surfaces_and_server_pla
     assert not (language / "package-lock.json").exists()
 
 def test_runtime_copy_ignore_excludes_package_build_and_debug_material():
-    from cinter.ifserver.maintenance.install.codeoss_install import _runtime_copy_ignore
+    from cf.ifserver.maintenance.install.codeoss_install import _runtime_copy_ignore
 
     ignored = _runtime_copy_ignore("/tmp/package", [
         ".bin", ".git", ".github", "test", "tests", "src", "coverage",
@@ -1051,7 +1051,7 @@ def test_packaged_cinterforge_extension_is_inlined_as_system_builtin_for_file_mo
 def test_prune_static_web_runtime_retries_macos_enotempty(tmp_path, monkeypatch):
     import errno
     import shutil
-    from cinter.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
+    from cf.ifserver.maintenance.install.codeoss_install import _prune_static_web_runtime
 
     web = tmp_path / "Web.staging"
     copilot = web / "extensions" / "copilot"
@@ -1074,7 +1074,7 @@ def test_prune_static_web_runtime_retries_macos_enotempty(tmp_path, monkeypatch)
         return real_rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", flaky_rmtree)
-    monkeypatch.setattr("cinter.ifserver.maintenance.install.codeoss_install.time.sleep", lambda _delay: None)
+    monkeypatch.setattr("cf.ifserver.maintenance.install.codeoss_install.time.sleep", lambda _delay: None)
 
     result = _prune_static_web_runtime(web)
     assert attempts["copilot"] == 1

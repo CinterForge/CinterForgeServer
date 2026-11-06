@@ -34,7 +34,7 @@ def _project_root() -> Path:
 
 def _external_builds_root() -> Path:
     # Generated development assets live beside Cinter, not inside the checkout.
-    from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+    from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
     return cinterforgeBuildsRootPath(_project_root())
 
@@ -136,7 +136,7 @@ def character_thumbnail_recipe_relative_path(character_id: str) -> str:
     return f'Thumbnails/Mixamo/{hashlib.sha256(str(character_id).encode()).hexdigest()[:24]}.recipe.json'
 
 def character_thumbnail_recipe(character_id: str) -> dict[str, Any]:
-    from cinter.ifserver.assets.asset_management import assets_root
+    from cf.ifserver.assets.asset_management import assets_root
     root = assets_root().expanduser().resolve()
     path = (root / Path(character_thumbnail_recipe_relative_path(character_id))).resolve()
     if not path.is_file():
@@ -148,7 +148,7 @@ def character_thumbnail_recipe(character_id: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 def character_thumbnail_path(character_id: str) -> Path:
-    from cinter.ifserver.assets.asset_management import assets_root
+    from cf.ifserver.assets.asset_management import assets_root
     relative = character_thumbnail_relative_path(character_id)
     path = (assets_root().expanduser().resolve() / Path(relative)).resolve()
     if not path.is_file():
@@ -170,7 +170,7 @@ def save_character_thumbnail(character_id: str, data_url: str, recipe: str='', a
     if len(raw) > 4 * 1024 * 1024:
         raise ValueError('character thumbnail is too large')
     from PIL import Image
-    from cinter.ifserver.assets.asset_management import assets_root
+    from cf.ifserver.assets.asset_management import assets_root
     relative = character_thumbnail_relative_path(character_id)
     root = assets_root().expanduser().resolve()
     path = (root / Path(relative)).resolve()

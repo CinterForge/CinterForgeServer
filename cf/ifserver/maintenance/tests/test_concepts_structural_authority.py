@@ -1,4 +1,4 @@
-from cinter.ifserver.model import concepts
+from cf.ifserver.model import concepts
 
 
 def test_authored_category_cannot_demote_compiler_proven_room(monkeypatch):

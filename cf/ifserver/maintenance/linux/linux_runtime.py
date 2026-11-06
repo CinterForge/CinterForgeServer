@@ -13,7 +13,7 @@ server-side tests (Minecraft is the second acceptance test).
 from __future__ import annotations
 
 from ...engine.process_launch import run_process
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 import json
 import os
@@ -245,14 +245,14 @@ def run_ifplayer(title: str, *, solutions: bool = False) -> int:
     if platform.system() == "Linux":
         repo = _repo_root(); py = _builds_root() / "Linux/hopeenv/bin/python"
         env = os.environ.copy(); env["PYTHONPATH"] = str(repo / "CinterForgeServer") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        return run_process([str(py), "-m", "cinter.ifserver.engine.ifplayer", title, "--no-browser"] + (["--solutions"] if solutions else []), cwd=repo, env=env, hide_window=False).returncode
+        return run_process([str(py), "-m", "cf.ifserver.engine.ifplayer", title, "--no-browser"] + (["--solutions"] if solutions else []), cwd=repo, env=env, hide_window=False).returncode
     binary = _container()
     _ensure_system(binary)
     _ensure_container(binary)
     command = (
         f"cd {shlex.quote(GUEST_REPO)} && "
         "export PYTHONPATH=/workspace/CinterForgeServer${PYTHONPATH:+:$PYTHONPATH}; "
-        f"/builds/Linux/hopeenv/bin/python -m cinter.ifserver.engine.ifplayer {shlex.quote(title)} --no-browser{solution_arg}"
+        f"/builds/Linux/hopeenv/bin/python -m cf.ifserver.engine.ifplayer {shlex.quote(title)} --no-browser{solution_arg}"
     )
     return _exec(binary, command, check=False).returncode
 

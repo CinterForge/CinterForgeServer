@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.engine.ifplayer import _rewrite_live_story_runtime_url
+from cf.ifserver.engine.ifplayer import _rewrite_live_story_runtime_url
 
 
 def test_build_reload_rewrites_runtime_extension_from_z3_to_z8(tmp_path: Path):

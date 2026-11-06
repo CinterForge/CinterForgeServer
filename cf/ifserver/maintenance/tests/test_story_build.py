@@ -1,5 +1,5 @@
 from pathlib import Path
-from cinter.ifserver.maintenance import story_build
+from cf.ifserver.maintenance import story_build
 
 
 

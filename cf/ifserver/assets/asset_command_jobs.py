@@ -31,15 +31,15 @@ def _asset_command_job_progress(job_id: str, **fields: Any) -> None:
 
 
 def _run_asset_push_job(job_id: str) -> None:
-    from cinter.ifserver.assets.asset_management import asset_progress_output, publish_official
-    from cinter.ifserver.assets.collaboration_sync import mark_dirty, sync_now
+    from cf.ifserver.assets.asset_management import asset_progress_output, publish_official
+    from cf.ifserver.assets.collaboration_sync import mark_dirty, sync_now
 
     try:
         # Legacy Story shell Blockify files are migration seed data, never runtime
         # authority. Reconcile them into the canonical UCI asset only at the explicit
         # publish boundary so clean collaborators receive the complete Blockify
         # representation without paying migration work on every editor launch.
-        from cinter.ifserver.assets.asset_terrain import ensure_all_story_terrain_assets
+        from cf.ifserver.assets.asset_terrain import ensure_all_story_terrain_assets
         _asset_command_job_progress(
             job_id,
             state="running",
@@ -131,8 +131,8 @@ def _start_asset_push_job() -> dict[str, Any]:
 
 
 def _run_asset_pull_job(job_id: str) -> None:
-    from cinter.ifserver.assets.asset_management import asset_progress_output, pull_official
-    from cinter.ifserver.assets.collaboration_sync import sync_now
+    from cf.ifserver.assets.asset_management import asset_progress_output, pull_official
+    from cf.ifserver.assets.collaboration_sync import sync_now
 
     try:
         # WorldData is the project-authoring authority and must not be blocked by

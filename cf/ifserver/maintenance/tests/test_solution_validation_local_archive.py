@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.maintenance.solution_validation import SolutionTarget, _solution_source_text
+from cf.ifserver.maintenance.solution_validation import SolutionTarget, _solution_source_text
 
 
 def test_local_solution_source_is_read_from_real_dracula_inform_project(tmp_path: Path) -> None:
@@ -46,7 +46,7 @@ def test_local_solution_source_uses_canonical_story_id_directory_name(tmp_path: 
 
 
 def test_dracula_solution_resolves_shared_builds_root(tmp_path: Path, monkeypatch) -> None:
-    from cinter.ifserver.maintenance import solution_validation
+    from cf.ifserver.maintenance import solution_validation
 
     repo = tmp_path / "Cinter" / "CinterForge"
     repo.mkdir(parents=True)

@@ -14,8 +14,8 @@ if str(_CINTERFORGE_SERVER_ROOT) not in sys.path:
 
 
 def builds_root(repo_root: Path) -> Path:
-    """Delegate build-root ownership to the shared HopeFileIO service."""
-    from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+    """Resolve generated products through lightweight central CinterIO (no runtime imports)."""
+    from cf.io.CinterIO import cinterforgeBuildsRootPath
 
     return cinterforgeBuildsRootPath(repo_root)
 

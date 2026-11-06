@@ -46,7 +46,7 @@ def test_frobozz_codeoss_capability_reuses_validated_static_staging_result():
 def test_frobozz_static_host_live_serves_cinterforge_code_extension():
     py = (ROOT / "Server" / "engine" / "ifplayer.py").read_text(encoding="utf-8")
     resolver = (ROOT / "Server" / "engine" / "http_paths.py").read_text(encoding="utf-8")
-    assert 'from cinter.ifserver.engine.http_paths import resolve_ifplayer_http_path' in py
+    assert 'from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path' in py
     assert 'if path.startswith("/codeoss/extensions/cinterforge-if/")' in resolver
     assert 'extension_root = (Path(__file__).resolve().parents[2] / "Authoring" / "codeoss_extension").resolve()' in resolver
     assert 'return candidate' in resolver
@@ -57,9 +57,9 @@ def test_frobozz_static_host_live_serves_cinterforge_code_extension():
 def test_ifplayer_serves_packaged_codeoss_without_runtime_tree_copy():
     py = (ROOT / "Server" / "engine" / "ifplayer.py").read_text(encoding="utf-8")
     resolver = (ROOT / "Server" / "engine" / "http_paths.py").read_text(encoding="utf-8")
-    assert 'from cinter.ifserver.engine.http_paths import resolve_ifplayer_http_path' in py
+    assert 'from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path' in py
     assert 'if path.startswith("/codeoss/")' in resolver
-    assert 'from cinter.ifserver.maintenance.install.codeoss_install import codeoss_web_root' in resolver
+    assert 'from cf.ifserver.maintenance.install.codeoss_install import codeoss_web_root' in resolver
     assert 'candidate = _safe_child(Path(codeoss_web_root())' in resolver
     assert 'shutil.copytree(codeoss_source, codeoss_target)' not in py
 

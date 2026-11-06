@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote as url_quote
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 _HTML_ESCAPE = html.escape
 
@@ -201,7 +201,7 @@ def _asset_migration_destination_is_current_and_complete(
 def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
         if operation == "asset-migration-block-thumbnail":
             import base64
-            from cinter.ifserver.assets.asset_management import _blockify_hero_icon_png
+            from cf.ifserver.assets.asset_management import _blockify_hero_icon_png
             voxels = [row for row in list(body.get("voxels") or []) if isinstance(row, dict)]
             if not voxels:
                 raise ValueError("migration block thumbnail requires voxels")
@@ -211,8 +211,8 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
 
         if operation in {"asset-migration-save", "asset-migration-save-proof"}:
             import base64
-            from cinter.ifserver.assets.asset_management import assets_root
-            from cinter.ifserver.assets.asset_management import _write_blockify_mcaddon
+            from cf.ifserver.assets.asset_management import assets_root
+            from cf.ifserver.assets.asset_management import _write_blockify_mcaddon
 
             top_level = str(body.get("top_level") or "").strip()
             uci = str(body.get("uci") or "").strip()
@@ -361,7 +361,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
                     # Minecraft artifact + rendered thumbnail + metadata are duplicated.
                     # The large Solid/Block GLTF trees remain single-copy canonical data.
                     if pack_name:
-                        from cinter.ifserver.assets.asset_management import project_root
+                        from cf.ifserver.assets.asset_management import project_root
                         safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
                         staged_folder = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "MCAddons" / safe_pack / command_name
                         staged_folder.mkdir(parents=True, exist_ok=True)
@@ -422,7 +422,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             )
 
         if operation in {"asset-image-convert-local", "asset-image-convert-publish"}:
-            from cinter.ifserver.assets.asset_management import assets_root
+            from cf.ifserver.assets.asset_management import assets_root
             source_relative = str(body.get("path") or "").strip().replace("\\", "/").strip("/")
             root = assets_root().resolve()
             source = (root / source_relative).resolve()
@@ -455,7 +455,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(path=destination.relative_to(root).as_posix(), uci=uci, files=len(files))
 
         if operation == "asset-managed-publish":
-            from cinter.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
+            from cf.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
             relative = str(body.get("path") or "").strip().replace("\\", "/").strip("/")
             if not relative:
                 raise ValueError("managed asset path is required")
@@ -477,7 +477,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(path=relative, uci=str(manifest.get("uci") or ""), files=len(files))
 
         if operation == "asset-migration-stage-existing":
-            from cinter.ifserver.assets.asset_management import assets_root, project_root
+            from cf.ifserver.assets.asset_management import assets_root, project_root
 
             top_level = str(body.get("top_level") or "").strip()
             uci = str(body.get("uci") or "").strip()
@@ -533,7 +533,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(path=destination.relative_to(root).as_posix(), addon=addon_relative)
 
         if operation == "asset-migration-pack-staging-status":
-            from cinter.ifserver.assets.asset_management import project_root
+            from cf.ifserver.assets.asset_management import project_root
 
             root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "MCAddons"
             staged_ucis: list[str] = []
@@ -560,7 +560,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             )
 
         if operation == "asset-migration-pack-reset":
-            from cinter.ifserver.assets.asset_management import project_root
+            from cf.ifserver.assets.asset_management import project_root
             root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "MCAddons"
             if root.exists():
                 shutil.rmtree(root)
@@ -570,7 +570,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
 
         if operation == "asset-migration-build-packs":
             import uuid
-            from cinter.ifserver.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
+            from cf.ifserver.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
 
             root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "MCAddons"
             root.mkdir(parents=True, exist_ok=True)
@@ -663,7 +663,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(packs=built, count=len(built))
 
         if operation == "asset-migration-pack-galleries":
-            from cinter.ifserver.assets.asset_management import project_root
+            from cf.ifserver.assets.asset_management import project_root
 
             root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "MCAddons"
             root.mkdir(parents=True, exist_ok=True)
@@ -811,7 +811,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
 
         if operation == "asset-migration-gallery":
             from html import escape
-            from cinter.ifserver.assets.asset_management import assets_root
+            from cf.ifserver.assets.asset_management import assets_root
 
             root = assets_root().resolve()
             cards: list[str] = []

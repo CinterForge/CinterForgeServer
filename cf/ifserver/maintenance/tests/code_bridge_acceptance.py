@@ -18,7 +18,7 @@ HARNESS=Path(__file__).with_name('codeoss_extension_acceptance.js')
 def _compile(body:dict)->dict:
     return {'compiled':True,'artifact':'story.zblorb','diagnostics':[{'path':str(body.get('path') or '/story.ni'),'line':2,'column':3,'message':'fixture diagnostic'}]}
 def run(codeoss_build:Path,node:Path)->None:
-    from cinter.ifserver.engine.code_bridge import CodeBridge
+    from cf.ifserver.engine.code_bridge import CodeBridge
     workbench=codeoss_build/'out'/'vs'/'code'/'browser'/'workbench'/'workbench.html'
     staged_extension=codeoss_build/'extensions'/'cinterforge-if'/'extension.js'
     if not workbench.is_file(): raise RuntimeError(f'Staged Code - OSS workbench is missing: {workbench}')

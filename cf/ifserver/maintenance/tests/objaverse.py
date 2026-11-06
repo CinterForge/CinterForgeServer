@@ -35,7 +35,7 @@ def _storage_roots() -> list[Path]:
         if raw:
             roots.append(Path(raw).expanduser())
     try:
-        from cinter.io.HopeFileIO import cinterforgeInstallStorageRootPath
+        from cf.io.CinterFileIO import cinterforgeInstallStorageRootPath
         raw = str(cinterforgeInstallStorageRootPath() or "").strip()
         if raw:
             roots.append(Path(raw).expanduser())

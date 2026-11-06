@@ -82,7 +82,7 @@ def visual_catalog_url(public_asset_base_url: str) -> str:
 
 def authenticated_asset_keys(*, prefix: str, log_message: Callable[[str], None]) -> list[str]:
     """Enumerate the canonical Assets prefix through authenticated R2."""
-    from cinter.ifserver.assets.collaboration_sync import _r2_config
+    from cf.ifserver.assets.collaboration_sync import _r2_config
 
     r2, config = _r2_config()
     try:
@@ -162,7 +162,7 @@ def load_visual_catalog(
     catalog_from_keys: Callable[[list[str]], dict[str, Any]],
 ) -> dict[str, Any]:
     """Load the visual catalog through authenticated R2, with inventory fallback."""
-    from cinter.ifserver.assets.collaboration_sync import _r2_config, _r2_key
+    from cf.ifserver.assets.collaboration_sync import _r2_config, _r2_key
 
     r2, config = _r2_config()
     key = _r2_key(prefix, _CATALOG_FILENAME)

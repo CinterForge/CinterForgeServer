@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from cinter.ifserver.data.metaproject import constituent_aliases, load_metaproject
-from cinter.ifserver.data.project_catalog import editor_project_ids, generate_projects_manifest
+from cf.ifserver.data.metaproject import constituent_aliases, load_metaproject
+from cf.ifserver.data.project_catalog import editor_project_ids, generate_projects_manifest
 
 ROOT = Path(__file__).resolve().parents[3]
 FROBOZZ = ROOT / "Story" / "STORY-Frobozz"

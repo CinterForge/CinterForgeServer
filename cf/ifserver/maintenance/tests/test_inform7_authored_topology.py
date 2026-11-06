@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.engine.source_topology import (
+from cf.ifserver.engine.source_topology import (
     _inform7_authored_topology,
     _inform7_cinterforge_export_topology,
 )
@@ -54,7 +54,7 @@ def test_authored_inform7_topology_includes_predeclared_portal_relation(tmp_path
 
 def test_source_runtime_match_accepts_authoritative_zblorb_in_source_tree(tmp_path: Path):
     import hashlib
-    from cinter.ifserver.engine.source_topology import _source_matches_runtime
+    from cf.ifserver.engine.source_topology import _source_matches_runtime
 
     runtime = tmp_path / "Castle Dracula.zblorb"
     runtime.write_bytes(b"FORM-zblorb-runtime")
@@ -67,7 +67,7 @@ def test_source_runtime_match_accepts_authoritative_zblorb_in_source_tree(tmp_pa
 
 def test_source_runtime_match_keeps_native_z8_support(tmp_path: Path):
     import hashlib
-    from cinter.ifserver.engine.source_topology import _source_matches_runtime
+    from cf.ifserver.engine.source_topology import _source_matches_runtime
 
     runtime = tmp_path / "HugeCave.z8"
     runtime.write_bytes(b"native-z8-runtime")
@@ -80,7 +80,7 @@ def test_source_runtime_match_keeps_native_z8_support(tmp_path: Path):
 
 def test_matching_source_root_accepts_sibling_compiled_zblorb(tmp_path: Path):
     import hashlib
-    from cinter.ifserver.engine.source_topology import _matching_source_root
+    from cf.ifserver.engine.source_topology import _matching_source_root
 
     builds = tmp_path / "Builds" / "InteractiveFiction"
     source = builds / "Sources" / "STORY-Dracula"
@@ -143,7 +143,7 @@ def test_cinterforge_export_topology_uses_explicit_room_and_edge_records(tmp_pat
 
 
 def test_inform7_topology_ignores_stale_generated_and_extracted_source_copies(tmp_path: Path):
-    from cinter.ifserver.engine.source_topology import _authoritative_inform7_source_files
+    from cf.ifserver.engine.source_topology import _authoritative_inform7_source_files
 
     project = tmp_path / "Builds" / "InteractiveFiction" / "Projects" / "STORY-Example"
     maintained = project / "Source" / "example.inform" / "Source" / "story.ni"
@@ -163,7 +163,7 @@ def test_inform7_topology_ignores_stale_generated_and_extracted_source_copies(tm
 
 
 def test_generated_inform7_topology_maps_runtime_compiler_symbols_without_gameinfo_dbg(tmp_path: Path):
-    from cinter.ifserver.engine.source_topology import _inform7_generated_topology
+    from cf.ifserver.engine.source_topology import _inform7_generated_topology
 
     inform_project = tmp_path / "example.inform"
     source_dir = inform_project / "Source"
@@ -203,7 +203,7 @@ def test_generated_inform7_topology_maps_runtime_compiler_symbols_without_gamein
 
 def test_inform7_room_symbol_mapping_uses_runtime_identity_before_semantic_room_labels(tmp_path: Path):
     """Compiler K1_room identity must define rooms before heuristic semantics do."""
-    from cinter.ifserver.engine.source_topology import _inform7_room_symbol_object_ids
+    from cf.ifserver.engine.source_topology import _inform7_room_symbol_object_ids
 
     inform_project = tmp_path / "example.inform"
     source_dir = inform_project / "Source"
@@ -237,7 +237,7 @@ def test_inform7_room_symbol_mapping_uses_runtime_identity_before_semantic_room_
 
 def test_inform7_room_symbol_mapping_preserves_possessive_apostrophe_identity(tmp_path: Path):
     """Inform's _s_ compiler spelling and runtime apostrophe spelling are identical identity."""
-    from cinter.ifserver.engine.source_topology import _inform7_room_symbol_object_ids
+    from cf.ifserver.engine.source_topology import _inform7_room_symbol_object_ids
 
     source_root = tmp_path / "Source"
     build_root = source_root / "story.inform" / "Build"
@@ -265,7 +265,7 @@ def test_inform7_room_symbol_mapping_preserves_possessive_apostrophe_identity(tm
 
 def test_generated_inform7_topology_uses_k1_room_catalog_and_apostrophe_identity(tmp_path: Path):
     """Generic Inform imports must not need EXPORTDATA or heuristic room labels."""
-    from cinter.ifserver.engine.source_topology import _inform7_generated_topology
+    from cf.ifserver.engine.source_topology import _inform7_generated_topology
 
     inform_project = tmp_path / "example.inform"
     source_dir = inform_project / "Source"
@@ -304,7 +304,7 @@ def test_generated_inform7_topology_uses_k1_room_catalog_and_apostrophe_identity
 
 def test_exact_inform7_room_identity_discards_incompatible_heuristic_room_name(tmp_path: Path, monkeypatch):
     """Exact K1_room identity must not inherit an object's stale observed label."""
-    from cinter.ifserver.engine import source_topology
+    from cf.ifserver.engine import source_topology
 
     source_root = tmp_path / "example.inform"
     build_dir = source_root / "Build"
@@ -344,7 +344,7 @@ def test_exact_inform7_room_identity_discards_incompatible_heuristic_room_name(t
 
 
 def test_inform7_symbol_name_compatibility_preserves_real_room_name():
-    from cinter.ifserver.engine.source_topology import _inform7_symbol_matches_printed_name
+    from cf.ifserver.engine.source_topology import _inform7_symbol_matches_printed_name
 
     assert _inform7_symbol_matches_printed_name("I_three_women_s_room_U1", "Three Women's Room")
     assert _inform7_symbol_matches_printed_name("I_count_s_corridor_U1", "Count’s Corridor")
@@ -354,7 +354,7 @@ def test_inform7_symbol_name_compatibility_preserves_real_room_name():
 
 def test_exact_inform7_room_identity_survives_later_runtime_correlation():
     """Traversal evidence cannot rename a compiler-proven Inform room."""
-    from cinter.ifserver.engine import zmachine
+    from cf.ifserver.engine import zmachine
 
     graph = {
         "nodes": [

@@ -10,11 +10,11 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from cinter.ifserver.data.project_paths import data_dir, frobozz_data_dir
+from cf.ifserver.data.project_paths import data_dir, frobozz_data_dir
 from typing import Any
 
-from cinter.ifserver.data.metaproject import constituent_aliases
-from cinter.ifserver.data.story_registry import story_specs
+from cf.ifserver.data.metaproject import constituent_aliases
+from cf.ifserver.data.story_registry import story_specs
 
 SCHEMA = "cinterforge.ifplayer.unified-scene.v1"
 # UnifiedScene is the shared single-story spatial source and Minecraft-export input.

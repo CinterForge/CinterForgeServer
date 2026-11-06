@@ -20,7 +20,7 @@ def test_only_runtime_constructs_public_managed_asset_url():
 
 
 def test_worlddata_managed_identity_is_relative_and_does_not_capture_plain_strings():
-    from cinter.ifserver.data.world_data import _world_asset_reference
+    from cf.ifserver.data.world_data import _world_asset_reference
     assert _world_asset_reference('<builds>/InteractiveFiction/Assets/Objects/Door/Door.glb') == 'Objects/Door/Door.glb'
     assert _world_asset_reference('Objects/Door/Door.glb') == 'Objects/Door/Door.glb'
     assert _world_asset_reference('https://bucket.example/assets/Objects/Door/Door.glb') == ''

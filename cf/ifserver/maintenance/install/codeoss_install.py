@@ -55,7 +55,7 @@ def codeoss_build_root(repo_root: Path | None = None) -> Path:
     if repo_root is not None:
         return codeoss_root(Path(repo_root).expanduser().resolve())
 
-    from cinter.io.HopeFileIO import cinterforgeInstallStorageRootPath
+    from cf.io.CinterFileIO import cinterforgeInstallStorageRootPath
 
     storage_root = Path(cinterforgeInstallStorageRootPath()).expanduser().resolve()
     return storage_root / "InteractiveFiction" / "CodeOSS"
@@ -95,7 +95,7 @@ def validate_codeoss_web(web: Path) -> None:
     if not scanner_compiled:
         raise RuntimeError(
             "Code-OSS compiled built-in extension scanner lacks CinterForge discovery. "
-            "Rebuild the CodeOSS Web product with --update-data; an HTML manifest cannot activate the extension."
+            "Rebuild the CodeOSS Web product through WebApp Setup; an HTML manifest cannot activate the extension."
         )
     if "{{" in text:
         raise RuntimeError(f"Code - OSS static workbench has unresolved template substitutions: {workbench}")
@@ -1581,15 +1581,12 @@ def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, forc
     if codeoss_is_installed(repo) and not refresh and not force:
         return json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
     if not refresh and not force:
-        archive = repo / 'CinterForgeWebApp/static/Code/Libs/CinterForgeVendor/CodeOSS.cflib'
-        if archive.is_file():
-            from cinter.build_cinterforge.runtime.client_vendor import install_tool
-            install_tool(repo, 'CodeOSS')
-            validate_codeoss_web(web)
-            return json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+        # Source checkouts never embed precompiled .cflib archives. A consumer
+        # obtains the finished runtime through the published WebApp package;
+        # WebApp Setup explicitly requests refresh=True for source compilation.
         raise RuntimeError(
             f"Packaged Code - OSS web runtime is missing: {web}. "
-            "Run normal CinterForge setup/product sync to install the published runtime."
+            "Build with WebApp Setup or install the published WebApp runtime."
         )
 
     ref = str(os.environ.get("CINTERFORGE_CODEOSS_REF") or CODEOSS_REF).strip() or CODEOSS_REF

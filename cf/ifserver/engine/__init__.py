@@ -1,18 +1,43 @@
 # =============================================================================
 # CINTERFORGE IF FILE PURPOSE
-# Exposes the assembled Interactive Fiction engine package API.
-# The implementation is loaded by engine.core from ordered source parts that share the mature engine namespace.
-# Most code outside the IF package should import cinter.ifserver.main instead of this compatibility facade.
+# Compatibility facade for the assembled Interactive Fiction engine.
+# Maintenance/build helpers must be importable without starting the game engine.
 # =============================================================================
-
 """CinterForge Interactive Fiction engine package.
 
-Public compatibility facade for the refactored engine subsystems.
+The complete game engine is assembled by :mod:`.core`, but importing a small
+maintenance helper such as ``engine.build_layout`` or ``engine.process_launch``
+must *not* initialize it.  WebApp Setup uses those helpers to compile and stage
+CodeOSS and Voxel without loading a running IF game or native services.
+
+Legacy attribute access to the assembled engine is preserved on demand.
 """
-from . import core as _core
+from __future__ import annotations
 
-for _name, _value in vars(_core).items():
-    if not _name.startswith("__"):
-        globals()[_name] = _value
+from importlib import import_module
+from pathlib import Path
 
-__all__ = [name for name in globals() if not name.startswith("__") and name not in {"_core", "_name", "_value"}]
+
+def __getattr__(name: str):
+    if name.startswith('_'):
+        raise AttributeError(name)
+    # Python's ``from package import submodule`` checks attributes before
+    # importing the submodule.  Import submodules directly, not through the
+    # full core namespace.  No broad exception handler: broken modules fail.
+    if name.isidentifier() and (Path(__file__).parent / (name + '.py')).is_file():
+        module = import_module('.' + name, __name__)
+        globals()[name] = module
+        return module
+    core = import_module('.core', __name__)
+    try:
+        value = getattr(core, name)
+    except AttributeError:
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}') from None
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    # Attribute discovery may request the full engine; ordinary import does not.
+    core = import_module('.core', __name__)
+    return sorted(set(globals()) | {n for n in vars(core) if not n.startswith('__')})

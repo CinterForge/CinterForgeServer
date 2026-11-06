@@ -394,21 +394,12 @@ def ensure_blockbench(
 def ensure_blockbench_for_runtime(repo_root: Path | None = None) -> dict[str, Any]:
     """Best-effort check of the packaged Blockbench runtime at IFPlayer startup.
 
-    Ordinary runtime never acquires/builds Blockbench. Normal setup installs the
-    published Web runtime; update-data remains the sole automatic producer path.
+    Ordinary runtime never acquires/builds Blockbench. WebApp Setup compiles
+    it; consumers use the published WebApp package, not a checked-in bundle.
     """
     try:
         return ensure_blockbench(repo_root, refresh=False)
     except RuntimeError as exc:
-        repo = Path(repo_root).expanduser().resolve() if repo_root else _project_root()
-        archive = repo / 'CinterForgeWebApp/static/Code/Libs/CinterForgeVendor/Blockbench.cflib'
-        if archive.is_file():
-            try:
-                from cinter.build_cinterforge.runtime.client_vendor import install_tool
-                install_tool(repo, 'Blockbench')
-                return ensure_blockbench(repo, refresh=False)
-            except Exception as vendor_exc:
-                _log(f'vendored client library install failed: {vendor_exc}')
         _log(f"unavailable during runtime startup: {exc}")
-        _log("continuing without Blockbench; run normal CinterForge setup/product sync to install the published runtime")
+        _log("continuing without Blockbench; build with WebApp Setup or install the published runtime")
         return {}

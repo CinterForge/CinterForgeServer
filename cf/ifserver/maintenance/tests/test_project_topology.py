@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-import cinter.ifserver.data.project_paths as project_paths
+import cf.ifserver.data.project_paths as project_paths
 
 
 def test_project_asset_closure_validates_builds_without_copying(monkeypatch, tmp_path: Path):

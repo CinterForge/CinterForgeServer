@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 from .asset_blockify import _blockbench_resource_session, save_blockbench_override, save_blockify
 from .asset_management import ASSET_REFERENCE_VERSION, SCHEMA, _ASSET_PROGRESS_CONTEXT, _ASSETS_ROOT_CONTEXT, _authoritative_tree_snapshot, _load_manifest, _overlay_authoritative_tree, _sha256, assets_root, log, merge_library, project_root
 _SYNC_LOCK = threading.Lock()
@@ -485,7 +485,7 @@ def _temporary_assets_root(root: Path):
         _ASSETS_ROOT_CONTEXT.reset(token)
 
 def _cloudflare_download_to(relative_path: str, destination: Path) -> None:
-    from cinter.ifserver.assets.collaboration_sync import _r2_config, _r2_key
+    from cf.ifserver.assets.collaboration_sync import _r2_config, _r2_key
     rel = str(relative_path or '').replace('\\', '/').lstrip('/')
     if not rel or '..' in Path(rel).parts or Path(rel).is_absolute():
         raise ValueError(f'invalid Cloudflare asset path: {relative_path}')
@@ -1031,23 +1031,23 @@ def sync_official(progress: Callable[..., None] | None=None, *, reconcile_remote
     return {'ok': True, 'skipped': False, 'reconcile': reconcile, 'transport': extracted, 'root': 'Builds/InteractiveFiction/Assets', 'library': None, 'simulated': _using_linux_cloudflare_simulation(), 'upload': upload}
 
 def _cloudflare_visual_catalog(root: Path) -> dict[str, Any]:
-    from cinter.ifserver.assets.asset_cloudflare_catalog import build_visual_catalog
+    from cf.ifserver.assets.asset_cloudflare_catalog import build_visual_catalog
     return build_visual_catalog(root, sha256_file=_sha256)
 
 def cloudflare_visual_catalog_url() -> str:
-    from cinter.ifserver.assets.asset_cloudflare_catalog import visual_catalog_url
+    from cf.ifserver.assets.asset_cloudflare_catalog import visual_catalog_url
     return visual_catalog_url(public_asset_base_url())
 
 def _authenticated_cloudflare_asset_keys() -> list[str]:
-    from cinter.ifserver.assets.asset_cloudflare_catalog import authenticated_asset_keys
+    from cf.ifserver.assets.asset_cloudflare_catalog import authenticated_asset_keys
     return authenticated_asset_keys(prefix=_cloudflare_prefix(), log_message=log)
 
 def _visual_catalog_from_cloudflare_keys(keys: list[str]) -> dict[str, Any]:
-    from cinter.ifserver.assets.asset_cloudflare_catalog import visual_catalog_from_keys
+    from cf.ifserver.assets.asset_cloudflare_catalog import visual_catalog_from_keys
     return visual_catalog_from_keys(keys)
 
 def load_cloudflare_visual_catalog() -> dict[str, Any]:
-    from cinter.ifserver.assets.asset_cloudflare_catalog import load_visual_catalog
+    from cf.ifserver.assets.asset_cloudflare_catalog import load_visual_catalog
     return load_visual_catalog(prefix=_cloudflare_prefix(), list_asset_keys=_authenticated_cloudflare_asset_keys, catalog_from_keys=_visual_catalog_from_cloudflare_keys)
 
 def sync_cloudflare_visual_assets(progress: Callable[..., None] | None=None) -> dict[str, Any]:

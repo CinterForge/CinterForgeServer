@@ -19,7 +19,7 @@ class ExtensionBundleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / 'cinterforge-if'
             shutil.copytree(WEB_EXTENSION, destination)
-            from cinter.ifserver.maintenance.extension_bundle import build_extension_bundle
+            from cf.ifserver.maintenance.extension_bundle import build_extension_bundle
             bundle = build_extension_bundle(destination)
             manifest = json.loads((destination / 'package.json').read_text())
             source = bundle.read_text()

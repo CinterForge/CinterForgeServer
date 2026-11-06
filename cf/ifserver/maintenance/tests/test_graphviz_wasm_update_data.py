@@ -11,7 +11,7 @@ from pathlib import Path
 
 def test_graphviz_wasm_manifest_accepts_no_external_wasm(tmp_path):
     import json
-    from cinter.ifserver.maintenance.graphviz_wasm_install import _package_manifest
+    from cf.ifserver.maintenance.graphviz_wasm_install import _package_manifest
 
     (tmp_path / "package.json").write_text(
         json.dumps({"name": "@viz-js/viz", "version": "3.30.0", "main": "./dist/viz.js"}), encoding="utf-8"
@@ -26,7 +26,7 @@ def test_graphviz_wasm_manifest_accepts_no_external_wasm(tmp_path):
 
 def test_graphviz_wasm_recovers_license_omitted_by_npm_payload(tmp_path, monkeypatch):
     from io import BytesIO
-    from cinter.ifserver.maintenance import graphviz_wasm_install as install
+    from cf.ifserver.maintenance import graphviz_wasm_install as install
 
     class Response(BytesIO):
         def __enter__(self):
@@ -42,14 +42,14 @@ def test_graphviz_wasm_recovers_license_omitted_by_npm_payload(tmp_path, monkeyp
 
 
 def test_graphviz_wasm_license_recovery_is_version_pinned():
-    from cinter.ifserver.maintenance.graphviz_wasm_install import GRAPHVIZ_WASM_LICENSE_URL
+    from cf.ifserver.maintenance.graphviz_wasm_install import GRAPHVIZ_WASM_LICENSE_URL
     assert "release-viz-3.30.0/LICENSE" in GRAPHVIZ_WASM_LICENSE_URL
 
 
 def test_graphviz_wasm_rejects_missing_declared_entry(tmp_path):
     import json
     import pytest
-    from cinter.ifserver.maintenance.graphviz_wasm_install import _package_manifest
+    from cf.ifserver.maintenance.graphviz_wasm_install import _package_manifest
 
     (tmp_path / "package.json").write_text(
         json.dumps({"name": "@viz-js/viz", "version": "3.30.0", "main": "./dist/viz.js"}), encoding="utf-8"

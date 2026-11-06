@@ -14,7 +14,7 @@ from .base import PuzzleAdvice, PuzzleDefinition, PuzzleRuntimeContext, clean_ac
 
 
 def _discover_puzzle_modules():
-    package = __package__ or "cinter.ifserver.model.puzzles"
+    package = __package__ or "cf.ifserver.model.puzzles"
     ignored = {"__init__", "base", "registry"}
     rows = []
     root = Path(__file__).parent

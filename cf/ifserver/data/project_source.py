@@ -160,7 +160,7 @@ def build_project_source_runtime(project: Path, output_root: Path) -> Path:
     output_root = Path(output_root).resolve()
     output_root.mkdir(parents=True, exist_ok=True)
 
-    from cinter.ifserver.maintenance import update_data
+    from cf.ifserver.maintenance import update_data
 
     if resolved.kind == "inform7":
         output = output_root / f"{project.name}.zblorb"

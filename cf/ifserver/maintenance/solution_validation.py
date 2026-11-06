@@ -49,9 +49,9 @@ for candidate in (str(SERVER_DIR), str(REPO_ROOT_DEFAULT)):
         sys.path.insert(0, candidate)
 
 import importlib  # noqa: E402
-from cinter.ifserver.engine.build_layout import builds_root
+from cf.ifserver.engine.build_layout import builds_root
 
-_if_core = importlib.import_module("cinter.ifserver.engine.core")
+_if_core = importlib.import_module("cf.ifserver.engine.core")
 
 STARTER_PAYLOAD_FOLDER = "Interactive Fiction Starter Pack"
 Z_SUFFIXES = {".z1", ".z2", ".z3", ".z4", ".z5", ".z6", ".z7", ".z8", ".zblorb", ".zlb"}
@@ -89,7 +89,7 @@ def _validation_fingerprint(repo_root: Path, target: SolutionTarget) -> dict[str
     modules: set[str] = set()
     for rule in rule_values:
         module_name = getattr(type(rule), "__module__", "")
-        if module_name.startswith("cinter.ifserver.model.devices."):
+        if module_name.startswith("cf.ifserver.model.devices."):
             modules.add(module_name)
     for module_name in sorted(modules):
         module = importlib.import_module(module_name)
@@ -192,19 +192,19 @@ def _store_replay_cache(repo_root: Path, story_id: str, source: Path) -> None:
 # maintainer replay harness imports the same concrete Device modules used by
 # live ifplayer so taxonomy moves cannot silently leave --update-data testing a
 # dead compatibility package.
-_boss_registry = importlib.import_module("cinter.ifserver.model.devices.core.boss_registry")
-RuntimeCombatRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.rogue").RuntimeCombatRule
-RuntimeHoodedFigureRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.hooded_figure").RuntimeHoodedFigureRule
-RuntimeCarouselRule = importlib.import_module("cinter.ifserver.model.devices.mechanical.vehicles.carousel").RuntimeCarouselRule
-RuntimeGhostRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.ghost").RuntimeGhostRule
-RuntimeMazeRule = importlib.import_module("cinter.ifserver.model.devices.mechanical.machines.baseball_diamond").RuntimeMazeRule
-RuntimeRobotRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.robot").RuntimeRobotRule
-RuntimePrincessRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.princess").RuntimePrincessRule
-RuntimeWizardRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.wizard").RuntimeWizardRule
-RuntimeBankRule = importlib.import_module("cinter.ifserver.model.devices.mechanical.containers.bank").RuntimeBankRule
-RuntimeBalloonRule = importlib.import_module("cinter.ifserver.model.devices.mechanical.vehicles.balloon_boss").RuntimeBalloonRule
-RuntimeEarthquakeRule = importlib.import_module("cinter.ifserver.model.devices.natural.nature.earthquake").RuntimeEarthquakeRule
-RuntimeOldManRule = importlib.import_module("cinter.ifserver.model.devices.natural.people.old_man").RuntimeOldManRule
+_boss_registry = importlib.import_module("cf.ifserver.model.devices.core.boss_registry")
+RuntimeCombatRule = importlib.import_module("cf.ifserver.model.devices.natural.people.rogue").RuntimeCombatRule
+RuntimeHoodedFigureRule = importlib.import_module("cf.ifserver.model.devices.natural.people.hooded_figure").RuntimeHoodedFigureRule
+RuntimeCarouselRule = importlib.import_module("cf.ifserver.model.devices.mechanical.vehicles.carousel").RuntimeCarouselRule
+RuntimeGhostRule = importlib.import_module("cf.ifserver.model.devices.natural.people.ghost").RuntimeGhostRule
+RuntimeMazeRule = importlib.import_module("cf.ifserver.model.devices.mechanical.machines.baseball_diamond").RuntimeMazeRule
+RuntimeRobotRule = importlib.import_module("cf.ifserver.model.devices.natural.people.robot").RuntimeRobotRule
+RuntimePrincessRule = importlib.import_module("cf.ifserver.model.devices.natural.people.princess").RuntimePrincessRule
+RuntimeWizardRule = importlib.import_module("cf.ifserver.model.devices.natural.people.wizard").RuntimeWizardRule
+RuntimeBankRule = importlib.import_module("cf.ifserver.model.devices.mechanical.containers.bank").RuntimeBankRule
+RuntimeBalloonRule = importlib.import_module("cf.ifserver.model.devices.mechanical.vehicles.balloon_boss").RuntimeBalloonRule
+RuntimeEarthquakeRule = importlib.import_module("cf.ifserver.model.devices.natural.nature.earthquake").RuntimeEarthquakeRule
+RuntimeOldManRule = importlib.import_module("cf.ifserver.model.devices.natural.people.old_man").RuntimeOldManRule
 
 
 @dataclass(frozen=True)
@@ -4053,7 +4053,7 @@ def _verify_target(
         raise RuntimeError(
             f"{target.title}: deterministic replay passed but canonical graph is missing: {graph_dir}"
         )
-    if_main = importlib.import_module("cinter.ifserver.main")
+    if_main = importlib.import_module("cf.ifserver.main")
     atlas_report = if_main.publish_verified_replay_atlas(
         graph_dir, replay_steps, story_id=target.story_id, title=target.title,
         runtime_sha256=runtime_digest, random_seed=selected_seed,

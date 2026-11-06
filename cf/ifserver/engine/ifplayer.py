@@ -303,7 +303,7 @@ def _repo_root() -> Path:
     An embedded Python module lives inside the app bundle, not the checkout.
     Its parent directories must never be interpreted as repository directories.
     """
-    from cinter.io.HopeFileIO import _cinterforgeSourceCheckoutRootPath
+    from cf.io.CinterFileIO import _cinterforgeSourceCheckoutRootPath
 
     checkout = _cinterforgeSourceCheckoutRootPath()
     if not checkout:
@@ -320,7 +320,7 @@ def _editor_source_root() -> Path:
     Debug and Release must use the same website-resource path authority as
     HopeHTTP, rather than constructing paths from Git or the Python bundle.
     """
-    from cinter.io.HopeFileIO import resource_path
+    from cf.io.CinterFileIO import resource_path
 
     editor_html = Path(resource_path("Code/IFPlayer/ifeditor.html"))
     source = editor_html.parent
@@ -342,7 +342,7 @@ def _ifplayer_log_path() -> Path:
         value = str(os.environ.get(name, "") or "").strip()
         if value:
             return Path(value).expanduser().resolve() / "Progress" / "ifplayer.log"
-    from cinter.ifserver.engine.build_layout import builds_root
+    from cf.ifserver.engine.build_layout import builds_root
 
     return builds_root(_repo_root()) / "Progress" / "ifplayer.log"
 
@@ -501,7 +501,7 @@ def _interactive_fiction_root(repo: Path) -> Path:
         value = str(os.environ.get(name, "") or "").strip()
         if value:
             return Path(value).expanduser().resolve() / "InteractiveFiction"
-    from cinter.ifserver.engine.build_layout import interactive_fiction_root
+    from cf.ifserver.engine.build_layout import interactive_fiction_root
 
     return interactive_fiction_root(repo)
 
@@ -524,7 +524,7 @@ def _load_update_helpers(repo: Path):
     not re-export the helper API, so IFPlayer imports the owning module directly.
     """
     del repo  # retained in the signature for call-site stability
-    return importlib.import_module("cinter.ifserver.maintenance.update_data")
+    return importlib.import_module("cf.ifserver.maintenance.update_data")
 
 
 def _find_existing_runtime(payload: Path, story_id: str) -> Path | None:
@@ -565,8 +565,8 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
     # Source compilers belong to explicit Build/update-data workflows; a consumer
     # or builder launching an already-built story must not need Inform 6/7 merely
     # because the distributable Project also contains its editable Source tree.
-    from cinter.ifserver.data.project_paths import project_root_for_story_id
-    from cinter.ifserver.data.project_source import build_project_source_runtime
+    from cf.ifserver.data.project_paths import project_root_for_story_id
+    from cf.ifserver.data.project_source import build_project_source_runtime
 
     checked_in_project = project_root_for_story_id(story_id).resolve()
     source_payload = checked_in_project / "Source"
@@ -595,7 +595,7 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
         )
         if launch_build_root.exists():
             shutil.rmtree(launch_build_root)
-        from cinter.ifserver.data.project_source import resolve_project_source
+        from cf.ifserver.data.project_source import resolve_project_source
 
         resolved_source = resolve_project_source(checked_in_project).source
         try:
@@ -699,7 +699,7 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
     interactive_fiction_root = _interactive_fiction_root(repo)
     payload = interactive_fiction_root / str(cfg["starter_pack_folder"])
     workbook = Path("CinterForge IF Downloads")
-    from cinter.build_cinterforge.common.input_csv import family_exists
+    from cf.build_cinterforge.common.input_csv import family_exists
     if not family_exists(workbook):
         raise RuntimeError(
             f"{target_title}: configured runtime is missing and the maintainer acquisition CSV inputs are unavailable: {workbook}."
@@ -950,7 +950,7 @@ def _open_project_after_compile_failure(
     # Repair mode still has a selected Project identity even though it has no
     # successfully compiled playable Story.  Keep editor/Assets identity separate
     # from runtime availability.
-    from cinter.ifserver.maintenance.install.codeoss_install import codeoss_is_installed
+    from cf.ifserver.maintenance.install.codeoss_install import codeoss_is_installed
     with repair_bootstrap.open("a", encoding="utf-8") as bootstrap_file:
         bootstrap_file.write("window.CINTERFORGE_IF_SELECTED_STORY = " + json.dumps(alias) + ";\n")
         bootstrap_file.write("window.CINTERFORGE_IF_SOURCE_REPAIR_ONLY = true;\n")
@@ -1007,7 +1007,7 @@ def open_project_catalog(*, no_browser: bool = False, serve_only: bool = False) 
     # Catalog startup has exactly one filesystem synchronization job: refresh
     # launcher artwork from Agatha. Do not copy/stage the IFPlayer implementation
     # or enumerate every Project file merely to display eight launcher cards.
-    from cinter.ifserver.data.project_catalog import sync_authored_thumbnails
+    from cf.ifserver.data.project_catalog import sync_authored_thumbnails
     sync_authored_thumbnails()
 
     if no_browser:
@@ -1143,7 +1143,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
     # complete, generate the spatial scene and atomically promote the entire
     # closure into Projects/<STORY>/Story before staging Runtime/Session.
     if graph_dir != project_story_dir:
-        from cinter.ifserver.maintenance.spatial_scene import generate_unified_scene
+        from cf.ifserver.maintenance.spatial_scene import generate_unified_scene
 
         scene_output = graph_dir.parent / (story_id + "-Scene")
         if scene_output.exists():
@@ -1253,7 +1253,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
     if not (graph_dir / "ifplayer_panels.json").is_file():
         prepare_canonical_if_graph(runtime, graph_dir, story_id=story_id, title=title)
     if not (graph_dir / "unified_scene.json").is_file():
-        from cinter.ifserver.maintenance.spatial_scene import generate_unified_scene
+        from cf.ifserver.maintenance.spatial_scene import generate_unified_scene
 
         scene_scratch_root = _interactive_fiction_root(repo) / "Intermediates" / "SceneStaging"
         scene_graph = scene_scratch_root / story_id
@@ -1916,7 +1916,7 @@ def _stage_browser_presentation(root: Path, graph_dir: Path, *, alias: str, titl
     # projects.js is shared browser bootstrap data, not per-story Story state.
     # Generate it directly into the staged implementation Runtime so editor/player
     # HTML never depends on a global Builds/InteractiveFiction/Story directory.
-    from cinter.ifserver.data.project_catalog import generate_projects_manifest
+    from cf.ifserver.data.project_catalog import generate_projects_manifest
     projects_manifest = generate_projects_manifest(publish=False)
     projects_script = (
         "window.CINTERFORGE_IF_PROJECTS = "
@@ -2007,7 +2007,7 @@ def _rewrite_live_story_runtime_url(root: Path, story_name: str) -> None:
 
 def _runtime_public_asset_base_url() -> str:
     """Resolve the canonical public Cloudflare Assets base for live editor runtime."""
-    from cinter.ifserver.assets.asset_management import public_asset_base_url
+    from cf.ifserver.assets.asset_management import public_asset_base_url
     return public_asset_base_url()
 
 
@@ -2081,7 +2081,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
         # The bootstrap names the exact file below; no fake extension alias needed.
         pass
 
-    from cinter.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay, literal_program_from_verified_replay
+    from cf.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay, literal_program_from_verified_replay
     # The organized Build product already publishes the authoritative browser
     # program at Story/program.json.  Launch staging must not overwrite that
     # proven program with an empty one merely because the maintainer-only replay
@@ -2129,7 +2129,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     # /SVG/map_shell.json and /SVG/terrain.json and receives 404.
     # Resource-only Test must read the same one persistent WorldData copy used by
     # authoring, Save, Push, and Pull. Story/Data is seed input only.
-    from cinter.ifserver.data.world_data import editable_dir
+    from cf.ifserver.data.world_data import editable_dir
     active_world_data = editable_dir(alias)
     if active_world_data is None:
         raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
@@ -2139,7 +2139,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     else:
         (svg / "map_shell.json").write_text("{}\n", encoding="utf-8")
 
-    from cinter.ifserver.assets.asset_management import terrain_world_payload
+    from cf.ifserver.assets.asset_management import terrain_world_payload
     terrain_rows = terrain_world_payload(alias, root.name, title)
     (svg / "terrain.json").write_text(
         json.dumps({"ok": True, "terrain": terrain_rows}, ensure_ascii=False, separators=(",", ":")) + "\n",
@@ -2193,7 +2193,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     logical_graph_source = root / "canonical_graph.json"
     if logical_graph_source.is_file():
         shutil.copyfile(logical_graph_source, svg / "logical_graph.json")
-        from cinter.ifserver.data.world_data import normalize_with_authored
+        from cf.ifserver.data.world_data import normalize_with_authored
         graph_payload = json.loads(logical_graph_source.read_text(encoding="utf-8"))
         world_payload = normalize_with_authored(graph_payload, write_canonical=False) if isinstance(graph_payload, dict) else {}
         (svg / "world_data.json").write_text(
@@ -2213,7 +2213,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     # The checked-in Z-machine distribution intentionally omits developer source
     # maps. Do not publish dangling sourceMappingURL comments that browsers turn
     # into noisy 404/source-map errors. Runtime JavaScript itself is unchanged.
-    from cinter.ifserver.maintenance.install.codeoss_install import _strip_dangling_source_map_references
+    from cf.ifserver.maintenance.install.codeoss_install import _strip_dangling_source_map_references
     _strip_dangling_source_map_references(zmachine_dest)
 
     # Static graph/editor resources previously virtualized by /ui/ are now
@@ -2266,7 +2266,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     # Consumers receive the finished Web tree and static IFPlayer publishes it
     # verbatim under /codeoss.
     try:
-        from cinter.ifserver.maintenance.install.codeoss_install import codeoss_web_root
+        from cf.ifserver.maintenance.install.codeoss_install import codeoss_web_root
         codeoss_source = codeoss_web_root().resolve()
         codeoss_target = root / "codeoss"
         if not codeoss_source.is_dir():
@@ -2439,13 +2439,13 @@ body.cinterforge-terminal-tabs-ready .part.panel .tabs-list-container{display:no
     # filesystem-authoritative library/assignment metadata while staging; live
     # browser code reads these JSON products and performs no Python HTTP calls.
     try:
-        from cinter.ifserver.assets.asset_management import list_saved
+        from cf.ifserver.assets.asset_management import list_saved
         saved_payload = {"ok": True, **list_saved()}
     except Exception as exc:
         saved_payload = {"ok": False, "error": str(exc), "groups": {}}
 
     try:
-        from cinter.ifserver.data.world_data import available_assignment_datasets
+        from cf.ifserver.data.world_data import available_assignment_datasets
         assignment_payload = {"ok": True, "games": available_assignment_datasets()}
     except Exception as exc:
         assignment_payload = {"ok": False, "error": str(exc), "games": []}
@@ -2485,7 +2485,7 @@ def _create_inform_story_project(repo: Path, project_name: str) -> dict[str, str
     if not folder_name:
         raise ValueError("Project name must contain at least one letter or number")
     story_id = f"STORY-{folder_name}"
-    from cinter.ifserver.data.project_paths import story_root as projects_story_root
+    from cf.ifserver.data.project_paths import story_root as projects_story_root
     projects_root = projects_story_root().resolve()
     project_root = projects_root / story_id
     source_root = project_root / "Source"
@@ -2510,7 +2510,7 @@ def _create_inform_story_project(repo: Path, project_name: str) -> dict[str, str
 def _refresh_code_project_assets_view(repo: Path, alias: str, assets_view: Path) -> dict[str, int]:
     """Expose only local authoring inputs in Code; Cloudflare stays virtual/R2-backed."""
     repo = Path(repo).resolve(); assets_view = Path(assets_view).resolve()
-    from cinter.ifserver.assets.asset_management import assets_root
+    from cf.ifserver.assets.asset_management import assets_root
     testing_grounds = (assets_root() / "TestingGrounds").resolve()
     testing_grounds.mkdir(parents=True, exist_ok=True)
     if assets_view.exists() or assets_view.is_symlink():
@@ -2553,7 +2553,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
     # Resolve Project identity before constructing the workspace path.  Keep this
     # import ahead of the first project_root() call: importing project_root later
     # in this function makes it a Python local for the entire function body.
-    from cinter.ifserver.data.project_paths import project_root, project_root_for_story_id
+    from cf.ifserver.data.project_paths import project_root, project_root_for_story_id
 
     workspace = (project_root(alias) / "Runtime" / "CodeWorkspace").resolve()
     if workspace.exists():
@@ -2562,7 +2562,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
 
     runtime = Path(runtime).expanduser().resolve()
     repo = _repo_root()
-    from cinter.ifserver.data.story_registry import BY_ALIAS
+    from cf.ifserver.data.story_registry import BY_ALIAS
     spec = BY_ALIAS.get(str(alias or "").casefold())
     registered_source_archive = (repo / spec.maintainer_source_archive).resolve() if spec is not None and spec.maintainer_source_archive else None
     registered_product_root = ((_interactive_fiction_root(repo) / "Intermediates" / "ProductStaging" /
@@ -2592,7 +2592,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
         # The checked-in Project/Source directory is authoritative.  If source was
         # acquired into Builds, materialize a real copy into Project/Source so it
         # can be committed to Git.  Never expose acquired source through a symlink.
-        from cinter.ifserver.data.project_catalog import (
+        from cf.ifserver.data.project_catalog import (
             EDITOR_SOURCE_SUFFIXES,
             editor_source_roots,
         )
@@ -2695,8 +2695,8 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
         link_dir(workspace / "Output", pack_output)
 
     if repo_owned_publication:
-        from cinter.ifserver.assets.asset_management import assets_root
-        from cinter.ifserver.data.project_paths import interactive_fiction_root
+        from cf.ifserver.assets.asset_management import assets_root
+        from cf.ifserver.data.project_paths import interactive_fiction_root
 
         central_assets = assets_root()
         intermediates = interactive_fiction_root() / "Intermediates"
@@ -2743,7 +2743,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
 
     from functools import partial
     from http.server import SimpleHTTPRequestHandler
-    from cinter.ifserver.engine.code_bridge import CodeBridge
+    from cf.ifserver.engine.code_bridge import CodeBridge
     # Bind/reclaim the fixed origin before doing expensive workspace/asset
     # reconciliation.  A port conflict must not trigger a full assignment scan.
     code_bridge = None
@@ -2766,19 +2766,19 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
             request_path=unquote(urlsplit(path).path)
             if request_path.startswith('/Projects/'):
                 rel=Path(request_path[len('/Projects/'):])
-                from cinter.ifserver.data.project_paths import story_root as projects_story_root
+                from cf.ifserver.data.project_paths import story_root as projects_story_root
                 story_root=projects_story_root().resolve()
                 candidate=(story_root/rel).resolve()
                 try: candidate.relative_to(story_root)
                 except ValueError: candidate=story_root/'.cinterforge-http-404'
                 if candidate.is_file(): return str(candidate)
             if request_path in {'/Story/projects.js','/Story/projects.json'}:
-                from cinter.ifserver.data.project_paths import story_root as projects_story_root
+                from cf.ifserver.data.project_paths import story_root as projects_story_root
                 story_root=projects_story_root().resolve()
                 candidate=(story_root/Path(request_path).name).resolve()
                 if candidate.is_file(): return str(candidate)
             # One resolver owns standalone and CinterForge-embedded IFPlayer.
-            from cinter.ifserver.engine.http_paths import resolve_ifplayer_http_path
+            from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path
             resolved = resolve_ifplayer_http_path(path, root)
             return str(resolved) if resolved is not None else str(root / ".cinterforge-http-404")
 
@@ -2846,7 +2846,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
             if request_path.startswith("/Projects/"):
                 from urllib.parse import unquote
                 rel = Path(unquote(request_path[len("/Projects/"):]))
-                from cinter.ifserver.data.project_paths import story_root as projects_story_root
+                from cf.ifserver.data.project_paths import story_root as projects_story_root
                 story_root = projects_story_root().resolve()
                 candidate = (story_root / rel).resolve()
                 try:
@@ -2880,7 +2880,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     game=str((params.get("game") or [""])[0] or "").strip()
                     if not game:
                         raise RuntimeError("world data load requires a game alias")
-                    from cinter.ifserver.data.world_data import WORLD_KINDS, editable_dir, load_dataset
+                    from cf.ifserver.data.world_data import WORLD_KINDS, editable_dir, load_dataset
                     world_data={}
                     for kind in WORLD_KINDS:
                         dataset=load_dataset(game,kind)
@@ -2912,7 +2912,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                 # The catalog serves checked-in source directly, without staging
                 # a Project. Supply its browser manifest dynamically rather than
                 # writing generated files into the maintained source tree.
-                from cinter.ifserver.data.project_catalog import generate_projects_manifest
+                from cf.ifserver.data.project_catalog import generate_projects_manifest
                 manifest = generate_projects_manifest(publish=False, include_files=False)
                 body = ("window.CINTERFORGE_IF_PROJECTS = " + json.dumps(manifest, ensure_ascii=False) + ";\n").encode("utf-8")
                 self.send_response(200)
@@ -2925,7 +2925,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
 
             if request_path == "/host/projects":
                 from urllib.parse import parse_qs
-                from cinter.ifserver.data.project_catalog import generate_projects_manifest
+                from cf.ifserver.data.project_catalog import generate_projects_manifest
                 query = parse_qs(urlsplit(self.path).query)
                 catalog_mode = str((query.get("mode") or ["editor"])[0] or "editor").casefold()
                 payload=generate_projects_manifest(mode=catalog_mode, publish=False, include_files=False)
@@ -2938,7 +2938,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                 try:
                     params = parse_qs(urlsplit(self.path).query)
                     game = str((params.get("game") or [alias])[0] or alias).strip()
-                    from cinter.ifserver.data.world_data import load_dataset
+                    from cf.ifserver.data.world_data import load_dataset
                     physics = load_dataset(game, "physics") or {}
                     settings = physics.get("settings") if isinstance(physics.get("settings"), dict) else {}
                     payload = {"ok": True, "story_alias": game, "settings": settings}
@@ -3063,7 +3063,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     # overlays/tabs.  A disconnected client is not a server failure.
                     pass
                 return
-            from cinter.ifserver.engine.http_paths import resolve_ifplayer_http_path
+            from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path
             if resolve_ifplayer_http_path(self.path, root) is None:
                 print(f"[ifplayer http] 404 path={self.path!r} publication={str(root)!r}", flush=True)
             super().do_GET()
@@ -3080,7 +3080,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     if not isinstance(settings, dict): raise RuntimeError("physics save requires settings")
                     allowed = {"walkSpeed","sprintMultiplier","groundAcceleration","groundDeceleration","airControl","jumpVelocity","flightVerticalSpeed","lookSpeed","animationSpeed"}
                     clean = {k: float(v) for k, v in settings.items() if k in allowed and isinstance(v, (int, float))}
-                    from cinter.ifserver.data.world_data import WORLD_DATA_SCHEMA, load_dataset, save_editable_dataset
+                    from cf.ifserver.data.world_data import WORLD_DATA_SCHEMA, load_dataset, save_editable_dataset
                     physics = load_dataset(game, "physics") or {"schema": WORLD_DATA_SCHEMA, "story_alias": game, "kind": "physics", "settings": {}}
                     physics["settings"] = {**(physics.get("settings") if isinstance(physics.get("settings"), dict) else {}), **clean}
                     written = save_editable_dataset(game, "physics", physics)
@@ -3158,7 +3158,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                         raise RuntimeError("world save requires a game alias")
                     if not isinstance(world_data, dict):
                         raise RuntimeError("world save requires a world_data dictionary")
-                    from cinter.ifserver.data.world_data import save_auxiliary, save_editable
+                    from cf.ifserver.data.world_data import save_auxiliary, save_editable
                     written = save_editable(game, world_data)
                     for auxiliary_name in ("map", "map_shell"):
                         if auxiliary_name not in world_data:
@@ -3350,7 +3350,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                 try:
                     length = min(int(self.headers.get("Content-Length", "0") or 0), 1024 * 1024)
                     body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
-                    from cinter.ifserver.data.world_data import editable_dir, story_alias
+                    from cf.ifserver.data.world_data import editable_dir, story_alias
                     story = _launch_catalog(_repo_root()).get(alias)
                     story_id = str(story.story_id if story is not None else "")
                     title = str(story.title if story is not None else alias)
@@ -3520,11 +3520,11 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     build_alias=requested_alias or str(alias).casefold()
                     if is_frobozz and build_alias not in FROBOZZ_STORY_ALIASES:
                         raise ValueError(f'Frobozz Build story is not one of the four project aliases: {build_alias}')
-                    command=[sys.executable,'-m','cinter.ifserver.maintenance.story_build','--repo-root',str(repo),'--story',build_alias]
+                    command=[sys.executable,'-m','cf.ifserver.maintenance.story_build','--repo-root',str(repo),'--story',build_alias]
                     job={'state':'running','lines':[],'returncode':None,'error':'','artifact':'','command':' '.join(shlex.quote(x) for x in command)}; self.server.build_job=job
                     def _run_build():
                         try:
-                            from cinter.ifserver.engine.process_launch import python_child_environment
+                            from cf.ifserver.engine.process_launch import python_child_environment
                             package_root=str((repo/'CinterForgeServer').resolve())
                             build_env=python_child_environment(package_root)
                             job['lines'].append(f'[Build] Python package root: {package_root}')
@@ -3682,7 +3682,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
                 if str(body.get("operation") or "") == "assignment-list" and not str(body.get("project_alias") or "").strip():
                     body["project_alias"] = str(getattr(self.server, "ifplayer_project_alias", alias) or alias)
-                from cinter.ifserver.assets.asset_command import execute_asset_command
+                from cf.ifserver.assets.asset_command import execute_asset_command
                 payload = execute_asset_command(body, presentation_dir=(root / "SVG").resolve())
                 status = 200
             except Exception as exc:
@@ -3728,7 +3728,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
     def _compile_code_workspace(request: dict) -> dict:
         """Compile the active story source through the same Inform producer used by update-data."""
         import re as _re
-        from cinter.ifserver.maintenance.update_data import compile_inform7
+        from cf.ifserver.maintenance.update_data import compile_inform7
 
         requested = str(request.get("path") or "").strip()
         source_root = (code_workspace / "Project").resolve()
@@ -3807,13 +3807,13 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
     # start() is intentionally non-blocking; the worker performs the initial R2
     # world-data pull in the background while the browser launches, and sync-start remains
     # an idempotent capability acknowledgement from the browser.
-    from cinter.ifserver.assets.collaboration_sync import launch_full_pull_async
+    from cf.ifserver.assets.collaboration_sync import launch_full_pull_async
     launch_full_pull_async()
     return server
 
 
 def _code_shell(server, terminal_id: str):
-    from cinter.ifserver.engine.native_shell import NativeShellSession
+    from cf.ifserver.engine.native_shell import NativeShellSession
     key=str(terminal_id or 'terminal-1')
     shell=server.code_shells.get(key)
     if shell is None:
@@ -4143,7 +4143,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         story_stage.mkdir(parents=True, exist_ok=True)
         story_name = f"story{runtime.suffix.casefold()}" if runtime.suffix else "story.z8"
         shutil.copyfile(runtime, story_stage / story_name)
-        from cinter.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay, literal_program_from_verified_replay
+        from cf.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay, literal_program_from_verified_replay
         replay = _frobozz_verified_replay(repo, story_id, graph_dir)
         commands = baseline_program_from_verified_replay(replay) if replay is not None else []
         verified_flow = literal_program_from_verified_replay(replay) if replay is not None else []
@@ -4172,7 +4172,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         graph_json=graph_dir / "canonical_graph.json"
         if graph_json.is_file():
             shutil.copy2(graph_json, story_stage / "logical_graph.json")
-            from cinter.ifserver.data.world_data import editable_dir, normalize_with_authored
+            from cf.ifserver.data.world_data import editable_dir, normalize_with_authored
             graph_payload=json.loads(graph_json.read_text(encoding="utf-8"))
             world_payload=normalize_with_authored(graph_payload, write_canonical=False) if isinstance(graph_payload,dict) else {}
             (story_stage / "world_data.json").write_text(json.dumps({"ok":True,"world_data":world_payload},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
@@ -4186,7 +4186,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         else: (story_stage / "map_shell.json").write_text("{}\n",encoding="utf-8")
         # Terrain is a story-owned static runtime product.  Python may assemble it
         # while staging, but live Session/Play/Build never calls terrain-world.
-        from cinter.ifserver.assets.asset_management import terrain_world_payload
+        from cf.ifserver.assets.asset_management import terrain_world_payload
         terrain_rows=terrain_world_payload(alias,story_id,title)
         (story_stage / "terrain.json").write_text(json.dumps({"ok":True,"terrain":terrain_rows},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
         if not (story_stage / "ifplayer_panels.json").is_file(): (story_stage / "ifplayer_panels.json").write_text("{}\n",encoding="utf-8")
@@ -4249,7 +4249,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         story_name=f"story{runtime.suffix.casefold()}" if runtime.suffix else "story.z8"
         shutil.copyfile(runtime,dst/story_name)
         replay=_frobozz_verified_replay(repo, story_id, graph_dir)
-        from cinter.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay
+        from cf.ifserver.maintenance.solution_validation import TARGETS, baseline_program_from_verified_replay
         commands=baseline_program_from_verified_replay(replay) if replay is not None else []
         verified_flow=literal_program_from_verified_replay(replay) if replay is not None else []
         by_index={}
@@ -4274,7 +4274,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         graph_json=graph_dir/"canonical_graph.json"
         if graph_json.is_file():
             shutil.copy2(graph_json,dst/"logical_graph.json")
-            from cinter.ifserver.data.world_data import editable_dir, normalize_with_authored
+            from cf.ifserver.data.world_data import editable_dir, normalize_with_authored
             graph_payload=json.loads(graph_json.read_text(encoding="utf-8"))
             world_payload=normalize_with_authored(graph_payload,write_canonical=False) if isinstance(graph_payload,dict) else {}
             (dst/"world_data.json").write_text(json.dumps({"ok":True,"world_data":world_payload},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
@@ -4286,7 +4286,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         map_shell=active_world_data/"map_shell.json"
         if map_shell.is_file(): shutil.copy2(map_shell,dst/"map_shell.json")
         else: (dst/"map_shell.json").write_text("{}\n",encoding="utf-8")
-        from cinter.ifserver.assets.asset_management import terrain_world_payload
+        from cf.ifserver.assets.asset_management import terrain_world_payload
         terrain_rows=terrain_world_payload(alias,story_id,title)
         (dst/"terrain.json").write_text(json.dumps({"ok":True,"terrain":terrain_rows},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
         if not (dst/"ifplayer_panels.json").is_file(): (dst/"ifplayer_panels.json").write_text("{}\n",encoding="utf-8")
@@ -4459,7 +4459,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(effective_argv)
     repo = _repo_root()
-    from cinter.ifserver.data.project_catalog import generate_projects_manifest
+    from cf.ifserver.data.project_catalog import generate_projects_manifest
     manifest = generate_projects_manifest(publish=False, include_files=False)
     print(f"[ifplayer] Project catalog contains {len(manifest['projects'])} projects", flush=True)
     requested = str(args.title or "").strip()

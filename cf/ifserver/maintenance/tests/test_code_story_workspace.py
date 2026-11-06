@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from cinter.ifserver.engine.code_bridge import CodeBridge
-from cinter.ifserver.engine.ifplayer import _prepare_code_story_workspace
+from cf.ifserver.engine.code_bridge import CodeBridge
+from cf.ifserver.engine.ifplayer import _prepare_code_story_workspace
 
 
 def test_story_workspace_exposes_stable_story_authoring_roots(tmp_path, monkeypatch):
@@ -55,7 +55,7 @@ def test_code_bridge_mirrors_browser_owned_ifplayer_theme(tmp_path):
 
 
 def test_frobozz_workspace_exposes_each_registered_story_by_alias(tmp_path, monkeypatch):
-    from cinter.ifserver.data.metaproject import constituent_specs
+    from cf.ifserver.data.metaproject import constituent_specs
     payload = tmp_path / "Interactive Fiction Starter Pack"
     specs = constituent_specs()
     assert {spec.alias for spec in specs} >= {"cca", "zork1", "zork2", "zork3"}

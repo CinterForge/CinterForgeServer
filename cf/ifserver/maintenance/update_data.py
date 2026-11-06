@@ -44,20 +44,20 @@ for candidate in (str(SERVER_DIR), str(REPO_ROOT_DEFAULT)):
 
 import importlib
 
-from cinter.ifserver.engine.build_layout import builds_root, codeoss_root, graphviz_root, if_intermediates_root
-from cinter.ifserver.data.world_data import normalize_with_authored, apply_to_graph
-from cinter.ifserver.maintenance.install.blockbench_install import ensure_blockbench
-from cinter.ifserver.maintenance.install.bocfel_wasm_install import ensure_bocfel_wasm
-from cinter.ifserver.maintenance.install.codeoss_install import ensure_codeoss, ensure_codeoss_test_node
-from cinter.ifserver.maintenance.graphviz_wasm_install import ensure_graphviz_wasm
-from cinter.ifserver.settings import SETTINGS_DIR as IFPLAYER_SETTINGS_DIR, runtime_value, zmachine_suffixes
+from cf.ifserver.engine.build_layout import builds_root, codeoss_root, graphviz_root, if_intermediates_root
+from cf.ifserver.data.world_data import normalize_with_authored, apply_to_graph
+from cf.ifserver.maintenance.install.blockbench_install import ensure_blockbench
+from cf.ifserver.maintenance.install.bocfel_wasm_install import ensure_bocfel_wasm
+from cf.ifserver.maintenance.install.codeoss_install import ensure_codeoss, ensure_codeoss_test_node
+from cf.ifserver.maintenance.graphviz_wasm_install import ensure_graphviz_wasm
+from cf.ifserver.settings import SETTINGS_DIR as IFPLAYER_SETTINGS_DIR, runtime_value, zmachine_suffixes
 
 # Do not import the full traversal engine during update-data startup.  Most
 # maintainer runs already have a usable static graph and presentation and should
 # only verify/reuse those durable artifacts.  Load the engine lazily only for a
 # title whose initial graph/output is genuinely missing.
 def _load_if_graph_api():
-    module = importlib.import_module("cinter.ifserver.main")
+    module = importlib.import_module("cf.ifserver.main")
     return module.PIPELINE_REVISION, module.prepare_canonical_if_graph
 
 
@@ -360,7 +360,7 @@ def _starter_pack_language_eligibility(row: dict[str, Any]) -> tuple[bool, str]:
 
 
 def load_rows(path: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, str]]]:
-    from cinter.build_cinterforge.common.input_csv import load_csv_workbook
+    from cf.build_cinterforge.common.input_csv import load_csv_workbook
 
     workbook = load_csv_workbook(path)
     if SHEET_NAME not in workbook.sheetnames:
@@ -417,7 +417,7 @@ def merge_registered_local_stories(repo: Path, rows: list[dict[str, Any]]) -> li
     when both are present, that story participates in --update-data without being
     duplicated in the external-download spreadsheet.
     """
-    from cinter.ifserver.data.story_registry import story_specs
+    from cf.ifserver.data.story_registry import story_specs
 
     def runtime_display_path(runtime: Path) -> str:
         """Describe a runtime using its owning source or shared Builds root."""
@@ -1490,7 +1490,7 @@ def preflight_toolchain(rows: list[dict[str, Any]]) -> dict[str, Any]:
         # Resolve that bundle directly because setup-time environment exports
         # do not survive into a later Editor Build process.
         try:
-            from cinter.ifserver.engine.runtime_tools import resolve_graphviz_dot
+            from cf.ifserver.engine.runtime_tools import resolve_graphviz_dot
             graphviz = resolve_graphviz_dot(required=False)
         except Exception:
             graphviz = None
@@ -1730,7 +1730,7 @@ def _installed_agatha_projects_root() -> Path:
     Pack folders in CinterForgePlugins are no longer the project inventory.
     Builds is producer output, not the authority for installed story projects.
     """
-    from cinter.io.HopeFileIO import cinterforgePersistentUserDataPath
+    from cf.io.CinterFileIO import cinterforgePersistentUserDataPath
 
     projects_root = Path(cinterforgePersistentUserDataPath("InteractiveFiction")) / "Projects"
     if not projects_root.is_dir():
@@ -1808,7 +1808,7 @@ def _select_assistant_story_rows(
         # validate Agatha's complete authored authority. This prevents an
         # unrelated Pack folder from participating in a targeted build merely
         # because it happens to use a STORY-* product identifier.
-        from cinter.ifserver.data.story_registry import BY_ALIAS
+        from cf.ifserver.data.story_registry import BY_ALIAS
 
         normalized_alias = target_alias.strip().casefold()
         target_spec = BY_ALIAS.get(normalized_alias)
@@ -1931,7 +1931,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
     # Build depend on tools it will never invoke.
     preflight_rows = rows
     if target_alias:
-        from cinter.ifserver.data.world_data import story_alias as _target_story_alias
+        from cf.ifserver.data.world_data import story_alias as _target_story_alias
         preflight_rows = [
             row for row in rows
             if _target_story_alias(
@@ -1949,7 +1949,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
     # Card I/O is only needed after the maintainer toolchain preflight passes.
     # Keeping this import here also lets accidental standalone invocation fail at
     # the supported-entry-point guard before loading the full CinterForge runtime.
-    from cinter.io.HopeUCI import UCI, writeEXIF
+    from cf.io.CinterUCI import UCI, writeEXIF
 
     root = builds_root(repo) / "InteractiveFiction"
     downloads = root / "Downloads"
@@ -2027,7 +2027,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
         shutil.rmtree(payload_settings)
     shutil.copytree(IFPLAYER_SETTINGS_DIR, payload_settings)
 
-    from cinter.ifserver.data.world_data import story_alias as _target_story_alias
+    from cf.ifserver.data.world_data import story_alias as _target_story_alias
 
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -2038,7 +2038,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
         title = str(row.get("ifdb_title") or row.get("query_title")).strip()
         card_id = story_card_id(title)
         if target_alias:
-            from cinter.ifserver.data.world_data import story_alias as _target_story_alias
+            from cf.ifserver.data.world_data import story_alias as _target_story_alias
             if _target_story_alias(card_id, title).casefold() != target_alias.casefold():
                 continue
         if card_id in seen:
@@ -2086,7 +2086,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
             # Project Source is the mutable build authority. The workbook may say
             # where the source originally came from, but Build must never replace
             # or bypass the checked-in/edited Project source with a fresh download.
-            from cinter.ifserver.data.project_source import resolve_project_source
+            from cf.ifserver.data.project_source import resolve_project_source
             resolved_project_source = resolve_project_source(project)
             source_file = resolved_project_source.source
             extracted_source_files = [
@@ -2142,7 +2142,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
                 prebuilt_validation = None
 
         graph_dir = payload_graphs / card_id
-        from cinter.ifserver.data.world_data import story_alias as _world_story_alias
+        from cf.ifserver.data.world_data import story_alias as _world_story_alias
         os.environ["CINTERFORGE_IF_STORY_ALIAS"] = _world_story_alias(card_id, title)
         os.environ["CINTERFORGE_IF_STORY_ID"] = card_id
         if explicit_rebuild:
@@ -2544,7 +2544,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
     # These contain no Bedrock serialization; HopeSteam/MCBedrockWorld remains
     # the only world writer.  A story gets a plan whenever its graph exists, so
     # newly staged stories such as Dracula enter this path without a code branch.
-    from cinter.ifserver.data.story_registry import story_specs
+    from cf.ifserver.data.story_registry import story_specs
     from .minecraft_spatial import write_spatial_plan
     minecraft_plan_root = payload_root / "MinecraftPlans"
     minecraft_plans: dict[str, str] = {}
@@ -2681,7 +2681,7 @@ def main(argv: list[str] | None = None) -> int:
     # runtime storage otherwise requires an environment value from the host.
     # Never override a storage root supplied by the caller.
     if not (os.environ.get("CINTERFORGE_INSTALL_STORAGE_ROOT") or os.environ.get("CINTERFORGE_STORAGE_ROOT")):
-        from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+        from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
         maintainer_builds_root = Path(cinterforgeBuildsRootPath(repo)).resolve()
         os.environ["CINTERFORGE_STORAGE_ROOT"] = str(maintainer_builds_root)
@@ -2690,7 +2690,7 @@ def main(argv: list[str] | None = None) -> int:
     # One-time topology migration: mutable story projects do not belong in the
     # IFPlayer implementation tree. Move the exact existing directories so any
     # Story editor changes (including unsynchronized story.ni edits) are preserved.
-    from cinter.ifserver.data.project_paths import migrate_legacy_projects
+    from cf.ifserver.data.project_paths import migrate_legacy_projects
     for legacy_project, project in migrate_legacy_projects():
         log(f"migrated IF project: {legacy_project} -> {project}")
     os.environ["CINTERFORGE_IF_ZMACHINE_BACKEND"] = args.zmachine_backend
@@ -2748,14 +2748,14 @@ def main(argv: list[str] | None = None) -> int:
         build_tools_dir = repo / "CinterForgeServer" / "cinter" / "build_cinterforge"
         if str(build_tools_dir) not in sys.path:
             sys.path.insert(0, str(build_tools_dir))
-        from cinter.build_cinterforge.runtime.third_party_web_tools import prepare_archives
+        from cf.build_cinterforge.runtime.third_party_web_tools import prepare_archives
         web_tools_dir = if_intermediates_root(repo) / "Publish" / "ThirdPartyWebTools"
         prepared = prepare_archives(repo, web_tools_dir)
         log(
             "Third-party web runtime packages staged independently: "
             + ", ".join(f"{name}={item['archive']}" for name, item in sorted(prepared.items()))
         )
-    from cinter.build_cinterforge.common.input_csv import family_exists
+    from cf.build_cinterforge.common.input_csv import family_exists
     workbook = args.input_family or (repo / "CinterForgeServer" / "cinter" / "build_cinterforge" / "input" / "Interactive Fiction.csv")
     if not family_exists(workbook):
         raise RuntimeError(f"IF CSV input family missing: {workbook}")
@@ -2765,11 +2765,11 @@ def main(argv: list[str] | None = None) -> int:
     # validates and records authored managed-asset references, but does not require the
     # shared R2-backed Assets library to be mirrored on this maintainer machine. Physical
     # availability is the server/Player launch Asset Sync responsibility.
-    from cinter.ifserver.data.project_paths import validate_asset_references
-    from cinter.ifserver.data.story_registry import story_specs
+    from cf.ifserver.data.project_paths import validate_asset_references
+    from cf.ifserver.data.story_registry import story_specs
     log("Asset presence policy=cloudflare_authority build_requires_local_assets=no")
     for spec in story_specs():
-        from cinter.ifserver.data.project_paths import project_root_for_story_id
+        from cf.ifserver.data.project_paths import project_root_for_story_id
         project = project_root_for_story_id(spec.story_id)
         if project.is_dir():
             closure = validate_asset_references(repo, spec.alias, require_present=False)

@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 def test_exact_project_data_binding_is_not_rewritten(monkeypatch, tmp_path):
-    from cinter.ifserver.data import world_data
+    from cf.ifserver.data import world_data
 
     project = tmp_path / "Projects" / "STORY-Dracula"
     data = project / "Data"
@@ -11,15 +11,15 @@ def test_exact_project_data_binding_is_not_rewritten(monkeypatch, tmp_path):
     monkeypatch.setattr(world_data, "canonical_dir", lambda alias: data)
 
     # project_root() is only consulted to establish the stable STORY id.
-    from cinter.ifserver.data import project_paths
+    from cf.ifserver.data import project_paths
     monkeypatch.setattr(project_paths, "project_root", lambda alias: project)
 
     assert world_data.editable_dir("dracula") == data
 
 
 def test_exact_project_data_binding_exposes_map_and_shell(monkeypatch, tmp_path):
-    from cinter.ifserver.data import world_data
-    from cinter.ifserver.data import project_paths
+    from cf.ifserver.data import world_data
+    from cf.ifserver.data import project_paths
 
     project = tmp_path / "Projects" / "STORY-Dracula"
     data = project / "Data"

@@ -1,4 +1,4 @@
-from cinter.ifserver.data import world_data
+from cf.ifserver.data import world_data
 
 
 def _graph(*nodes):

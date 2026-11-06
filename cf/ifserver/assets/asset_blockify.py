@@ -1573,7 +1573,7 @@ def blockbench_resource_session_for_uci(uci: str, *, product_name: str = "") -> 
     representation; opening the editor must never reinterpret the solid model or
     require the retired per-version manifest layout.
     """
-    from cinter.ifserver.assets.asset_management import resolve_uci_asset
+    from cf.ifserver.assets.asset_management import resolve_uci_asset
 
     resolved = resolve_uci_asset(uci)
     block_model_rel = str(resolved.get("block_model") or "").replace("\\", "/").lstrip("/")

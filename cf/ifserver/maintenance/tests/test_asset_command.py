@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cinter.ifserver.assets.asset_command import execute_asset_command
+from cf.ifserver.assets.asset_command import execute_asset_command
 
 
 def _saved_file(root: Path, rel: str, payload: bytes = b'asset-bytes') -> Path:
@@ -61,7 +61,7 @@ def test_stage_cache_is_stable_until_source_changes(tmp_path, monkeypatch):
 
 
 def test_search_command_routes_without_browser_asset_gets(tmp_path, monkeypatch):
-    import cinter.ifserver.assets.asset_library as library
+    import cf.ifserver.assets.asset_library as library
     monkeypatch.setattr(library, 'search_3d', lambda text, limit=120: {
         'kind': '3d',
         'results': [
@@ -80,7 +80,7 @@ def test_search_command_routes_without_browser_asset_gets(tmp_path, monkeypatch)
 def test_pd12m_truncated_jpeg_thumbnail_is_recovered(tmp_path, monkeypatch):
     from io import BytesIO
     from PIL import Image
-    from cinter.ifserver.assets import asset_library
+    from cf.ifserver.assets import asset_library
 
     source = BytesIO()
     Image.new('RGB', (64, 64), (120, 80, 40)).save(source, 'JPEG', quality=90)
@@ -109,9 +109,9 @@ def test_pd12m_truncated_jpeg_thumbnail_is_recovered(tmp_path, monkeypatch):
 
 def test_every_binary_asset_origin_stages_relative(tmp_path, monkeypatch):
     """Objaverse/PD12M/Mixamo/Saved bytes all cross the same relative staging boundary."""
-    import cinter.ifserver.assets.asset_library as library
-    import cinter.ifserver.assets.objaverse as objaverse
-    import cinter.ifserver.assets.asset_management as management
+    import cf.ifserver.assets.asset_library as library
+    import cf.ifserver.assets.objaverse as objaverse
+    import cf.ifserver.assets.asset_management as management
 
     presentation = tmp_path / 'Runtime' / 'Frobozz' / 'SVG'
     presentation.mkdir(parents=True)
@@ -146,7 +146,7 @@ def test_every_binary_asset_origin_stages_relative(tmp_path, monkeypatch):
 
 def test_concurrent_same_stage_target_is_race_safe(tmp_path):
     import concurrent.futures
-    from cinter.ifserver.assets.asset_command import _stage_file
+    from cf.ifserver.assets.asset_command import _stage_file
 
     source = tmp_path / 'source.bin'
     source.write_bytes(b'x' * 100_000)
@@ -162,7 +162,7 @@ def test_concurrent_same_stage_target_is_race_safe(tmp_path):
 def test_pd12m_invalid_cached_thumbnail_is_repaired(tmp_path, monkeypatch):
     from io import BytesIO
     from PIL import Image
-    from cinter.ifserver.assets import asset_library
+    from cf.ifserver.assets import asset_library
 
     storage = tmp_path / 'Storage'
     monkeypatch.setattr(asset_library, '_storage_root', lambda: storage)
@@ -193,7 +193,7 @@ def test_objaverse_thumbnail_tries_annotation_candidates_with_browser_headers(tm
     import json
     import sqlite3
     import urllib.error
-    from cinter.ifserver.assets import objaverse
+    from cf.ifserver.assets import objaverse
 
     class Asset(dict):
         def __getitem__(self, key): return dict.__getitem__(self, key)
@@ -233,7 +233,7 @@ def test_objaverse_thumbnail_tries_annotation_candidates_with_browser_headers(tm
 
 
 def test_objaverse_thumbnail_retries_same_provider_url_before_giving_up(tmp_path, monkeypatch):
-    from cinter.ifserver.assets import objaverse
+    from cf.ifserver.assets import objaverse
 
     monkeypatch.setattr(objaverse, 'output_dir', lambda: tmp_path)
     monkeypatch.setattr(objaverse.time, 'sleep', lambda _seconds: None)
@@ -257,7 +257,7 @@ def test_objaverse_thumbnail_retries_same_provider_url_before_giving_up(tmp_path
 
 def test_objaverse_thumbnail_retries_transient_http_errors(tmp_path, monkeypatch):
     import urllib.error
-    from cinter.ifserver.assets import objaverse
+    from cf.ifserver.assets import objaverse
 
     monkeypatch.setattr(objaverse, 'output_dir', lambda: tmp_path)
     monkeypatch.setattr(objaverse.time, 'sleep', lambda _seconds: None)
@@ -282,7 +282,7 @@ def test_objaverse_thumbnail_retries_transient_http_errors(tmp_path, monkeypatch
 
 
 def test_missing_objaverse_thumbnail_is_optional_and_marks_ifplayer_log_active(tmp_path, monkeypatch):
-    import cinter.ifserver.assets.objaverse as objaverse
+    import cf.ifserver.assets.objaverse as objaverse
     monkeypatch.delenv('CINTERFORGE_IF_LOG_ACTIVE', raising=False)
     monkeypatch.setattr(objaverse, 'thumbnail_path', lambda uid: None)
 
@@ -295,14 +295,14 @@ def test_missing_objaverse_thumbnail_is_optional_and_marks_ifplayer_log_active(t
     assert __import__('os').environ['CINTERFORGE_IF_LOG_ACTIVE'] == '1'
 
 def test_objaverse_thumbnail_policy_is_current():
-    import cinter.ifserver.assets.objaverse as objaverse
+    import cf.ifserver.assets.objaverse as objaverse
     assert objaverse.THUMBNAIL_POLICY_VERSION == 2
 
 
 def test_saved_thumb_recovers_objaverse_provider_thumbnail_and_updates_manifest(tmp_path, monkeypatch):
     import json
-    import cinter.ifserver.assets.asset_management as management
-    import cinter.ifserver.assets.objaverse as objaverse
+    import cf.ifserver.assets.asset_management as management
+    import cf.ifserver.assets.objaverse as objaverse
 
     root = tmp_path / 'Builds' / 'Assets'
     monkeypatch.setenv('CINTERFORGE_ASSETS_ROOT', str(root))
@@ -345,8 +345,8 @@ def test_saved_thumb_recovers_objaverse_provider_thumbnail_and_updates_manifest(
 
 def test_save_generated_saved_thumbnail_updates_manifest(tmp_path, monkeypatch):
     import base64
-    from cinter.ifserver.assets import asset_management as management
-    from cinter.ifserver.assets.asset_command import execute_asset_command
+    from cf.ifserver.assets import asset_management as management
+    from cf.ifserver.assets.asset_command import execute_asset_command
 
     root = tmp_path / 'Assets'
     monkeypatch.setenv('CINTERFORGE_ASSETS_ROOT', str(root))

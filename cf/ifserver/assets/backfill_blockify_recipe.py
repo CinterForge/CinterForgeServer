@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 BLOCKIFY_RUNTIME_RECIPE = "bedrock16-batched-static-humanoid-presentation-v11"
 BLOCKIFY_RUNTIME_RECIPE_FINGERPRINT = hashlib.sha256(

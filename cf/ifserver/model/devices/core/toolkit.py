@@ -16,7 +16,7 @@ from .catalog import DEVICE_DEFINITIONS
 
 
 def audit_toolkit() -> dict[str, Any]:
-    puzzle_registry = importlib.import_module("cinter.ifserver.model.puzzles.registry")
+    puzzle_registry = importlib.import_module("cf.ifserver.model.puzzles.registry")
     puzzles = tuple(puzzle_registry.PUZZLE_DEFINITIONS)
 
     device_ids = [d.device_id for d in DEVICE_DEFINITIONS]

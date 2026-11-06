@@ -1,6 +1,6 @@
 import json
 
-from cinter.ifserver.assets import asset_management as am
+from cf.ifserver.assets import asset_management as am
 
 
 

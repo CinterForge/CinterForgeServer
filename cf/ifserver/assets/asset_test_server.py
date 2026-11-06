@@ -15,7 +15,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 _ASSET_TEST_SERVER_LOCK = threading.RLock()
 _ASSET_TEST_SERVER_PROCESS: subprocess.Popen | None = None
@@ -268,7 +268,7 @@ def _asset_test_server_terms_accepted() -> bool:
 
 
 def _load_craftmaster_server_builder():
-    from cinter.ifserver.assets.asset_management import project_root
+    from cf.ifserver.assets.asset_management import project_root
 
     module_path = project_root() / "CinterForgeServer" / "cinter" / "build_cinterforge" / "craftmaster" / "build_craftmaster_server.py"
     if not module_path.is_file():
@@ -382,7 +382,7 @@ def _start_asset_test_server(world_path: str, addon_paths: list[str] | None = No
         # Test add-ons are explicit portable asset references supplied by the authoring UI.
         # Resolve them beneath the canonical Assets root, then install into the deployed
         # BDS copy of the selected world. Never mutate the source .mcworld/local save.
-        from cinter.ifserver.assets.asset_management import assets_root, project_root
+        from cf.ifserver.assets.asset_management import assets_root, project_root
         canonical_assets = assets_root().resolve()
         requested_pack = str(pack_name or "").strip()
         if requested_pack:

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import importlib
 import secrets
-from cinter.ifserver.engine.shutdown_policy import authorize_shutdown_request
+from cf.ifserver.engine.shutdown_policy import authorize_shutdown_request
 
 # Purpose: Traverse zmachine.
 def traverse_zmachine(runtime: Path, graph: dict[str, Any], output_dir: Path, *, max_states: int | None = None, render_frames: bool = True) -> dict[str, Any]:
@@ -2448,7 +2448,7 @@ def traverse_zmachine(runtime: Path, graph: dict[str, Any], output_dir: Path, *,
     # is not present).  The IF-owned verifier reconstructs only the baseline PC
     # from that proof and generates Boss commands again from observed VM output.
     verified_replay_path = Path(os.environ.get("CINTERFORGE_IF_VERIFIED_REPLAY", "")).expanduser()
-    solution_validation = importlib.import_module("cinter.ifserver.maintenance.solution_validation")
+    solution_validation = importlib.import_module("cf.ifserver.maintenance.solution_validation")
     play_baseline_commands: list[str] = []
     if verified_replay_path.is_file():
         play_baseline_commands = solution_validation.baseline_program_from_verified_replay(verified_replay_path)

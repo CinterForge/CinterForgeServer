@@ -16,7 +16,7 @@ import sys
 import time
 from typing import Any
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 
 def _repo_root() -> Path:

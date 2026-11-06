@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from cinter.ifserver.engine import ifplayer as ifplayer_module
-from cinter.ifserver.maintenance import spatial_scene
+from cf.ifserver.engine import ifplayer as ifplayer_module
+from cf.ifserver.maintenance import spatial_scene
 
 
 def _scene(alias: str, room_ids: list[str]) -> dict:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, platform, subprocess, sys
 from pathlib import Path
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 SCHEMA='cinterforge.if.machine-diagnostic.v1'
 

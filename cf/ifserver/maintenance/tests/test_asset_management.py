@@ -12,9 +12,9 @@ import pytest
 from pathlib import Path
 from unittest.mock import patch
 
-from cinter.ifserver.assets import asset_management as am
-from cinter.ifserver.assets import asset_library as al
-from cinter.ifserver.assets import objaverse as ov
+from cf.ifserver.assets import asset_management as am
+from cf.ifserver.assets import asset_library as al
+from cf.ifserver.assets import objaverse as ov
 
 
 def write_glb(path: Path, *, animated: bool, mixamo: bool) -> None:

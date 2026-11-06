@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def asset_migration_csv() -> Path:
-    from cinter.ifserver.assets.asset_management import project_root
+    from cf.ifserver.assets.asset_management import project_root
 
     relative = Path("Code/IFPlayer/Media/content-packs/assets/AssetMigration.csv")
     repository = project_root()

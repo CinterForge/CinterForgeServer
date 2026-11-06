@@ -3,7 +3,7 @@ import inspect
 
 import pytest
 
-from cinter.ifserver.maintenance.update_data import merge_registered_local_stories, _source_asset
+from cf.ifserver.maintenance.update_data import merge_registered_local_stories, _source_asset
 
 
 def _dracula_source(tmp_path: Path) -> Path:
@@ -108,7 +108,7 @@ def test_dracula_maintainer_paths_use_canonical_story_id_directory_name(tmp_path
 
 def test_preflight_acquires_missing_bocfel_maintenance_host(monkeypatch, tmp_path: Path) -> None:
     import builtins
-    import cinter.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.maintenance.update_data as update_data
 
     real_import = builtins.__import__
     attempts = {"py_mini_racer": 0}
@@ -139,7 +139,7 @@ def test_preflight_acquires_missing_bocfel_maintenance_host(monkeypatch, tmp_pat
 
 def test_targeted_build_preflights_only_selected_story(monkeypatch, tmp_path: Path) -> None:
     """Editor Build must not require compiler families used only by other stories."""
-    import cinter.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.maintenance.update_data as update_data
 
     rows = [
         {
@@ -167,10 +167,10 @@ def test_targeted_build_preflights_only_selected_story(monkeypatch, tmp_path: Pa
     # Stop immediately after preflight: this test is specifically the toolchain scope contract.
     import sys
     import types
-    fake_hopeuci = types.ModuleType("cinter.io.HopeUCI")
+    fake_hopeuci = types.ModuleType("cf.io.CinterUCI")
     fake_hopeuci.UCI = object
     fake_hopeuci.writeEXIF = lambda *args, **kwargs: None
-    monkeypatch.setitem(sys.modules, "cinter.io.HopeUCI", fake_hopeuci)
+    monkeypatch.setitem(sys.modules, "cf.io.CinterUCI", fake_hopeuci)
     monkeypatch.setattr(update_data, "graphviz_root", lambda repo: tmp_path / "missing-graphviz")
     with pytest.raises(RuntimeError, match="Graphviz WASM"):
         update_data.build(tmp_path, tmp_path / "catalog.xlsx", target_alias="dracula", explicit_rebuild=True)
@@ -181,7 +181,7 @@ def test_targeted_build_preflights_only_selected_story(monkeypatch, tmp_path: Pa
 def test_existing_graph_reuse_requires_selected_runtime_hash(tmp_path: Path) -> None:
     """A graph produced from different VM bytes must never be reused for a fresh Build runtime."""
     import json
-    import cinter.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.maintenance.update_data as update_data
 
     graph_dir = tmp_path / "Graphs" / "STORY-Dracula"
     (graph_dir / "SVG").mkdir(parents=True)
@@ -206,8 +206,8 @@ def test_existing_graph_reuse_requires_selected_runtime_hash(tmp_path: Path) -> 
 def test_explicit_story_build_requests_graph_rebuild_for_fresh_runtime() -> None:
     """Fresh authoritative VM bytes must explicitly authorize replacing the stale canonical graph."""
     import inspect
-    import cinter.ifserver.maintenance.update_data as update_data
-    import cinter.ifserver.engine.map_output as map_output
+    import cf.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.engine.map_output as map_output
 
     build_source = inspect.getsource(update_data.build)
     prepare_source = inspect.getsource(map_output.prepare_canonical_if_graph)
@@ -219,7 +219,7 @@ def test_explicit_story_build_requests_graph_rebuild_for_fresh_runtime() -> None
 
 def test_declared_archive_source_reacquires_stale_cache_and_selects_exact_file(tmp_path: Path, monkeypatch) -> None:
     import zipfile
-    import cinter.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.maintenance.update_data as update_data
 
     stage = tmp_path / "stage"
     cached = stage / "Downloads" / "v6_8.zip"
@@ -260,7 +260,7 @@ def test_declared_archive_source_reacquires_stale_cache_and_selects_exact_file(t
 
 def test_declared_exact_source_fails_loudly_when_authoritative_archive_lacks_it(tmp_path: Path, monkeypatch) -> None:
     import zipfile
-    import cinter.ifserver.maintenance.update_data as update_data
+    import cf.ifserver.maintenance.update_data as update_data
 
     package = tmp_path / "package.zip"
     with zipfile.ZipFile(package, "w") as archive:
@@ -283,8 +283,8 @@ def test_declared_exact_source_fails_loudly_when_authoritative_archive_lacks_it(
 
 
 def test_real_library_workbook_row_is_an_enforced_exact_source_contract() -> None:
-    from cinter.build_cinterforge.common.input_csv import load_csv_workbook
-    from cinter.ifserver.maintenance import update_data
+    from cf.build_cinterforge.common.input_csv import load_csv_workbook
+    from cf.ifserver.maintenance import update_data
 
     repo = Path(__file__).resolve().parents[6]
     workbook_path = Path("CinterForge IF Downloads")

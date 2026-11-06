@@ -1,8 +1,8 @@
 import json
 from pathlib import Path
 
-from cinter.ifserver.data import world_data
-from cinter.ifserver.assets import asset_management
+from cf.ifserver.data import world_data
+from cf.ifserver.assets import asset_management
 
 
 
@@ -14,7 +14,7 @@ def test_project_open_does_not_recover_missing_assignment_from_local_assets(tmp_
         "records": {"7": {"id": "7", "name": "Library Desk", "asset3d": "", "assets": []}}
     }))
     monkeypatch.setattr(world_data, "editable_dir", lambda alias: world)
-    from cinter.ifserver.assets import asset_management as am
+    from cf.ifserver.assets import asset_management as am
     monkeypatch.setattr(am, "assets_root", lambda: (_ for _ in ()).throw(AssertionError("local Assets lookup")))
 
     result = world_data.reconcile_loaded_world_data_provenance("dracula")
@@ -25,7 +25,7 @@ def test_project_open_does_not_recover_missing_assignment_from_local_assets(tmp_
 
 
 def test_project_open_does_not_invent_assignments_for_vocabulary(tmp_path, monkeypatch):
-    from cinter.ifserver.assets import asset_management as am
+    from cf.ifserver.assets import asset_management as am
     assets=tmp_path/'Assets'; folder=assets/'Objects'/'Door'; folder.mkdir(parents=True)
     (folder/'Door.glb').write_bytes(b'glb')
     (folder/'manifest.json').write_text(json.dumps({'name':'Door','default_version':'Door.glb','versions':[{'file':'Door.glb','provider':'objaverse','asset_id':'door-1','metadata':{'source_uri':'https://example.test/door.glb'}}]}))

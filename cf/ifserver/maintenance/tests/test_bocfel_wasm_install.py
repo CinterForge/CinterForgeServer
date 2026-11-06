@@ -1,7 +1,7 @@
 from pathlib import Path
 import json
 
-from cinter.ifserver.maintenance.install import bocfel_wasm_install as install
+from cf.ifserver.maintenance.install import bocfel_wasm_install as install
 
 
 def test_stage_web_copies_only_runtime_and_attribution(tmp_path: Path):

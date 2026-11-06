@@ -210,7 +210,7 @@ def _source_tree_sha256(source_root: Path) -> str:
     # Do not maintain a second hashing recipe here. In particular, generated
     # CinterForgeSource.inform wrappers are excluded by project_source and must
     # therefore also be excluded while validating SourceBuild.json.
-    from cinter.ifserver.data.project_source import source_tree_sha256
+    from cf.ifserver.data.project_source import source_tree_sha256
 
     return source_tree_sha256(Path(source_root))
 
@@ -365,7 +365,7 @@ def _authoritative_inform7_source_files(source_root: Path) -> list[Path]:
     """
     source_root = Path(source_root).resolve()
     try:
-        from cinter.ifserver.data.project_source import resolve_project_source
+        from cf.ifserver.data.project_source import resolve_project_source
 
         if source_root.name == "Source" and source_root.parent.name.startswith("STORY-"):
             resolved = resolve_project_source(source_root.parent)

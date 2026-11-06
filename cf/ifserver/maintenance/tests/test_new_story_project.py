@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from cinter.ifserver.engine.ifplayer import _create_inform_story_project
+from cf.ifserver.engine.ifplayer import _create_inform_story_project
 
 
 def test_new_story_project_creates_authoritative_inform_project(tmp_path: Path) -> None:

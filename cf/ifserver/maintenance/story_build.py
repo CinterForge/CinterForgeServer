@@ -2,8 +2,8 @@ from __future__ import annotations
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 from . import update_data
-from cinter.ifserver.maintenance.solution_validation import TARGETS as SOLUTION_TARGETS
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.ifserver.maintenance.solution_validation import TARGETS as SOLUTION_TARGETS
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 def _built_story_id(repo:Path, alias:str)->str:
     builds_root = cinterforgeBuildsRootPath(repo)
@@ -46,7 +46,7 @@ def run(repo:Path, alias:str)->None:
         # Surface the exact transcript artifact produced by the validator.  The Code
         # Z-Machine terminal consumes these marker lines verbatim; this is not a
         # second/cosmetic replay.
-        from cinter.ifserver.data.project_paths import project_root_for_story_id
+        from cf.ifserver.data.project_paths import project_root_for_story_id
         story_replay_root = project_root_for_story_id(spec.story_id) / 'Validation' / 'Artifacts'
         matches=sorted(
             story_replay_root.glob('replay-seed-*-latest.transcript.txt'),
@@ -68,7 +68,7 @@ def run(repo:Path, alias:str)->None:
     # to publish to Cloudflare/R2. Keeping publication out of this process makes
     # Edit -> Save -> Build -> Test/Play a completely local development loop.
     story_id=spec.story_id if spec is not None else _built_story_id(repo,alias)
-    from cinter.ifserver.data.project_paths import project_root_for_story_id
+    from cf.ifserver.data.project_paths import project_root_for_story_id
     project=project_root_for_story_id(story_id)
     story=project/'Story'
     runtimes=[p for p in story.iterdir() if p.is_file() and p.suffix.casefold() in {'.z1','.z2','.z3','.z4','.z5','.z6','.z7','.z8','.zblorb'}] if story.is_dir() else []

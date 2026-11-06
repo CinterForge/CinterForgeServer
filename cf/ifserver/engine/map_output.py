@@ -996,7 +996,7 @@ def prepare_canonical_if_graph(runtime: Path, output_dir: Path, *, story_id: str
     # Apply file-backed world metadata before any semantic/presentation staging.
     # Runtime editable JSON wins over checked-in authored JSON; absent files are
     # generated from the current graph/code defaults by --update-data.
-    from cinter.ifserver.data.world_data import normalize_with_authored as _world_normalize, apply_to_graph as _world_apply
+    from cf.ifserver.data.world_data import normalize_with_authored as _world_normalize, apply_to_graph as _world_apply
     _world_apply(graph, _world_normalize(graph, write_canonical=False))
 
     parser_vocabulary_path = stage_parser_vocabulary(graph, output_dir)

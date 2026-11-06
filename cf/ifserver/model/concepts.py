@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from cinter.ifserver.data.project_paths import data_dir, project_root_for_story_id
+from cf.ifserver.data.project_paths import data_dir, project_root_for_story_id
 from .character import is_character_text
 from .world.plant import is_plant_text
 from .world.liquid import is_liquid_text

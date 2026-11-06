@@ -1,5 +1,5 @@
 from copy import deepcopy
-from cinter.ifserver.data.world_data import _classify_terrain_payload
+from cf.ifserver.data.world_data import _classify_terrain_payload
 
 
 def _payload(names):

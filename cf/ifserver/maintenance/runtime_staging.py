@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse, json, os, shutil
 from pathlib import Path
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 SCHEMA='cinterforge.if.runtime-stage.v3'
 

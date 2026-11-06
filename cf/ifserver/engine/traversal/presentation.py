@@ -1168,7 +1168,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     # Lead is browser-owned too.  The server publishes only the verified
                     # deterministic command program; it never executes a Z-machine turn.
                     try:
-                        from cinter.ifserver.maintenance.solution_validation import baseline_program_from_verified_replay
+                        from cf.ifserver.maintenance.solution_validation import baseline_program_from_verified_replay
                         commands = baseline_program_from_verified_replay(Path(verified_replay_path))
                         body = json.dumps({"ok": True, "commands": commands}, separators=(",", ":")).encode("utf-8")
                     except Exception as exc:
@@ -1190,7 +1190,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                 if parsed.path.startswith("/bocfel/"):
                     from urllib.parse import unquote
                     import mimetypes as _mimetypes
-                    from cinter.ifserver.maintenance.install.bocfel_wasm_install import bocfel_wasm_web_root
+                    from cf.ifserver.maintenance.install.bocfel_wasm_install import bocfel_wasm_web_root
                     web_root = bocfel_wasm_web_root().resolve()
                     rel_text = unquote(parsed.path[len("/bocfel/"):]).replace("\\", "/").lstrip("/")
                     rel = Path(rel_text)
@@ -1238,7 +1238,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     import html as _html
                     import json as _json
                     import mimetypes as _mimetypes
-                    from cinter.ifserver.maintenance.install.codeoss_install import codeoss_web_root
+                    from cf.ifserver.maintenance.install.codeoss_install import codeoss_web_root
                     web_root = codeoss_web_root().resolve()
                     rel_text = unquote(parsed.path[len("/codeoss/"):]).replace("\\", "/").lstrip("/")
                     rel = Path(rel_text)
@@ -1327,7 +1327,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     return
 
                 if parsed.path == "/objaverse/search":
-                    from cinter.ifserver.assets.objaverse import search as objaverse_search
+                    from cf.ifserver.assets.objaverse import search as objaverse_search
                     query = parse_qs(parsed.query)
                     text = str((query.get("q") or [""])[0]).strip()
                     try:
@@ -1340,7 +1340,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                         body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
                         self.send_response(503); self._cors(); self.send_header("Content-Type", "application/json; charset=utf-8"); self.end_headers(); self.wfile.write(body); return
                 elif parsed.path == "/objaverse/status":
-                    from cinter.ifserver.assets.objaverse import status as objaverse_status
+                    from cf.ifserver.assets.objaverse import status as objaverse_status
                     query = parse_qs(parsed.query)
                     uid = str((query.get("uid") or [""])[0]).strip()
                     if not uid:
@@ -1348,7 +1348,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     payload = objaverse_status(uid)
                 elif parsed.path.startswith("/objaverse/model/"):
                     from urllib.parse import unquote
-                    from cinter.ifserver.assets.objaverse import model_path as objaverse_model_path
+                    from cf.ifserver.assets.objaverse import model_path as objaverse_model_path
                     uid = unquote(parsed.path.removeprefix("/objaverse/model/")).strip()
                     if uid.endswith(".glb"):
                         uid = uid[:-4]
@@ -1368,7 +1368,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     return
                 elif parsed.path.startswith("/objaverse/thumb/"):
                     from urllib.parse import unquote
-                    from cinter.ifserver.assets.objaverse import thumbnail_path as objaverse_thumbnail_path
+                    from cf.ifserver.assets.objaverse import thumbnail_path as objaverse_thumbnail_path
                     uid = unquote(parsed.path.removeprefix("/objaverse/thumb/")).strip()
                     try:
                         thumbnail = objaverse_thumbnail_path(uid)
@@ -1385,7 +1385,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     except (BrokenPipeError, ConnectionResetError): pass
                     return
                 elif parsed.path == "/assets/search":
-                    from cinter.ifserver.assets.asset_library import search_images, search_animations, search_3d
+                    from cf.ifserver.assets.asset_library import search_images, search_animations, search_3d
                     query = parse_qs(parsed.query)
                     kind = str((query.get("kind") or ["image"])[0]).strip().casefold()
                     text = str((query.get("q") or [""])[0]).strip()
@@ -1399,7 +1399,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                         body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
                         self.send_response(503); self._cors(); self.send_header("Content-Type", "application/json; charset=utf-8"); self.end_headers(); self.wfile.write(body); return
                 elif parsed.path == "/assets/preview/model":
-                    from cinter.ifserver.assets.asset_library import preview_asset_path
+                    from cf.ifserver.assets.asset_library import preview_asset_path
                     query = parse_qs(parsed.query)
                     kind = str((query.get("kind") or [""])[0]).strip().casefold()
                     asset_id = str((query.get("id") or [""])[0]).strip()
@@ -1427,7 +1427,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     return
                 elif parsed.path.startswith("/assets/image/thumb/"):
                     from urllib.parse import unquote
-                    from cinter.ifserver.assets.asset_library import image_thumbnail
+                    from cf.ifserver.assets.asset_library import image_thumbnail
                     sample_id = unquote(parsed.path.removeprefix("/assets/image/thumb/")).strip()
                     try:
                         thumbnail = image_thumbnail(sample_id)
@@ -1438,7 +1438,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     except (BrokenPipeError, ConnectionResetError): pass
                     return
                 elif parsed.path == "/assets/status":
-                    from cinter.ifserver.assets.asset_library import download_status
+                    from cf.ifserver.assets.asset_library import download_status
                     query = parse_qs(parsed.query)
                     kind = str((query.get("kind") or [""])[0]).strip().casefold()
                     asset_id = str((query.get("id") or [""])[0]).strip()
@@ -1446,13 +1446,13 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                         self.send_response(400); self._cors(); self.end_headers(); return
                     payload = download_status(kind, asset_id)
                 elif parsed.path == "/assets/saved":
-                    from cinter.ifserver.assets.asset_management import list_saved
+                    from cf.ifserver.assets.asset_management import list_saved
                     payload = list_saved()
                 elif parsed.path == "/assets/assignments":
-                    from cinter.ifserver.data.world_data import available_object_datasets
+                    from cf.ifserver.data.world_data import available_object_datasets
                     payload = {"ok":True,"games":available_object_datasets()}
                 elif parsed.path in {"/assets/saved/runtime-animation", "/assets/saved/file"}:
-                    from cinter.ifserver.assets.asset_management import request_asset_url
+                    from cf.ifserver.assets.asset_management import request_asset_url
                     query = parse_qs(parsed.query)
                     relative_path = str((query.get("path") or [""])[0]).strip().replace("\\", "/")
                     if parsed.path.endswith("runtime-animation") and relative_path.casefold().endswith(".fbx"):
@@ -1496,7 +1496,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     with solution_lock:
                         payload = {"solutions": [dict(row) for row in story_solutions], "path": solution_path.name}
                 elif parsed.path == "/world-data":
-                    from cinter.ifserver.data.world_data import normalize_with_authored
+                    from cf.ifserver.data.world_data import normalize_with_authored
                     payload = {"world_data": normalize_with_authored(graph, write_canonical=False)}
                 elif parsed.path == "/vocabulary":
                     # Read the staged STORY data file on browser demand so the
@@ -1554,7 +1554,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     except (BrokenPipeError, ConnectionResetError): pass
                     return
                 if path == "/code/command":
-                    from cinter.ifserver.engine.code_bridge import CodeBridge
+                    from cf.ifserver.engine.code_bridge import CodeBridge
                     body = self._json_body()
                     configured_root = str(os.environ.get("CINTERFORGE_IF_CODE_ROOT") or "").strip()
                     if configured_root:
@@ -1575,7 +1575,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     try:
                         def _compile_code_workspace(request: dict[str, Any]) -> dict[str, Any]:
                             import re as _re
-                            from cinter.ifserver.maintenance.update_data import compile_inform7
+                            from cf.ifserver.maintenance.update_data import compile_inform7
                             requested = str(request.get("path") or "").strip()
                             source_hint = None
                             if requested:
@@ -1640,7 +1640,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     except (BrokenPipeError, ConnectionResetError): pass
                     return
                 if path == "/assets/command":
-                    from cinter.ifserver.assets.asset_command import execute_asset_command
+                    from cf.ifserver.assets.asset_command import execute_asset_command
                     body = self._json_body()
                     try:
                         configured_asset_root = str(os.environ.get("CINTERFORGE_IF_PRESENTATION_ASSET_ROOT") or "").strip()
@@ -1666,7 +1666,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     except (BrokenPipeError, ConnectionResetError): pass
                     return
                 if path == "/objaverse/start":
-                    from cinter.ifserver.assets.objaverse import start as objaverse_start
+                    from cf.ifserver.assets.objaverse import start as objaverse_start
                     body = self._json_body()
                     uid = str(body.get("uid") or "").strip()
                     mode = str(body.get("mode") or "preview").strip().casefold()
@@ -1680,7 +1680,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                             payload = {"ok": False, "error": str(exc)}; status = 400
                     self.send_response(status); self._cors(); self.send_header("Content-Type", "application/json; charset=utf-8"); self.end_headers(); self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8")); return
                 if path == "/assets/download":
-                    from cinter.ifserver.assets.asset_library import start_download
+                    from cf.ifserver.assets.asset_library import start_download
                     body = self._json_body()
                     kind = str(body.get("kind") or "").strip().casefold()
                     asset_id = str(body.get("id") or "").strip()
@@ -1696,7 +1696,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                 if path == "/assets/assignment":
                     body = self._json_body()
                     try:
-                        from cinter.ifserver.data.world_data import set_object_asset
+                        from cf.ifserver.data.world_data import set_object_asset
                         relative = str(body.get("asset_path") or "").strip().replace("\\","/")
                         if relative.startswith("Builds/InteractiveFiction/Assets/"):
                             relative = relative[len("Builds/InteractiveFiction/Assets/"):]
@@ -1774,7 +1774,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     # Machine-local Build camera state. Keep this outside the Starter
                     # Pack so collaboration/publish never sees or transfers it.
                     try:
-                        from cinter.ifserver.data.world_data import editable_dir, story_alias
+                        from cf.ifserver.data.world_data import editable_dir, story_alias
                         alias = story_alias(str(graph.get("story_id") or ""), str(graph.get("title") or graph.get("story_title") or ""))
                         world_root = editable_dir(alias)
                         if world_root is None:
@@ -1821,7 +1821,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     # Authoring/WorldData/<story> directory and never under a shared Frobozz runtime,
                     # which is the combined Frobozz world Kevin is editing.
                     try:
-                        from cinter.ifserver.data.world_data import editable_dir, story_alias
+                        from cf.ifserver.data.world_data import editable_dir, story_alias
                         alias = story_alias(str(graph.get("story_id") or ""), str(graph.get("title") or graph.get("story_title") or ""))
                         root = editable_dir(alias)
                         if root is None:
@@ -1862,7 +1862,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                         payload = {"ok": False, "error": "world save requires a world_data dictionary"}
                         self.send_response(400); self._cors(); self.send_header("Content-Type", "application/json; charset=utf-8"); self.end_headers(); self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8")); return
                     try:
-                        from cinter.ifserver.data.world_data import save_editable, story_alias
+                        from cf.ifserver.data.world_data import save_editable, story_alias
                         alias = story_alias(str(graph.get("story_id") or ""), str(graph.get("title") or graph.get("story_title") or ""))
                         written = save_editable(alias, world_data)
                         payload = {"ok": True, "story_alias": alias, "written": written}
@@ -2320,7 +2320,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
 
         bootstrap_path = output_dir / "SVG" / "ifplayer_bootstrap.js"
         bootstrap_tmp = bootstrap_path.with_suffix(".js.tmp")
-        from cinter.ifserver.data.world_data import story_alias as _presentation_story_alias
+        from cf.ifserver.data.world_data import story_alias as _presentation_story_alias
         _presentation_alias = _presentation_story_alias(
             str(graph.get("story_id") or ""),
             str(graph.get("title") or graph.get("story_title") or ""),
@@ -2333,7 +2333,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
             "window.CINTERFORGE_IF_STORIES = " + json.dumps({_presentation_alias: {"title": str(graph.get("title") or graph.get("story_title") or _presentation_alias)}}) + ";\n"
             "window.CINTERFORGE_IF_PRIMARY_AGENTS = " + json.dumps({_presentation_alias: str(os.environ.get("CINTERFORGE_IF_PRIMARY_AGENT", "Agatha") or "Agatha")}) + ";\n"
             "window.CINTERFORGE_IF_CONTROL_PORT = " + json.dumps(traversal_control_port) + ";\n"
-            "window.CINTERFORGE_IF_ASSETS_PUBLIC_BASE_URL = " + json.dumps(__import__("cinter.ifserver.assets.asset_management",fromlist=["public_asset_base_url"]).public_asset_base_url()) + ";\n",
+            "window.CINTERFORGE_IF_ASSETS_PUBLIC_BASE_URL = " + json.dumps(__import__("cf.ifserver.assets.asset_management",fromlist=["public_asset_base_url"]).public_asset_base_url()) + ";\n",
             encoding="utf-8",
         )
         bootstrap_tmp.replace(bootstrap_path)
@@ -2350,7 +2350,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
         # Assets/IFStarter revisions.  The watcher is idempotent and passive polls
         # are pull-only; publication still requires an explicit semantic dirty save.
         try:
-            from cinter.ifserver.assets.collaboration_sync import start as _start_collaboration_sync
+            from cf.ifserver.assets.collaboration_sync import start as _start_collaboration_sync
             _start_collaboration_sync()
         except Exception as exc:
             print(f"[collaboration] ERROR start automatic sync: {exc}", flush=True)

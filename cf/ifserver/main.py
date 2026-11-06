@@ -2,7 +2,7 @@
 # =============================================================================
 # CINTERFORGE IF FILE PURPOSE
 # Provides the single public entry point for the CinterForge Interactive Fiction subsystem.
-# It deliberately exposes only the stable graph/traversal API needed by callers outside cinter.ifserver.
+# It deliberately exposes only the stable graph/traversal API needed by callers outside cf.ifserver.
 # Internal package organization can therefore evolve without forcing unrelated CinterServer code to change imports.
 # =============================================================================
 

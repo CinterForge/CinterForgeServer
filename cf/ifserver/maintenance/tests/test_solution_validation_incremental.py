@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.maintenance import solution_validation as sv
+from cf.ifserver.maintenance import solution_validation as sv
 
 
 def _target() -> sv.SolutionTarget:

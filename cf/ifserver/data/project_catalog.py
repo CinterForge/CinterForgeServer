@@ -277,7 +277,7 @@ def publish_play_snapshot(product: Path, project: Path) -> Path:
     # Product file:// bundles normally embed Pack Assets. Play snapshots must not:
     # rebuild that adapter from Story/settings only so the external Assets grant
     # remains authoritative locally.
-    from cinter.build_cinterforge.interactiveFiction.stage_if_story_products import _write_file_resource_bundle
+    from cf.build_cinterforge.interactiveFiction.stage_if_story_products import _write_file_resource_bundle
     _write_file_resource_bundle(temp, include_assets=False)
     # Project/Play thumbnails are authored presentation content. Build must never
     # overwrite them. Preserve any existing Play thumbnail across the atomic

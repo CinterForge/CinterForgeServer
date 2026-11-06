@@ -6,8 +6,8 @@ from pathlib import Path
 
 def test_asset_staging_survives_concurrent_writes_without_second_viewer_server(tmp_path):
     """Asset staging stays concurrent while IFPlayer owns only one HTTP origin."""
-    from cinter.ifserver.assets import asset_command
-    from cinter.ifserver.engine import ifplayer
+    from cf.ifserver.assets import asset_command
+    from cf.ifserver.engine import ifplayer
 
     root = tmp_path / 'SVG'
     root.mkdir()

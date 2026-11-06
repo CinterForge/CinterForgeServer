@@ -49,7 +49,7 @@ def test_standalone_host_quit_returns_to_catalog_without_stopping_server(tmp_pat
     # Exercise the real HTTP handler/lifecycle without staging the full publication.
     server_root = str(IFPLAYER.parents[1])
     if server_root not in sys.path: sys.path.insert(0, server_root)
-    from cinter.ifserver.engine import ifplayer as module
+    from cf.ifserver.engine import ifplayer as module
     monkeypatch.setattr(module, "_stage_static_browser_runtime", lambda root, runtime, **kwargs: (root / "SVG").mkdir(parents=True, exist_ok=True))
     root = tmp_path / "runtime"; root.mkdir(); (root / "Runtime" / "Engine" / "Play").mkdir(parents=True); (root / "Runtime" / "Engine" / "Play" / "CIFPlayBootstrap.js").write_text("", encoding="utf-8")
     runtime = tmp_path / "story.z8"; runtime.write_bytes(b"\\x08fixture")
@@ -119,7 +119,7 @@ def test_second_server_reclaims_legacy_ifplayer_without_identity(tmp_path, monke
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
     server_root = str(IFPLAYER.parents[1])
     if server_root not in sys.path: sys.path.insert(0, server_root)
-    from cinter.ifserver.engine import ifplayer as module
+    from cf.ifserver.engine import ifplayer as module
     monkeypatch.setenv("CINTERFORGE_IFPLAYER_PORT", "18086")
     monkeypatch.setattr(module, "_stage_static_browser_runtime", lambda root, runtime, **kwargs: (root / "SVG").mkdir(parents=True, exist_ok=True))
     monkeypatch.setattr(module, "_prepare_code_story_workspace", lambda root, runtime, **kwargs: root / ".workspace")
@@ -156,7 +156,7 @@ def test_second_owned_server_reclaims_fixed_port_and_closes_old_socket(tmp_path,
     """Regression for Mac/Windows restart: administrative shutdown must release the socket while gameplay Quit does not."""
     server_root = str(IFPLAYER.parents[1])
     if server_root not in sys.path: sys.path.insert(0, server_root)
-    from cinter.ifserver.engine import ifplayer as module
+    from cf.ifserver.engine import ifplayer as module
     monkeypatch.setenv("CINTERFORGE_IFPLAYER_PORT", "18085")
     monkeypatch.setattr(module, "_stage_static_browser_runtime", lambda root, runtime, **kwargs: (root / "SVG").mkdir(parents=True, exist_ok=True))
     monkeypatch.setattr(module, "_prepare_code_story_workspace", lambda root, runtime, **kwargs: root / ".workspace")

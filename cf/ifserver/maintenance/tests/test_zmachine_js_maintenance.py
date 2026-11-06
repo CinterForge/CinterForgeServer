@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.maintenance import update_data
+from cf.ifserver.maintenance import update_data
 
 
 ROOT = Path(__file__).resolve().parents[3]

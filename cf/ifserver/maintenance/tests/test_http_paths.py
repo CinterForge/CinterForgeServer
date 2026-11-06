@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.engine.http_paths import resolve_ifplayer_http_path
+from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path
 
 
 def test_publication_paths_and_story_root_aliases(tmp_path):

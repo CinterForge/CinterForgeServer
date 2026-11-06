@@ -21,7 +21,7 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
     legacy shell is only migration input.
     """
     alias_key = re.sub(r"[^a-z0-9]+", "", str(alias or "").casefold())
-    from cinter.ifserver.data.project_paths import story_root
+    from cf.ifserver.data.project_paths import story_root
     presentation_root = story_root()
     candidates=[]
     for project_dir in presentation_root.glob("STORY-*"):
@@ -31,7 +31,7 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
         shell=story_dir/"shell"
         if shell.is_dir(): candidates.extend(sorted(shell.glob("*.blockify.json")))
     if not candidates: return []
-    from cinter.ifserver.data import world_data as wd
+    from cf.ifserver.data import world_data as wd
     obj_path=wd.canonical_dir(alias)/"objects.json"
     payload=wd._read(obj_path) or {"schema":"cinterforge.if.world-data.v1","story_id":story_id,"story_alias":alias,"title":title,"kind":"objects","categories":[],"records":{}}
     cats=payload.get("categories") if isinstance(payload.get("categories"),list) else []
@@ -253,7 +253,7 @@ def _canonical_blockify_data_path(resolved: dict[str, Any], resolution: int = 16
 
 def load_uci_blockify(uci: str) -> dict[str, Any]:
     """Load the canonical fixed-resolution Blockify voxel data for a UCI."""
-    from cinter.ifserver.assets.asset_management import resolve_uci_asset
+    from cf.ifserver.assets.asset_management import resolve_uci_asset
     resolved = resolve_uci_asset(uci)
 
     # Bedrock/Terrain authoring has one canonical Blockify resolution: 16.
@@ -292,7 +292,7 @@ def save_uci_blockify(uci: str, blockify: dict[str, Any]) -> dict[str, Any]:
     The UCI manifest is the authority.  This deliberately does not call the retired
     per-version ``save_blockify`` path, which expects ``manifest.versions``.
     """
-    from cinter.ifserver.assets.asset_management import resolve_uci_asset
+    from cf.ifserver.assets.asset_management import resolve_uci_asset
     resolved = resolve_uci_asset(uci)
     payload = dict(blockify or {})
     resolution = int(payload.get("resolution") or 16)
@@ -318,8 +318,8 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
     managed Assets library used by every other object.  Map placement is persisted
     separately by Terrain object id in map_shell.json.
     """
-    from cinter.ifserver.data import world_data as wd
-    from cinter.ifserver.assets.asset_management import resolve_uci_asset
+    from cf.ifserver.data import world_data as wd
+    from cf.ifserver.assets.asset_management import resolve_uci_asset
 
     objects = wd.load_dataset(alias, "objects") or {}
     rows: list[dict[str, Any]] = []
@@ -456,7 +456,7 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
                 # first. Only if no canonical Blockify payload exists anywhere do we
                 # consult Story/shell, and then we seed the canonical representation
                 # exactly once. Existing canonical data is never overwritten.
-                from cinter.ifserver.data.project_paths import project_root
+                from cf.ifserver.data.project_paths import project_root
 
                 # A canonical payload can legitimately live in a different block_*
                 # representation from the currently selected preview/model GLTF.
@@ -553,12 +553,12 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
 
 def ensure_all_story_terrain_assets() -> None:
     """Promote any legacy STORY shell assets before Assets assignment browsing."""
-    from cinter.ifserver.data.world_data import story_alias
-    from cinter.ifserver.data.project_paths import story_root
+    from cf.ifserver.data.world_data import story_alias
+    from cf.ifserver.data.project_paths import story_root
     root=story_root()
     for story_dir in root.glob("STORY-*"):
         if not (story_dir/"shell").is_dir(): continue
         sid=story_dir.name; alias=story_alias(sid,sid[6:])
         ensure_story_terrain_assets(alias,sid,sid[6:])
-        from cinter.ifserver.data import world_data as wd
+        from cf.ifserver.data import world_data as wd
         wd.migrate_terrain_categories(alias)

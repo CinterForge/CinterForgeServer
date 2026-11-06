@@ -1,7 +1,7 @@
 """Shared pytest bootstrap for the IFPlayer maintenance/regression suite.
 
 The tests exercise both the IFPlayer package directly (``Server`` imports) and
-its normal package location inside CinterForgeServer (``cinter.ifserver``
+its normal package location inside CinterForgeServer (``cf.ifserver``
 imports).  Establish both import roots when the complete repository is
 available instead of making individual tests depend on the directory from
 which pytest happened to be launched.

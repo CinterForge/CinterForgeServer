@@ -15,7 +15,7 @@ from .base import DeviceDefinition
 
 
 def _discover_device_modules():
-    package = (__package__.rsplit(".", 1)[0] if __package__ else "cinter.ifserver.model.devices")
+    package = (__package__.rsplit(".", 1)[0] if __package__ else "cf.ifserver.model.devices")
     ignored = {
         "__init__", "base", "capabilities", "catalog", "mining", "registry", "toolkit", "boss_registry", "boss_runtime",
     }

@@ -9,8 +9,8 @@
 """Core CinterForge Interactive Fiction graph/traversal engine.
 
 This module is intentionally orchestration-heavy but vocabulary-light.  Semantic
-concepts live in logical subpackages under ``cinter.ifserver``; outside callers must import
-only ``cinter.ifserver.main``.
+concepts live in logical subpackages under ``cf.ifserver``; outside callers must import
+only ``cf.ifserver.main``.
 
 The graph is the canonical intermediate representation for Interactive Fiction.
 It is deliberately independent of Graphviz, Babylon.js, Inform, and individual

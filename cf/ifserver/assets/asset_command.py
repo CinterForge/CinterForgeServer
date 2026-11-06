@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 from typing import Any
 
 _HTML_ESCAPE = html.escape
@@ -263,7 +263,7 @@ def reconcile_story_assigned_assets() -> dict[str, Any]:
     Kept for API compatibility with the assignment command response.  Missing
     local cache entries are not missing assets: Cloudflare is the runtime store.
     """
-    from cinter.ifserver.data.world_data import load_dataset
+    from cf.ifserver.data.world_data import load_dataset
     alias = os.environ.get("CINTERFORGE_IF_STORY_ALIAS", "").strip()
     if not alias:
         return {"ok": True, "skipped": True, "reason": "story asset context unavailable"}
@@ -330,7 +330,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
 
     if operation == "asset-migration-block-thumbnail":
         import base64
-        from cinter.ifserver.assets.asset_management import _blockify_hero_icon_png
+        from cf.ifserver.assets.asset_management import _blockify_hero_icon_png
         voxels = [row for row in list(body.get("voxels") or []) if isinstance(row, dict)]
         if not voxels:
             raise ValueError("migration block thumbnail requires voxels")
@@ -340,8 +340,8 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
 
     if operation in {"asset-migration-save", "asset-migration-save-proof"}:
         import base64
-        from cinter.ifserver.assets.asset_management import assets_root
-        from cinter.ifserver.assets.asset_management import _write_blockify_mcaddon
+        from cf.ifserver.assets.asset_management import assets_root
+        from cf.ifserver.assets.asset_management import _write_blockify_mcaddon
 
         top_level = str(body.get("top_level") or "").strip()
         uci = str(body.get("uci") or "").strip()
@@ -490,7 +490,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
                 # Minecraft artifact + rendered thumbnail + metadata are duplicated.
                 # The large Solid/Block GLTF trees remain single-copy canonical data.
                 if pack_name:
-                    from cinter.ifserver.assets.asset_management import project_root
+                    from cf.ifserver.assets.asset_management import project_root
                     safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
                     staged_folder = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons" / safe_pack / command_name
                     staged_folder.mkdir(parents=True, exist_ok=True)
@@ -549,7 +549,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         )
 
     if operation == "asset-image-convert-publish":
-        from cinter.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
+        from cf.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
         source_relative = str(body.get("path") or "").strip().replace("\\", "/").strip("/")
         root = assets_root().resolve()
         source = (root / source_relative).resolve()
@@ -590,7 +590,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         return _ok(path=destination.relative_to(root).as_posix(), uci=uci, files=len(files))
 
     if operation == "asset-managed-publish":
-        from cinter.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
+        from cf.ifserver.assets.asset_management import assets_root, publish_cloudflare_asset_bundle
         relative = str(body.get("path") or "").strip().replace("\\", "/").strip("/")
         if not relative:
             raise ValueError("managed asset path is required")
@@ -612,7 +612,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         return _ok(path=relative, uci=str(manifest.get("uci") or ""), files=len(files))
 
     if operation == "asset-migration-stage-existing":
-        from cinter.ifserver.assets.asset_management import assets_root, project_root
+        from cf.ifserver.assets.asset_management import assets_root, project_root
 
         top_level = str(body.get("top_level") or "").strip()
         uci = str(body.get("uci") or "").strip()
@@ -668,7 +668,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         return _ok(path=destination.relative_to(root).as_posix(), addon=addon_relative)
 
     if operation == "asset-migration-pack-reset":
-        from cinter.ifserver.assets.asset_management import project_root
+        from cf.ifserver.assets.asset_management import project_root
         root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
         if root.exists():
             shutil.rmtree(root)
@@ -678,7 +678,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
 
     if operation == "asset-migration-build-packs":
         import uuid
-        from cinter.ifserver.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
+        from cf.ifserver.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
 
         root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
         root.mkdir(parents=True, exist_ok=True)
@@ -819,7 +819,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         return _ok(packs=built, count=len(built))
 
     if operation == "asset-migration-pack-galleries":
-        from cinter.ifserver.assets.asset_management import project_root
+        from cf.ifserver.assets.asset_management import project_root
 
         root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
         root.mkdir(parents=True, exist_ok=True)
@@ -944,7 +944,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
 
     if operation == "asset-migration-gallery":
         from html import escape
-        from cinter.ifserver.assets.asset_management import assets_root
+        from cf.ifserver.assets.asset_management import assets_root
 
         root = assets_root().resolve()
         cards: list[str] = []
@@ -1003,7 +1003,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         if provider not in specs:
             raise ValueError(f"Unsupported search-index provider: {provider}")
         folder, filename = specs[provider]
-        from cinter.ifserver.assets.asset_library import _install_roots, _project_root, _external_builds_root
+        from cf.ifserver.assets.asset_library import _install_roots, _project_root, _external_builds_root
         candidates = []
         builds_root = _external_builds_root()
         for root in _install_roots():
@@ -1018,7 +1018,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         if operation == "search-index-status":
             return _ok(provider=provider, installed=target.is_file() and target.stat().st_size >= 4096, path=str(target), bytes=target.stat().st_size if target.is_file() else 0)
         target.parent.mkdir(parents=True, exist_ok=True)
-        from cinter.ifserver.assets.asset_transport import _cloudflare_script, _config_path
+        from cf.ifserver.assets.asset_transport import _cloudflare_script, _config_path
         script = _cloudflare_script()
         config = _config_path()
         if not script.is_file():
@@ -1045,15 +1045,15 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         except Exception:
             offset = 0
         if provider in ('openclipart', 'kenney', 'incompetech', 'heroicons', 'lucide', 'freesound'):
-            from cinter.ifserver.assets.media_library import search as search_media
+            from cf.ifserver.assets.media_library import search as search_media
             payload = search_media(provider, query, limit=limit, offset=offset)
             _log('search-complete', provider=provider, query=query, count=len(payload['results']))
             return _ok(payload)
         if provider == "objaverse":
-            from cinter.ifserver.assets.objaverse import search
+            from cf.ifserver.assets.objaverse import search
             payload = search(query, limit=limit, offset=offset)
         else:
-            from cinter.ifserver.assets.asset_library import search_3d, search_animations, search_images
+            from cf.ifserver.assets.asset_library import search_3d, search_animations, search_images
             kind = str(body.get("kind") or "image").strip().casefold()
             if kind == "image":
                 payload = search_images(query, limit=limit, offset=offset) if offset else search_images(query, limit=limit)
@@ -1067,7 +1067,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(payload)
 
     if operation == 'media-preview':
-        from cinter.ifserver.assets.media_library import preview
+        from cf.ifserver.assets.media_library import preview
         return _ok(preview(str(body.get('provider') or ''), str(body.get('id') or '')))
 
     if operation == "download":
@@ -1077,14 +1077,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         if not asset_id:
             raise ValueError("id is required")
         if provider in ('openclipart', 'kenney', 'incompetech', 'heroicons', 'lucide', 'freesound'):
-            from cinter.ifserver.assets.media_library import download as download_media
+            from cf.ifserver.assets.media_library import download as download_media
             return _ok(download_media(provider, asset_id))
         if provider == "objaverse":
-            from cinter.ifserver.assets.objaverse import start
+            from cf.ifserver.assets.objaverse import start
             mode = str(body.get("mode") or "download").strip().casefold()
             payload = start(asset_id, query, permanent=(mode == "download"))
         else:
-            from cinter.ifserver.assets.asset_library import start_download
+            from cf.ifserver.assets.asset_library import start_download
             kind = str(body.get("kind") or "").strip().casefold()
             if not kind:
                 raise ValueError("kind is required")
@@ -1098,10 +1098,10 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         if not asset_id:
             raise ValueError("id is required")
         if provider == "objaverse":
-            from cinter.ifserver.assets.objaverse import status
+            from cf.ifserver.assets.objaverse import status
             payload = status(asset_id)
         else:
-            from cinter.ifserver.assets.asset_library import download_status
+            from cf.ifserver.assets.asset_library import download_status
             kind = str(body.get("kind") or "").strip().casefold()
             if not kind:
                 raise ValueError("kind is required")
@@ -1109,7 +1109,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(payload)
 
     if operation == "save-character-thumbnail":
-        from cinter.ifserver.assets.asset_library import save_character_thumbnail
+        from cf.ifserver.assets.asset_library import save_character_thumbnail
         asset_id = str(body.get("id") or "").strip()
         data_url = str(body.get("data_url") or "")
         recipe = str(body.get("recipe") or "").strip()
@@ -1121,14 +1121,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
     if operation == "save-saved-thumbnail":
         relative = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
         data_url = str(body.get("data_url") or "")
-        from cinter.ifserver.assets.asset_management import assets_root, save_generated_thumbnail
+        from cf.ifserver.assets.asset_management import assets_root, save_generated_thumbnail
         thumbnail = save_generated_thumbnail(relative, data_url)
         relative_thumb = thumbnail.resolve().relative_to(assets_root().expanduser().resolve()).as_posix()
         _log("saved-thumbnail-generated", path=relative, thumbnail=relative_thumb, authority="local")
         return _ok(saved=True, thumbnail_path=relative_thumb, authority="local")
 
     if operation == "save-objaverse-thumbnail":
-        from cinter.ifserver.assets.objaverse import save_rendered_thumbnail
+        from cf.ifserver.assets.objaverse import save_rendered_thumbnail
         uid = str(body.get("id") or "").strip()
         if not uid:
             raise ValueError("Objaverse asset id is required")
@@ -1140,7 +1140,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         # Cloudflare is the authority for normal assets.  Never reconstruct this
         # browser from a machine-local Builds/Assets cache: collaborators may have
         # no local copy at all.  Build publishes this catalog beside the assets.
-        from cinter.ifserver.assets.asset_management import load_cloudflare_visual_catalog
+        from cf.ifserver.assets.asset_management import load_cloudflare_visual_catalog
         try:
             payload = load_cloudflare_visual_catalog()
         except RuntimeError as exc:
@@ -1175,12 +1175,12 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(root="Assets", authority="cloudflare", files=visual)
 
     if operation == "saved-list":
-        from cinter.ifserver.assets.asset_management import list_saved
+        from cf.ifserver.assets.asset_management import list_saved
         return _ok(list_saved())
 
 
     if operation == "assignment-list":
-        from cinter.ifserver.data.world_data import available_assignment_datasets
+        from cf.ifserver.data.world_data import available_assignment_datasets
         # Read-only browsing must never import legacy shell files or recreate the
         # retired local Assets library. Terrain migration belongs to update/migration.
         requested_project = str(body.get("project_alias") or "").strip()
@@ -1188,7 +1188,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(games=available_assignment_datasets(active_alias or None))
 
     if operation in {"assignment-add", "assignment-remove"}:
-        from cinter.ifserver.data.world_data import add_asset_assignment, remove_asset_assignment, load_dataset
+        from cf.ifserver.data.world_data import add_asset_assignment, remove_asset_assignment, load_dataset
         alias = str(body.get("alias") or "").strip()
         story_id = str(body.get("story_id") or "").strip()
         relative = str(body.get("asset_path") or "").strip().replace("\\", "/")
@@ -1235,7 +1235,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         # Compatibility command for older callers.  Pull and this command must use
         # the same authoritative transport implementation so TestingGrounds cannot
         # drift into a second download path.
-        from cinter.ifserver.assets.asset_management import refresh_testing_grounds
+        from cf.ifserver.assets.asset_management import refresh_testing_grounds
 
         result = refresh_testing_grounds()
         return _ok(
@@ -1250,7 +1250,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         # not the optional Code-OSS bridge: Save World is valid even when Code is
         # closed.  Keep the browser payload portable and resolve the physical
         # authoring path only on the server.
-        from cinter.ifserver.assets.asset_management import project_root
+        from cf.ifserver.assets.asset_management import project_root
 
         relative = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
         parts = Path(relative).parts
@@ -1286,12 +1286,12 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(path=relative, size=len(encoded), sha256=digest)
 
     if operation == "local-asset-resolve":
-        from cinter.ifserver.assets.asset_management import resolve_uci_asset
+        from cf.ifserver.assets.asset_management import resolve_uci_asset
         return _ok(**resolve_uci_asset(str(body.get("uci") or "")))
 
     if operation == "local-blockify-load":
-        from cinter.ifserver.assets.asset_management import resolve_uci_asset
-        from cinter.ifserver.assets.asset_terrain import load_uci_blockify
+        from cf.ifserver.assets.asset_management import resolve_uci_asset
+        from cf.ifserver.assets.asset_terrain import load_uci_blockify
         resolved = resolve_uci_asset(str(body.get("uci") or ""))
         blockify = load_uci_blockify(resolved["uci"])
         return _ok(
@@ -1302,8 +1302,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         )
 
     if operation == "local-blockify-save":
-        from cinter.ifserver.assets.asset_management import resolve_uci_asset
-        from cinter.ifserver.assets.asset_terrain import save_uci_blockify
+        from cf.ifserver.assets.asset_management import resolve_uci_asset
+        from cf.ifserver.assets.asset_terrain import save_uci_blockify
         resolved = resolve_uci_asset(str(body.get("uci") or ""))
         requested_resolution = int(body.get("resolution") or 16)
         if requested_resolution != 16:
@@ -1322,12 +1322,12 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(uci=resolved["uci"], blockify=meta, local_paths=[])
 
     if operation == "cloudflare-blockify-load":
-        from cinter.ifserver.assets.asset_management import cloudflare_blockify_load
+        from cf.ifserver.assets.asset_management import cloudflare_blockify_load
         result = cloudflare_blockify_load(str(body.get("path") or ""))
         return _ok(blockify=result)
 
     if operation == "cloudflare-blockify-save":
-        from cinter.ifserver.assets.asset_management import cloudflare_blockify_save
+        from cf.ifserver.assets.asset_management import cloudflare_blockify_save
         result = cloudflare_blockify_save(
             str(body.get("path") or ""),
             width=int(body.get("width") or 1),
@@ -1340,7 +1340,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(**result)
 
     if operation == "local-blockbench-session":
-        from cinter.ifserver.assets.asset_blockify import blockbench_resource_session_for_uci
+        from cf.ifserver.assets.asset_blockify import blockbench_resource_session_for_uci
         uci = str(body.get("uci") or "").strip()
         if not uci:
             raise ValueError("asset UCI is required for local Blockbench")
@@ -1350,7 +1350,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(session=session)
 
     if operation == "local-blockbench-save":
-        from cinter.ifserver.assets.asset_blockify import save_blockbench_override
+        from cf.ifserver.assets.asset_blockify import save_blockbench_override
         rel = str(body.get("path") or "").replace("\\", "/").lstrip("/")
         if not rel or ".." in Path(rel).parts:
             raise ValueError(f"invalid local asset path: {rel}")
@@ -1363,7 +1363,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(result=result)
 
     if operation == "cloudflare-blockbench-session":
-        from cinter.ifserver.assets.asset_management import cloudflare_blockbench_session
+        from cf.ifserver.assets.asset_management import cloudflare_blockbench_session
         result = cloudflare_blockbench_session(
             str(body.get("path") or ""),
             width=int(body.get("width") or 1),
@@ -1375,7 +1375,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(**result)
 
     if operation == "cloudflare-blockbench-save":
-        from cinter.ifserver.assets.asset_management import cloudflare_blockbench_save
+        from cf.ifserver.assets.asset_management import cloudflare_blockbench_save
         result = cloudflare_blockbench_save(
             str(body.get("path") or ""),
             width=int(body.get("width") or 1),
@@ -1403,8 +1403,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         raise RuntimeError(f"{operation} is retired from the local Assets tree; normal asset mutation must use Cloudflare-native storage")
 
     if operation == "terrain-world":
-        from cinter.ifserver.assets.asset_management import terrain_world_payload
-        from cinter.ifserver.data.world_data import story_alias
+        from cf.ifserver.assets.asset_management import terrain_world_payload
+        from cf.ifserver.data.world_data import story_alias
         sid = str(body.get("story_id") or body.get("alias") or "")
         title = str(body.get("title") or "")
         alias = story_alias(sid, title)
@@ -1460,8 +1460,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         # World assets such as Blockify remain world content with their own portable
         # identities.  The three-way reconcile fails loudly if both local and R2
         # changed the same asset since the last accepted revision.
-        from cinter.ifserver.assets.asset_management import sync_cloudflare_visual_assets
-        from cinter.ifserver.assets.collaboration_sync import sync_now, start
+        from cf.ifserver.assets.asset_management import sync_cloudflare_visual_assets
+        from cf.ifserver.assets.collaboration_sync import sync_now, start
         reason = str(body.get("reason") or "IFPlayer").strip() or "IFPlayer"
         _log("asset-r2-sync-start", reason=reason)
 
@@ -1509,7 +1509,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(result)
 
     if operation == "sync":
-        from cinter.ifserver.assets.collaboration_sync import sync_now, start
+        from cf.ifserver.assets.collaboration_sync import sync_now, start
         start()
         result = sync_now(push=True)
         changes = list(result.get("changes") or [])
@@ -1526,14 +1526,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         # is only the capability handshake.  Starting another launch pull here
         # creates a second worker that waits behind the first sync lock and makes
         # launch diagnostics look hung even though only one network pull can run.
-        from cinter.ifserver.assets.collaboration_sync import start
+        from cf.ifserver.assets.collaboration_sync import start
         return _ok(start())
 
     if operation == "project-open-finalize":
         # Project-open is read-only with respect to authored WorldData. Legacy
         # v1/unversioned references may be normalized in memory for immediate
         # Cloudflare use, but only an intentional Save writes canonical v2.
-        from cinter.ifserver.data.world_data import reconcile_loaded_world_data_provenance
+        from cf.ifserver.data.world_data import reconcile_loaded_world_data_provenance
         alias = str(body.get("alias") or os.environ.get("CINTERFORGE_IF_STORY_ALIAS", "")).strip()
         if not alias:
             raise ValueError("project-open-finalize requires an active project alias")
@@ -1542,18 +1542,18 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         return _ok(project=alias, provenance=migration, publication={"state":"read-only"})
 
     if operation == "sync-mark-dirty":
-        from cinter.ifserver.assets.collaboration_sync import mark_dirty
+        from cf.ifserver.assets.collaboration_sync import mark_dirty
         dataset = str(body.get("dataset") or "")
         paths = list(body.get("paths") or []) if isinstance(body.get("paths"), list) else None
         # Save World synchronizes authored WorldData only. Asset bytes are external.
         return _ok(mark_dirty(dataset, paths))
 
     if operation == "sync-status":
-        from cinter.ifserver.assets.collaboration_sync import status
+        from cf.ifserver.assets.collaboration_sync import status
         return _ok(status())
 
     if operation == "sync-approve-conflict":
-        from cinter.ifserver.assets.collaboration_sync import approve_asset_conflicts
+        from cf.ifserver.assets.collaboration_sync import approve_asset_conflicts
         paths=body.get("paths") if isinstance(body.get("paths"),list) else []
         return _ok(approve_asset_conflicts([str(p) for p in paths]))
 
@@ -1562,16 +1562,16 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         cache_key = json.dumps(body, sort_keys=True, ensure_ascii=False)
         source: Path | None = None
         if resource == "preview-model":
-            from cinter.ifserver.assets.asset_library import preview_asset_path
+            from cf.ifserver.assets.asset_library import preview_asset_path
             source = preview_asset_path(str(body.get("kind") or ""), str(body.get("id") or ""))
         elif resource == "objaverse-model":
-            from cinter.ifserver.assets.objaverse import model_path
+            from cf.ifserver.assets.objaverse import model_path
             source = model_path(str(body.get("id") or ""))
         elif resource == "objaverse-thumb":
             # Thumbnail availability is optional. Objaverse may return provider
             # renditions that are expired or access-controlled. Keep this path
             # non-exceptional and make the active downloader policy observable.
-            import cinter.ifserver.assets.objaverse as _objaverse
+            import cf.ifserver.assets.objaverse as _objaverse
             source = _objaverse.thumbnail_path(str(body.get("id") or ""))
             if source is None:
                 _log(
@@ -1583,14 +1583,14 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
                 )
                 return _ok(available=False, url="")
         elif resource == "image-thumb":
-            from cinter.ifserver.assets.asset_library import image_thumbnail
+            from cf.ifserver.assets.asset_library import image_thumbnail
             source = image_thumbnail(str(body.get("id") or ""))
         elif resource == "testing-grounds-gltf":
             # Creative authoring must immediately reopen the same local project
             # source that its debounced transform editor writes. Publishing that
             # source is a separate concern; never read the stale public R2 copy
             # while an authoring host is active.
-            from cinter.ifserver.assets.asset_management import project_root
+            from cf.ifserver.assets.asset_management import project_root
             relative = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
             parts = Path(relative).parts
             if len(parts) < 2 or parts[0] != "TestingGrounds" or ".." in parts:
@@ -1608,7 +1608,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
             # required managed asset. A missing cache entry is a normal first-
             # use condition: the browser renders frame 0 of Idle and saves it.
             # Do not turn that cache miss into HTTP 400.
-            from cinter.ifserver.assets.asset_library import (
+            from cf.ifserver.assets.asset_library import (
                 character_thumbnail_path,
                 character_thumbnail_recipe,
                 character_thumbnail_relative_path,
@@ -1641,7 +1641,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
                 return _ok(available=False, url="", managed_path=relative)
             _log("stage-local", resource=resource, id=character_id, managed_path=relative, source=str(source))
         elif resource in {"saved-file", "saved-thumb", "saved-runtime-animation"}:
-            from cinter.ifserver.assets.asset_management import assets_root, ensure_saved_thumbnail
+            from cf.ifserver.assets.asset_management import assets_root, ensure_saved_thumbnail
             requested_path = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
             if not requested_path or ".." in Path(requested_path).parts:
                 raise ValueError(f"Invalid saved asset path: {requested_path}")
@@ -1657,7 +1657,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
                     _log("stage-unavailable", resource=resource, path=requested_path, reason="thumbnail-cache-miss", authority="local")
                     return _ok(available=False, url="", managed_path=requested_path, authority="local")
             elif resource == "saved-runtime-animation":
-                from cinter.ifserver.assets.asset_library import saved_animation_preview_path
+                from cf.ifserver.assets.asset_library import saved_animation_preview_path
                 try:
                     source = saved_animation_preview_path(str(body.get("path") or ""))
                 except FileNotFoundError:
@@ -1666,7 +1666,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
                     _log("stage-unavailable", resource=resource, path=requested_path, reason="missing-local-asset", authority="local")
                     return _ok(available=False, url="", managed_path=requested_path, authority="local")
             else:
-                from cinter.ifserver.assets.asset_management import resolve_saved
+                from cf.ifserver.assets.asset_management import resolve_saved
                 try:
                     source = resolve_saved(requested_path)
                 except FileNotFoundError:

@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
-from cinter.ifserver.data.project_paths import interactive_fiction_root, repo_root
+from cf.ifserver.data.project_paths import interactive_fiction_root, repo_root
 
 SCHEMA = "cinterforge.asset-folder.v3"
 ASSET_REFERENCE_VERSION = 2

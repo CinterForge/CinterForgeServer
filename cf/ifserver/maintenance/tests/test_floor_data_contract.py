@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from cinter.ifserver.maintenance import frobozz_map
+from cf.ifserver.maintenance import frobozz_map
 
 
 def test_frobozz_floor_model_comes_from_authored_map_data(tmp_path: Path) -> None:

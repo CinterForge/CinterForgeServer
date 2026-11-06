@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cinter.ifserver.maintenance.install import blockbench_install as bi
+from cf.ifserver.maintenance.install import blockbench_install as bi
 
 
 def _fake_built_source(root: Path) -> Path:
@@ -94,7 +94,7 @@ def test_runtime_blockbench_failure_does_not_abort_ifplayer_startup(tmp_path, mo
     assert "continuing without Blockbench" in output
 
 def test_local_runtime_rewrites_upstream_telemetry_and_supplies_service_worker(tmp_path):
-    from cinter.ifserver.maintenance.install.blockbench_install import _make_cinterforge_local_runtime
+    from cf.ifserver.maintenance.install.blockbench_install import _make_cinterforge_local_runtime
     web = tmp_path / "Web"
     (web / "dist").mkdir(parents=True)
     bundle = web / "dist" / "bundle.js"

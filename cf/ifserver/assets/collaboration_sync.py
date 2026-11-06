@@ -122,7 +122,7 @@ def _r2_config():
     # Collaboration reads use the same authenticated R2 provider/configuration as
     # the already-proven publish path.  The dev CDN is not an authenticated API
     # and may legitimately return 403 for these collaboration objects.
-    from cinter.build_cinterforge.publishing import cloudflare_r2_sync as r2
+    from cf.build_cinterforge.publishing import cloudflare_r2_sync as r2
     config=Path(os.environ.get('CINTERFORGE_CONFIG_JSON') or (Path.home()/'cfdev'/'config.json'))
     if not config.is_file():
         alt=Path.home()/'dev'/'config.json'; config=alt if alt.is_file() else config
@@ -433,7 +433,7 @@ def _sync_now_unlocked(*,push:bool=True,force_pull:bool=False,assets_only:bool=F
         assets_view=os.environ.get('CINTERFORGE_IF_CODE_ASSETS_VIEW','').strip()
         active_alias=os.environ.get('CINTERFORGE_IF_STORY_ALIAS','').strip()
         if assets_view and active_alias:
-            from cinter.ifserver.engine.ifplayer import _refresh_code_project_assets_view
+            from cf.ifserver.engine.ifplayer import _refresh_code_project_assets_view
             _refresh_code_project_assets_view(_repo(),active_alias,Path(assets_view))
         with _LOCK:
             _STATE.update(state='complete',message='World data synchronized.' if not changes else f"World sync complete · {sum(c['direction']=='incoming' for c in changes)} received · {sum(c['direction']=='outgoing' for c in changes)} sent",last_sync=time.time(),pending=bool(_DIRTY_DATASETS),changes=changes[-100:],conflicts=conflicts,error='')

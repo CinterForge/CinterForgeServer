@@ -86,7 +86,7 @@ def _run_commands(
         raise RuntimeError("Bocfel traversal does not accept raw queued input prefixes")
     history = _snapshot_command_history(restore_snapshot)
     program = history + [str(v) for v in commands if str(v).strip()]
-    from cinter.ifserver.maintenance.bocfel_stdio import BocfelHeadless, _repo_root, _web_root
+    from cf.ifserver.maintenance.bocfel_stdio import BocfelHeadless, _repo_root, _web_root
     host = BocfelHeadless(Path(runtime).resolve(), _web_root(_repo_root()), random_seed=max(1, int(random_seed)))
     transcript: list[str] = []
     try:

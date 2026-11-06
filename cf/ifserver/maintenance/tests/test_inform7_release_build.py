@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.maintenance import update_data
+from cf.ifserver.maintenance import update_data
 
 
 def test_official_inform_zblorb_build_runs_release_and_inblorb(tmp_path, monkeypatch):

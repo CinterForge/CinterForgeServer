@@ -11,7 +11,7 @@ import json
 import math
 import struct
 from pathlib import Path
-from cinter.ifserver.data.project_paths import data_dir, frobozz_data_dir
+from cf.ifserver.data.project_paths import data_dir, frobozz_data_dir
 from typing import Any
 
 STORY_ALIAS = {"CCA": "cca", "Zork I": "zork1", "Zork II": "zork2", "Zork III": "zork3"}

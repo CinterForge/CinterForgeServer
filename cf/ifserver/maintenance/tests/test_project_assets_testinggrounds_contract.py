@@ -7,7 +7,7 @@ ROOT=Path(__file__).resolve().parents[6]
 
 
 def test_cloudflare_subtree_is_readonly_but_testinggrounds_is_writable(tmp_path):
-    from cinter.ifserver.engine.code_bridge import CodeBridge
+    from cf.ifserver.engine.code_bridge import CodeBridge
     workspace=tmp_path/'workspace'; workspace.mkdir()
     cloud=workspace/'Assets'/'Cloudflare'; cloud.mkdir(parents=True)
     local=workspace/'Assets'/'TestingGrounds'; local.mkdir(parents=True)
@@ -27,5 +27,5 @@ def test_cloudflare_subtree_is_readonly_but_testinggrounds_is_writable(tmp_path)
 
 def test_terminal_long_poll_disconnect_is_not_reported_as_server_failure():
     source=(ROOT/'CinterForgeServer/cinter/ifserver/engine/ifplayer.py').read_text()
-    terminal=source[source.index('if request_path == "/host/terminal-command"'):source.index('from cinter.ifserver.engine.http_paths', source.index('if request_path == "/host/terminal-command"'))]
+    terminal=source[source.index('if request_path == "/host/terminal-command"'):source.index('from cf.ifserver.engine.http_paths', source.index('if request_path == "/host/terminal-command"'))]
     assert 'except (BrokenPipeError, ConnectionResetError)' in terminal

@@ -37,7 +37,7 @@ def _storage_roots() -> list[Path]:
         if raw:
             roots.append(Path(raw).expanduser())
     try:
-        from cinter.io.HopeFileIO import cinterforgeInstallStorageRootPath
+        from cf.io.CinterFileIO import cinterforgeInstallStorageRootPath
         raw = str(cinterforgeInstallStorageRootPath() or "").strip()
         if raw:
             roots.append(Path(raw).expanduser())
@@ -60,7 +60,7 @@ def _module_candidates() -> list[Path]:
     for root in _storage_roots():
         builds = root if root.name.casefold() == "builds" else root / "Builds"
         candidates.append(builds / "Media" / "ObjaverseSearch" / "objaverse_index.db")
-    from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+    from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
     candidates.append(
         cinterforgeBuildsRootPath() / "Media" / "ObjaverseSearch" / "objaverse_index.db"
@@ -72,7 +72,7 @@ def index_path() -> Path:
     for candidate in _module_candidates():
         if candidate.is_file():
             return candidate.resolve()
-    from cinter.io.HopeFileIO import cinterforgeBuildsRootPath
+    from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
     return (
         cinterforgeBuildsRootPath() / "Media" / "ObjaverseSearch" / "objaverse_index.db"

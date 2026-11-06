@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from cinter.ifserver.engine.code_bridge import CodeBridge
+from cf.ifserver.engine.code_bridge import CodeBridge
 
 
 def test_workspace_state_does_not_follow_broken_symlink(tmp_path: Path):

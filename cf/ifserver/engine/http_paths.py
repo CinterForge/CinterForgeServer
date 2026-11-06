@@ -55,7 +55,7 @@ def resolve_ifplayer_http_path(request_target: str, publication_root: Path) -> P
         # infer the CinterForge checkout from this module's physical depth: the
         # server package can live at different depths in developer checkouts and
         # packaged installs, while asset_management already owns that contract.
-        from cinter.ifserver.assets.asset_management import project_root
+        from cf.ifserver.assets.asset_management import project_root
         testing_grounds_root = (
             project_root()
             / "Builds" / "InteractiveFiction" / "Assets" / "TestingGrounds"
@@ -86,12 +86,12 @@ def resolve_ifplayer_http_path(request_target: str, publication_root: Path) -> P
         # Blockbench is a packaged third-party Web runtime owned by Builds, not
         # by an individual story publication.  Serve it through the same fixed
         # IFPlayer origin so standalone and embedded Assets use one contract.
-        from cinter.ifserver.maintenance.install.blockbench_install import blockbench_web_root
+        from cf.ifserver.maintenance.install.blockbench_install import blockbench_web_root
         candidate = _safe_child(Path(blockbench_web_root()), path[len("/blockbench/"):])
         return candidate if candidate and candidate.is_file() else None
 
     if path.startswith("/codeoss/extensions/cinterforge-if/"):
-        from cinter.io.HopeFileIO import resource_path
+        from cf.io.CinterFileIO import resource_path
         extension_root = (
             Path(resource_path("Code/IFPlayer/ifeditor.html")).resolve().parent
             / "Authoring" / "codeoss_extension"
@@ -102,7 +102,7 @@ def resolve_ifplayer_http_path(request_target: str, publication_root: Path) -> P
                 return candidate
 
     if path.startswith("/codeoss/"):
-        from cinter.ifserver.maintenance.install.codeoss_install import codeoss_web_root
+        from cf.ifserver.maintenance.install.codeoss_install import codeoss_web_root
         candidate = _safe_child(Path(codeoss_web_root()), path[len("/codeoss/"):])
         return candidate if candidate and candidate.is_file() else None
 
