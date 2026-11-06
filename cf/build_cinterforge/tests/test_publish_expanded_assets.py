@@ -296,7 +296,7 @@ def test_hugo_sources_define_the_published_root_and_keep_api_private():
     web_names = {workspace["name"] for workspace in workspaces["workspaces"]
                  if "Web" in workspace.get("featureFlag", [])}
     assert web_names == {"Collection", "Forge", "Cinter"}
-    browser = (web / "static/Code/Cinter.js").read_text()
+    browser = (web / "static/Code/CinterForge.js").read_text()
     assert 'this.Web.endpoint("/api/initialize")' in browser
     assert 'this.viewerServiceBase + "/Code/Workspaces/app_mode.json?mode="' in browser
 
@@ -665,7 +665,7 @@ def test_hugo_api_routes_local_by_default_and_hosted_via_relative_api():
     if shutil.which("node") is None:
         pytest.skip("Node.js not installed; browser API-routing integration test unavailable")
     repo = Path(__file__).resolve().parents[4]
-    source = (repo / "CinterForgeWebApp/static/Code/Cinter.js").read_text()
+    source = (repo / "CinterForgeWebApp/static/Code/CinterForge.js").read_text()
     section = source.split("Cinter.Web = {", 1)[1].split("    request: function", 1)[0]
     section = "Cinter.Web = {" + section + "request: function(){} };"
     js = f"""
@@ -834,8 +834,8 @@ output.mkdir(parents=True, exist_ok=True)
 (output / 'css').mkdir(exist_ok=True)
 (output / 'css/main.css').write_text('body{}', encoding='utf-8')
 (output / 'Code').mkdir(exist_ok=True)
-(output / 'Code/Cinter.js').write_text('const Cinter = {};', encoding='utf-8')
-(output / 'index.html').write_text('<link rel="stylesheet" href="./css/main.css"><script src="./Code/Cinter.js"></script>', encoding='utf-8')
+(output / 'Code/CinterForge.js').write_text('const Cinter = {};', encoding='utf-8')
+(output / 'index.html').write_text('<link rel="stylesheet" href="./css/main.css"><script src="./Code/CinterForge.js"></script>', encoding='utf-8')
 """, encoding="utf-8")
         fake_hugo.chmod(0o755)
         result = subprocess.run(["bash", "Cinter", "build", "web"], cwd=checkout,
@@ -869,7 +869,7 @@ output.mkdir(parents=True, exist_ok=True)
             assert response["build_mode"] == "Debug"
             assert response["default_workspace"] == "Collection"
             with urlopen(origin + "/websites/dev/index.html", timeout=4) as result:
-                assert b"./Code/Cinter.js" in result.read()
+                assert b"./Code/CinterForge.js" in result.read()
         finally:
             server.shutdown()
             thread.join(timeout=4)
@@ -962,14 +962,14 @@ def test_webapp_cinter_script_paths_are_real_and_not_old_hope_files():
     symbols = ('Cinter3D', 'Cinter3DCarousel', 'CinterApplicationState',
                'CinterSteam', 'CinterDownload', 'CinterCompositor')
     for symbol in symbols:
-        assert re.search(r'\b' + symbol + r'\b', (app / 'static/Code/Cinter.js').read_text()) or symbol in ('CinterDownload', 'CinterCompositor', 'Cinter3DCarousel')
-    assert 'new Cinter3D(this)' in (app / 'static/Code/Cinter.js').read_text()
+        assert re.search(r'\b' + symbol + r'\b', (app / 'static/Code/CinterForge.js').read_text()) or symbol in ('CinterDownload', 'CinterCompositor', 'Cinter3DCarousel')
+    assert 'new Cinter3D(this)' in (app / 'static/Code/CinterForge.js').read_text()
 
 
 def test_webapp_owned_scripts_have_content_versions_including_workspace_constructors():
     """A renamed workspace must not run an older browser-cached implementation.
 
-    Cinter.js was already content-versioned, but the Workspace/Component files
+    CinterForge.js was already content-versioned, but the Workspace/Component files
     it constructs were not. The page must version the entire authored stack.
     """
     import re
@@ -983,7 +983,7 @@ def test_webapp_owned_scripts_have_content_versions_including_workspace_construc
         if 'KitchenSink/' in filename:  # disabled example in a Hugo comment
             continue
         is_owned = filename.startswith(('Code/Workspaces/', 'Code/Components/', 'Code/Cinter/')) or filename in (
-            'Code/Cinter.js', 'Code/CinterApplicationState.js',
+            'Code/CinterForge.js', 'Code/CinterApplicationState.js',
             'Code/Libs/OpenCV/CinterCVCardNormalizer.js',
         )
         if not is_owned:
@@ -995,8 +995,8 @@ def test_webapp_owned_scripts_have_content_versions_including_workspace_construc
     assert len(owned) >= 75
     assert 'Code/Workspaces/Help/Help.js' in owned
     assert 'CinterHelp = function' in (webapp / 'static/Code/Workspaces/Help/Help.js').read_text()
-    assert 'new CinterHelp()' in (webapp / 'static/Code/Cinter.js').read_text()
-    assert owned.index('Code/Workspaces/Help/Help.js') < owned.index('Code/Cinter.js')
+    assert 'new CinterHelp()' in (webapp / 'static/Code/CinterForge.js').read_text()
+    assert owned.index('Code/Workspaces/Help/Help.js') < owned.index('Code/CinterForge.js')
 
 
 def test_webapp_critical_scripts_are_fingerprinted_and_audio_is_subpath_safe():
@@ -1004,7 +1004,7 @@ def test_webapp_critical_scripts_are_fingerprinted_and_audio_is_subpath_safe():
     repo = Path(__file__).resolve().parents[4]
     webapp = repo / 'CinterForgeWebApp'
     scripts = (webapp / 'layouts/partials/loaders/jsCodeFiles.html').read_text()
-    for filename in ('Code/Cinter.js', 'Code/CinterApplicationState.js',
+    for filename in ('Code/CinterForge.js', 'Code/CinterApplicationState.js',
                      'Code/Cinter/Render/Cinter3D.js'):
         assert f'./{filename}?v=' in scripts
         assert f'crypto.SHA256 (readFile "static/{filename}")' in scripts
@@ -1031,14 +1031,14 @@ def test_webapp_progress_download_manager_is_loaded_from_shared_communications()
     manager_path = webapp / 'static' / manager_rel
     source = manager_path.read_text()
     forge = (webapp / 'static/Code/Workspaces/Forge/Forge.js').read_text()
-    cinter = (webapp / 'static/Code/Cinter.js').read_text()
+    cinter = (webapp / 'static/Code/CinterForge.js').read_text()
     assert 'function CinterProgressDownloadManager(cinter)' in source
     assert 'CinterProgressDownloadManager.prototype' in source
     assert 'function CinterProgressDownloadManager(cinter)' not in forge
     assert 'new CinterProgressDownloadManager(this)' in cinter
     assert f'./{manager_rel}?v=' in loader
     assert f'crypto.SHA256 (readFile "static/{manager_rel}")' in loader
-    assert loader.index(manager_rel) < loader.index('Code/Workspaces/Forge/Forge.js') < loader.index('Code/Cinter.js')
+    assert loader.index(manager_rel) < loader.index('Code/Workspaces/Forge/Forge.js') < loader.index('Code/CinterForge.js')
 
 
 def test_cinter_ai_renamed_modules_keep_original_implementations():
@@ -1163,8 +1163,8 @@ if 'server' not in sys.argv:
     (output / 'css').mkdir(exist_ok=True)
     (output / 'css/main.css').write_text('body{}')
     (output / 'Code').mkdir(exist_ok=True)
-    (output / 'Code/Cinter.js').write_text('const Cinter = {}')
-    (output / 'index.html').write_text('<link rel="stylesheet" href="./css/main.css"><script src="./Code/Cinter.js"></script>')
+    (output / 'Code/CinterForge.js').write_text('const Cinter = {}')
+    (output / 'index.html').write_text('<link rel="stylesheet" href="./css/main.css"><script src="./Code/CinterForge.js"></script>')
 else:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
