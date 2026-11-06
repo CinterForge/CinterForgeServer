@@ -1,0 +1,65 @@
+{
+  "schema": "cinterforge.ifplayer.story-registry.v1",
+  "stories": [
+    {
+      "alias": "cca",
+      "story_id": "STORY-Colossal-Cave-Adventure",
+      "title": "Colossal Cave Adventure",
+      "primary_agent": "Agatha",
+      "default_game_offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "alias": "zork1",
+      "story_id": "STORY-Zork-I-The-Great-Underground-Empire",
+      "title": "Zork I: The Great Underground Empire",
+      "primary_agent": "Holmes",
+      "default_game_offset": [
+        180.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "alias": "zork2",
+      "story_id": "STORY-Zork-II-The-Wizard-of-Frobozz",
+      "title": "Zork II: The Wizard of Frobozz",
+      "primary_agent": "Perot",
+      "default_game_offset": [
+        0.0,
+        0.0,
+        180.0
+      ]
+    },
+    {
+      "alias": "zork3",
+      "story_id": "STORY-Zork-III-The-Dungeon-Master",
+      "title": "Zork III: The Dungeon Master",
+      "primary_agent": "Watson",
+      "default_game_offset": [
+        180.0,
+        0.0,
+        180.0
+      ]
+    },
+    {
+      "alias": "dracula",
+      "story_id": "STORY-Dracula",
+      "title": "Dracula",
+      "primary_agent": "Agatha",
+      "default_game_offset": [
+        360.0,
+        0.0,
+        0.0
+      ],
+      "maintainer_source_archive": "Builds/InteractiveFiction/Projects/STORY-Dracula/Source/dracula.inform",
+      "maintainer_runtime": "Builds/InteractiveFiction/Projects/STORY-Dracula/Source/Release/Castle Dracula.zblorb",
+      "maintainer_source_file": "Source/story.ni",
+      "author": "CinterForge",
+      "genre": "Gothic horror"
+    }
+  ]
+}

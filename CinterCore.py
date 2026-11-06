@@ -21,11 +21,11 @@ import importlib.util
 import os, sys, multiprocessing as mp
 from datetime import datetime
 # Starting the servers
-from cinter.io.CinterDiscord import connect_to_discord
-from cinter.io.CinterHTTP import start_http_in_thread
-from cinter.io.CinterHTTP import start_http_progress_in_thread
-from cinter.io.CinterHTTP import start_http_files_in_thread
-from cinter.io.CinterLog import print_log
+from cf.io.CinterDiscord import connect_to_discord
+from cf.io.CinterHTTP import start_http_in_thread
+from cf.io.CinterHTTP import start_http_progress_in_thread
+from cf.io.CinterHTTP import start_http_files_in_thread
+from cf.io.CinterLog import print_log
 
 heartIndex = 0
 
@@ -84,9 +84,9 @@ discord_thread = None
 
 
 # Cinter session object
-from cinter.io.CinterSession import CinterSession
-from cinter.io.CinterFileIO import cinterforgeProgressPath, cinterforgeProgressImagesPath
-from cinter.CinterDispatcher import HandleCinterCommand
+from cf.io.CinterSession import CinterSession
+from cf.io.CinterFileIO import cinterforgeProgressPath, cinterforgeProgressImagesPath
+from cf.CinterDispatcher import HandleCinterCommand
 global gCinter
 
 

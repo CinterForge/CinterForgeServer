@@ -1,0 +1,1 @@
+"""Puzzle card category."""

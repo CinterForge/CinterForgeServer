@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Public CinterForgeServer command; implementation belongs to cf/dispatch.
+set -euo pipefail
+CINTER_SERVER_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+export CINTER_SERVER_ROOT
+export CINTER_REPO_ROOT="$CINTER_SERVER_ROOT"
+export PYTHONPATH="$CINTER_SERVER_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+if [[ $# == 0 ]]; then
+  echo 'Usage: ./Cinter <setup|build|stage|test|inspect|publish|run|all> [app] [platform] [Release|Debug]'
+  exit 64
+fi
+exec bash "$CINTER_SERVER_ROOT/cf/dispatch/Cinter.lifecycle.sh" "$@"

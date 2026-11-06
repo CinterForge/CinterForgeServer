@@ -1,0 +1,5223 @@
+{
+  "description": "CinterForge Interactive Fiction vocabulary data. This JSON is the source data asset staged into each STORY graph output; Agatha loads the staged STORY copy at launch and Human-in-the-Loop edits are saved atomically to that staged copy.",
+  "groups": {
+    "ACQUISITION_COMMAND_PATTERN": {
+      "description": "Acquisition Command Pattern",
+      "editable": false,
+      "section": "Parser responses and acquisition-action forms used to learn parser-safe names.",
+      "type": "str",
+      "value": "^(?:take|get|catch)\\s+(.+)$"
+    },
+    "ACQUISITION_PARTIAL_UNDERSTANDING_PATTERN": {
+      "description": "Acquisition Partial Understanding Pattern",
+      "editable": false,
+      "section": "Parser responses and acquisition-action forms used to learn parser-safe names.",
+      "type": "str",
+      "value": "only understood you as far as wanting to (?:take|get|catch) (?:the |a |an |some )?(.+?)(?:[.!?]|$)"
+    },
+    "ACQUISITION_VERBS": {
+      "description": "Acquisition Verbs",
+      "editable": true,
+      "section": "Common acquisition verbs.",
+      "type": "frozenset",
+      "value": [
+        "catch",
+        "get",
+        "take"
+      ]
+    },
+    "ACQUISITION_WITH_CONTEXT_PATTERN": {
+      "description": "Acquisition With Context Pattern",
+      "editable": false,
+      "section": "Parser responses and acquisition-action forms used to learn parser-safe names.",
+      "type": "str",
+      "value": "^(?:take|get|catch)\\s+(.+?)(?:\\s+(?:in|with)\\s+.+)?$"
+    },
+    "ACTION_TARGET_PATTERNS": {
+      "description": "Action Target Patterns",
+      "editable": true,
+      "section": "Regexes for extracting a semantic target object from a command.",
+      "type": "tuple",
+      "value": [
+        "^(?:take|get|catch|capture|open|close|unlock|lock|push|pull|move|break|cut|dig|attack|kill|water|oil|wet|wash|feed|rub|turn|switch|light|extinguish|read|examine|search)\\s+(.+?)(?:\\s+(?:with|using|from|in|into|on|at|to)\\s+.+)?$",
+        "^(?:use|pour|empty|put|insert|throw|show|give)\\s+.+?\\s+(?:on|at|to|in|into)\\s+(.+)$"
+      ]
+    },
+    "ACTOR_BLOCKING_PHRASES": {
+      "description": "Actor Blocking Phrases",
+      "editable": true,
+      "section": "Phrases describing an actor physically blocking or guarding traversal.",
+      "type": "tuple",
+      "value": [
+        "blocks your way",
+        "blocks the way",
+        "blocking your way",
+        "blocking the way",
+        "bars your way",
+        "bars the way",
+        "guards the way",
+        "guards your way"
+      ]
+    },
+    "BASIC_MOVEMENT_VERBS": {
+      "description": "Basic Movement Verbs",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "frozenset",
+      "value": [
+        "enter",
+        "exit",
+        "go",
+        "run",
+        "walk"
+      ]
+    },
+    "BATTERY_INSTALL_ACTION_FORMS": {
+      "description": "Battery Install Action Forms",
+      "editable": false,
+      "section": "Grammar forms used when trying to install/apply batteries to a powered device.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "insert",
+            "in"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "put",
+            "in"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "use",
+            "on"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "BIRD_CREATURE_TERMS": {
+      "description": "Bird Creature Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "bird",
+        "animal",
+        "creature"
+      ]
+    },
+    "BLOCKER_REQUIREMENT_PATTERNS": {
+      "description": "Blocker Requirement Patterns",
+      "editable": false,
+      "section": "Additional reusable command/prose regexes shared by multiple engine phases.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "(?:need|have) to get (?:the )?(.+?) to (move|leave|go|open|close|unlock|break|die) first",
+            1,
+            2
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "(?:need|have) to (move|remove|open|close|unlock|break|kill|defeat) (?:the )?(.+?) first",
+            2,
+            1
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "(?:blocked|barred|guarded) by (?:the )?(.+?)(?:[.!]|$)",
+            1,
+            0
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "BLOCKING_EVIDENCE_PHRASES": {
+      "description": "Blocking Evidence Phrases",
+      "editable": true,
+      "section": "Full blocker marker union used for raw parser/world responses.",
+      "type": "tuple",
+      "value": [
+        "locked",
+        "closed",
+        "blocked",
+        "bars the way",
+        "barred",
+        "can't pass",
+        "cannot pass",
+        "can't enter",
+        "cannot enter",
+        "can't get",
+        "cannot get",
+        "won't let",
+        "will not let",
+        "won't move",
+        "will not move",
+        "need to",
+        "you need",
+        "you'll need",
+        "you will need",
+        "first ",
+        "before you",
+        "until you",
+        "unless you",
+        "too dark",
+        "darkness",
+        "prevents you",
+        "stops you",
+        "in the way",
+        "guarding",
+        "requires "
+      ]
+    },
+    "CATALOG_ALL_BLOCKER_PHRASES": {
+      "derived_from": [
+        "CATALOG_BLOCKED_PASSAGE_PHRASES",
+        "CATALOG_DARKNESS_PHRASES",
+        "CATALOG_GUARDIAN_PHRASES",
+        "CATALOG_LOCKED_BLOCKER_PHRASES",
+        "CATALOG_REQUIREMENT_PHRASES"
+      ],
+      "description": "Catalog All Blocker Phrases",
+      "editable": false,
+      "expression": "tuple(dict.fromkeys(\n    CATALOG_LOCKED_BLOCKER_PHRASES\n    + CATALOG_REQUIREMENT_PHRASES\n    + CATALOG_GUARDIAN_PHRASES\n    + CATALOG_BLOCKED_PASSAGE_PHRASES\n    + CATALOG_DARKNESS_PHRASES\n))",
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "locked",
+        "closed",
+        "barred",
+        "bars the way",
+        "door",
+        "gate",
+        "grate",
+        "hatch",
+        "need to",
+        "you need",
+        "you'll need",
+        "you will need",
+        "before you",
+        "until you",
+        "unless you",
+        "requires ",
+        "first ",
+        "guarding",
+        "won't let",
+        "will not let",
+        "refuses",
+        "snake",
+        "dragon",
+        "troll",
+        "dwarf",
+        "prevents you",
+        "stops you",
+        "in the way",
+        "can't pass",
+        "cannot pass",
+        "can't enter",
+        "cannot enter",
+        "blocked",
+        "too dark",
+        "darkness",
+        "no light",
+        "pitch black"
+      ]
+    },
+    "CATALOG_BLOCKED_PASSAGE_PHRASES": {
+      "description": "Catalog Blocked Passage Phrases",
+      "editable": true,
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "prevents you",
+        "stops you",
+        "in the way",
+        "can't pass",
+        "cannot pass",
+        "can't enter",
+        "cannot enter",
+        "blocked"
+      ]
+    },
+    "CATALOG_DARKNESS_PHRASES": {
+      "description": "Catalog Darkness Phrases",
+      "editable": true,
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "too dark",
+        "darkness",
+        "no light",
+        "pitch black"
+      ]
+    },
+    "CATALOG_GUARDIAN_PHRASES": {
+      "description": "Catalog Guardian Phrases",
+      "editable": true,
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "guarding",
+        "won't let",
+        "will not let",
+        "refuses",
+        "snake",
+        "dragon",
+        "troll",
+        "dwarf"
+      ]
+    },
+    "CATALOG_LOCKED_BLOCKER_PHRASES": {
+      "description": "Catalog Locked Blocker Phrases",
+      "editable": true,
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "locked",
+        "closed",
+        "barred",
+        "bars the way",
+        "door",
+        "gate",
+        "grate",
+        "hatch"
+      ]
+    },
+    "CATALOG_REQUIREMENT_PHRASES": {
+      "description": "Catalog Requirement Phrases",
+      "editable": true,
+      "section": "Blocker, catalog, and world-state prose",
+      "type": "tuple",
+      "value": [
+        "need to",
+        "you need",
+        "you'll need",
+        "you will need",
+        "before you",
+        "until you",
+        "unless you",
+        "requires ",
+        "first "
+      ]
+    },
+    "CHARACTER_ACTION_VERBS": {
+      "description": "Character Action Verbs",
+      "editable": true,
+      "section": "Character/NPC interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "talk",
+        "ask",
+        "tell",
+        "give",
+        "show",
+        "feed",
+        "offer",
+        "distract",
+        "catch",
+        "capture",
+        "release",
+        "free"
+      ]
+    },
+    "CHARACTER_CLUE_VERBS": {
+      "description": "Character Clue Verbs",
+      "editable": true,
+      "section": "Actor-directed clue verbs learned from readable/instructional prose.",
+      "type": "tuple",
+      "value": [
+        "pay",
+        "give",
+        "offer",
+        "feed",
+        "show",
+        "throw",
+        "attack",
+        "fight",
+        "use",
+        "free",
+        "release",
+        "wake",
+        "follow",
+        "lead"
+      ]
+    },
+    "CHARACTER_DIALOGUE_PROBE_VERBS": {
+      "description": "Character Dialogue Probe Verbs",
+      "editable": true,
+      "section": "Direct parser probes for visible characters when no stronger clue exists.",
+      "type": "tuple",
+      "value": [
+        "talk",
+        "ask"
+      ]
+    },
+    "CHARACTER_DIRECT_PROBE_VERBS": {
+      "description": "Character Direct Probe Verbs",
+      "editable": true,
+      "section": "Direct parser probes for visible characters when no stronger clue exists.",
+      "type": "tuple",
+      "value": [
+        "talk",
+        "ask",
+        "distract",
+        "catch",
+        "capture"
+      ]
+    },
+    "CHARACTER_NOUNS": {
+      "description": "Character Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "animal",
+        "bear",
+        "beast",
+        "bird",
+        "boy",
+        "cat",
+        "child",
+        "creature",
+        "dog",
+        "dragon",
+        "dwarf",
+        "elf",
+        "ghost",
+        "giant",
+        "girl",
+        "goblin",
+        "guard",
+        "man",
+        "monster",
+        "npc",
+        "person",
+        "pirate",
+        "robot",
+        "snake",
+        "spirit",
+        "troll",
+        "wizard",
+        "woman"
+      ]
+    },
+    "CHARACTER_REJECTION_PHRASES": {
+      "description": "Character Rejection Phrases",
+      "editable": true,
+      "section": "Responses that often indicate an NPC rejected an offered/captured object.",
+      "type": "tuple",
+      "value": [
+        "would care for that",
+        "can catch the",
+        "cannot carry it",
+        "won't let you",
+        "will not let you",
+        "doesn't seem interested",
+        "does not seem interested"
+      ]
+    },
+    "CHARACTER_RELATIONSHIP_PATTERNS": {
+      "description": "Character Relationship Patterns",
+      "editable": false,
+      "section": "Ordered regex/state pairs used to infer relationship changes from commands.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "^feed\\s+.+?\\s+to\\s+(.+)$",
+            "satisfied"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^feed\\s+(.+?)(?:\\s+.+)?$",
+            "satisfied"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(?:give|offer)\\s+.+?\\s+to\\s+(.+)$",
+            "satisfied"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(?:free|release)\\s+(.+)$",
+            "freed"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(?:catch|capture)\\s+(.+?)(?:\\s+(?:in|with)\\s+.+)?$",
+            "captured"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLIMBABLE_PLANT_NOUNS": {
+      "description": "Climbable Plant Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "bamboo",
+        "beanstalk",
+        "creeper",
+        "ivy",
+        "plant",
+        "sapling",
+        "stalk",
+        "tree",
+        "vine"
+      ]
+    },
+    "CLUE_COMBAT_ACTOR_TEMPLATES": {
+      "description": "Clue Combat Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "attack",
+            "attack {target} with {item}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_FEED_ACTOR_TEMPLATES": {
+      "description": "Clue Feed Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "feed",
+            "feed {target} {item}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give",
+            "give {item} to {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_GENERIC_ITEM_TARGET_TEMPLATES": {
+      "description": "Clue Generic Item Target Templates",
+      "editable": false,
+      "section": "Additional semantic interaction template tables.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "use",
+            "use {item} on {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "show",
+            "show {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give",
+            "give {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer",
+            "offer {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw",
+            "throw {item} at {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "attack",
+            "attack {target} with {item}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "break",
+            "break {target} with {item}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_GIVE_ACTOR_TEMPLATES": {
+      "description": "Clue Give Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "give",
+            "give {item} to {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_HYPOTHESIS_VERB_ROLE_HINTS": {
+      "description": "Clue Hypothesis Verb Role Hints",
+      "editable": false,
+      "section": "not puzzle policy: the table only says what kinds of things a verb can target.",
+      "type": "dict",
+      "value": {
+        "ask": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "attack": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "break": {
+          "items": [
+            "device",
+            "object",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "climb": {
+          "items": [
+            "device",
+            "object",
+            "plant",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "extinguish": {
+          "items": [
+            "device",
+            "light",
+            "object"
+          ],
+          "type": "set"
+        },
+        "feed": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "fight": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "free": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "give": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "insert": {
+          "items": [
+            "container",
+            "device"
+          ],
+          "type": "set"
+        },
+        "kill": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "light": {
+          "items": [
+            "device",
+            "light",
+            "object"
+          ],
+          "type": "set"
+        },
+        "offer": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "open": {
+          "items": [
+            "container",
+            "device",
+            "object",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "pay": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "pour": {
+          "items": [
+            "device",
+            "object",
+            "plant",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "put": {
+          "items": [
+            "container",
+            "device"
+          ],
+          "type": "set"
+        },
+        "release": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "rub": {
+          "items": [
+            "device",
+            "object"
+          ],
+          "type": "set"
+        },
+        "show": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "tell": {
+          "items": [
+            "character"
+          ],
+          "type": "set"
+        },
+        "throw": {
+          "items": [
+            "character",
+            "device",
+            "object"
+          ],
+          "type": "set"
+        },
+        "unlock": {
+          "items": [
+            "container",
+            "device",
+            "object",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "use": {
+          "items": [
+            "character",
+            "device",
+            "object",
+            "plant",
+            "portal",
+            "portal_candidate"
+          ],
+          "type": "set"
+        },
+        "water": {
+          "items": [
+            "plant"
+          ],
+          "type": "set"
+        },
+        "wave": {
+          "items": [
+            "device",
+            "object",
+            "tool"
+          ],
+          "type": "set"
+        }
+      }
+    },
+    "CLUE_INSTRUCTION_PATTERNS": {
+      "description": "Clue Instruction Patterns",
+      "editable": true,
+      "section": "Clue and dialogue extraction vocabulary",
+      "type": "tuple",
+      "value": [
+        "\\b(?:must|should|need to|needs to|have to|has to|try to|remember to|be sure to)\\s+([a-z][a-z0-9'-]*)\\b",
+        "\\b(?:command|verb)\\s+(?:is|was)\\s+([a-z][a-z0-9'-]*)\\b"
+      ]
+    },
+    "CLUE_OFFER_ACTOR_TEMPLATES": {
+      "description": "Clue Offer Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "offer",
+            "offer {item} to {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_PAYMENT_ACTOR_TEMPLATES": {
+      "description": "Clue Payment Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "pay",
+            "pay {target} {item}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "pay",
+            "pay {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "pay",
+            "pay over {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give",
+            "give {item} to {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer",
+            "offer {item} to {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_SHOW_ACTOR_TEMPLATES": {
+      "description": "Clue Show Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "show",
+            "show {item} to {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CLUE_STOPWORDS": {
+      "description": "Clue Stopwords",
+      "editable": true,
+      "section": "Clue and dialogue extraction vocabulary",
+      "type": "frozenset",
+      "value": [
+        "a",
+        "about",
+        "again",
+        "all",
+        "also",
+        "an",
+        "and",
+        "any",
+        "anything",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "but",
+        "by",
+        "can",
+        "could",
+        "did",
+        "do",
+        "does",
+        "down",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "his",
+        "i",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "many",
+        "may",
+        "me",
+        "might",
+        "more",
+        "most",
+        "much",
+        "must",
+        "my",
+        "no",
+        "not",
+        "nothing",
+        "now",
+        "of",
+        "on",
+        "one",
+        "only",
+        "onto",
+        "or",
+        "our",
+        "out",
+        "over",
+        "she",
+        "should",
+        "some",
+        "something",
+        "still",
+        "than",
+        "that",
+        "the",
+        "their",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "three",
+        "through",
+        "to",
+        "two",
+        "under",
+        "up",
+        "very",
+        "was",
+        "way",
+        "we",
+        "were",
+        "will",
+        "with",
+        "without",
+        "would",
+        "yes",
+        "you",
+        "your",
+        "yours"
+      ]
+    },
+    "CLUE_THROW_ACTOR_TEMPLATES": {
+      "description": "Clue Throw Actor Templates",
+      "editable": false,
+      "section": "the semantic planner first filters by the clue verb, then formats the command.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "throw",
+            "throw {item} at {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "COMBAT_OR_TOOL_INTERACTION_VERBS": {
+      "description": "Combat Or Tool Interaction Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "attack",
+        "break",
+        "fight",
+        "throw",
+        "use"
+      ]
+    },
+    "COMBAT_VERBS": {
+      "description": "Combat Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "attack",
+        "fight",
+        "kill"
+      ]
+    },
+    "COMMON_BARE_VERBS": {
+      "description": "Common Bare Verbs",
+      "editable": true,
+      "section": "Common parser commands that do not require a direct object.",
+      "type": "tuple",
+      "value": [
+        "wait",
+        "jump",
+        "listen",
+        "smell",
+        "score"
+      ]
+    },
+    "COMMON_TRANSITIVE_VERBS": {
+      "description": "Common Transitive Verbs",
+      "editable": true,
+      "section": "Common object-taking/manipulation verbs used for broad parser exploration.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "open",
+        "close",
+        "read",
+        "search",
+        "push",
+        "pull",
+        "turn",
+        "move",
+        "touch",
+        "enter",
+        "climb",
+        "wear",
+        "remove",
+        "drop",
+        "eat",
+        "drink",
+        "light",
+        "extinguish",
+        "attack",
+        "break",
+        "cut",
+        "wave",
+        "throw",
+        "listen to",
+        "smell"
+      ]
+    },
+    "CONTAINER_CAPABILITY_NOUNS": {
+      "description": "Container Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "bottle",
+        "flask",
+        "jar",
+        "jug",
+        "bucket",
+        "cage",
+        "box",
+        "chest",
+        "bag",
+        "sack"
+      ]
+    },
+    "CONTAINER_DEPOSIT_VERBS": {
+      "description": "Container Deposit Verbs",
+      "editable": true,
+      "section": "Container-deposit verbs used by score/repository reasoning.",
+      "type": "frozenset",
+      "value": [
+        "insert",
+        "put"
+      ]
+    },
+    "CONTAINER_DESCRIPTION_PATTERNS": {
+      "description": "Container Description Patterns",
+      "editable": true,
+      "section": "Object extraction regex patterns.",
+      "type": "tuple",
+      "value": [
+        "^(?:which\\s+)?contains?\\s+(.+)$",
+        "^(?:which\\s+)?has\\s+(.+?)\\s+(?:inside|in it)$",
+        "^(?:inside|containing)\\s+(.+)$",
+        "^(?:in which (?:is|are)|with)\\s+(.+)$"
+      ]
+    },
+    "CONTAINER_NOUNS": {
+      "description": "Container Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "bag",
+        "barrel",
+        "basin",
+        "basket",
+        "bottle",
+        "bowl",
+        "box",
+        "bucket",
+        "cage",
+        "can",
+        "canteen",
+        "chest",
+        "cruet",
+        "cup",
+        "decanter",
+        "flask",
+        "glass",
+        "jar",
+        "jug",
+        "kettle",
+        "mug",
+        "pail",
+        "pitcher",
+        "pot",
+        "sack",
+        "tank",
+        "urn",
+        "vial",
+        "waterskin"
+      ]
+    },
+    "CONTAINER_WITH_ITEM_TEMPLATES": {
+      "description": "Container With Item Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "put {item} in {target}",
+            "put"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "CONTAINMENT_INSERT_COMMAND_PATTERN": {
+      "description": "Containment Insert Command Pattern",
+      "editable": false,
+      "section": "Additional reusable command/prose regexes shared by multiple engine phases.",
+      "type": "str",
+      "value": "^(?:put|insert)\\s+(.+?)\\s+in(?:to)?\\s+(.+)$"
+    },
+    "CREATURE_CAPABILITY_NOUNS": {
+      "description": "Creature Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "bird",
+        "snake",
+        "bear",
+        "dragon",
+        "creature",
+        "animal"
+      ]
+    },
+    "CURRENCY_ACTION_VERBS": {
+      "description": "Currency Action Verbs",
+      "editable": true,
+      "section": "Currency/Treasure/Value interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "drop",
+        "give",
+        "offer",
+        "pay",
+        "buy",
+        "sell",
+        "trade",
+        "exchange",
+        "spend",
+        "insert",
+        "put",
+        "deposit",
+        "withdraw",
+        "count"
+      ]
+    },
+    "CURRENCY_NOUNS": {
+      "description": "Currency Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "bar",
+        "bars",
+        "bill",
+        "bills",
+        "bullion",
+        "cash",
+        "cent",
+        "cents",
+        "coin",
+        "coins",
+        "credit",
+        "credits",
+        "crown",
+        "crowns",
+        "currency",
+        "denarii",
+        "denarius",
+        "dollar",
+        "dollars",
+        "doubloon",
+        "doubloons",
+        "ducat",
+        "ducats",
+        "franc",
+        "francs",
+        "gold",
+        "mark",
+        "marks",
+        "money",
+        "note",
+        "notes",
+        "nugget",
+        "nuggets",
+        "pennies",
+        "penny",
+        "peso",
+        "pesos",
+        "rupee",
+        "rupees",
+        "shilling",
+        "shillings",
+        "silver",
+        "sovereign",
+        "sovereigns",
+        "token",
+        "tokens",
+        "yen"
+      ]
+    },
+    "DARKNESS_PHRASES": {
+      "description": "Darkness Phrases",
+      "editable": true,
+      "section": "Prose indicating that visibility is currently impaired by darkness.",
+      "type": "tuple",
+      "value": [
+        "too dark",
+        "pitch dark",
+        "pitch black",
+        "cannot see",
+        "can't see",
+        "no light",
+        "darkness",
+        "it is dark"
+      ]
+    },
+    "DARKNESS_REQUIRED_PHRASES": {
+      "description": "Darkness Required Phrases",
+      "editable": true,
+      "section": "Prose indicating an interaction requires darkness rather than illumination.",
+      "type": "tuple",
+      "value": [
+        "must be dark",
+        "needs darkness",
+        "requires darkness",
+        "only in darkness",
+        "too much light",
+        "too bright",
+        "won't work in the light",
+        "will not work in the light"
+      ]
+    },
+    "DEAD_BATTERY_PHRASES": {
+      "description": "Dead Battery Phrases",
+      "editable": true,
+      "section": "Battery-depletion phrases learned from light-source responses.",
+      "type": "tuple",
+      "value": [
+        "dead battery",
+        "dead batteries",
+        "battery is dead",
+        "batteries are dead"
+      ]
+    },
+    "DEPLETED_FUEL_PHRASES": {
+      "description": "Depleted Fuel Phrases",
+      "editable": true,
+      "section": "Fuel-depletion phrases learned from light-source responses.",
+      "type": "tuple",
+      "value": [
+        "out of oil",
+        "no oil",
+        "out of fuel",
+        "no fuel",
+        "burned out",
+        "burnt out"
+      ]
+    },
+    "DESTRUCTIVE_DROP_ACTION_VERBS": {
+      "description": "Destructive Drop Action Verbs",
+      "editable": true,
+      "section": "Command heads whose failed result may have destroyed or dropped an object.",
+      "type": "tuple",
+      "value": [
+        "drop",
+        "throw",
+        "toss"
+      ]
+    },
+    "DEVICE_ACTION_VERBS": {
+      "description": "Device Action Verbs",
+      "editable": true,
+      "section": "Generic manipulable-device actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "open",
+        "close",
+        "unlock",
+        "lock",
+        "push",
+        "pull",
+        "turn",
+        "press",
+        "switch",
+        "activate",
+        "operate",
+        "use",
+        "read",
+        "search",
+        "enter",
+        "exit",
+        "cross",
+        "climb",
+        "crawl",
+        "jump",
+        "light"
+      ]
+    },
+    "DFROTZ_CONTROL_PATTERNS": {
+      "description": "Dfrotz Control Patterns",
+      "editable": true,
+      "section": "Interpreter/front-end diagnostic lines removed before game text is analyzed.",
+      "type": "tuple",
+      "value": [
+        "^Line-type display ON$",
+        "^Compression mode \\S+(?:, hiding top \\d+ lines)?$",
+        "^Loading ",
+        "^Using normal formatting"
+      ]
+    },
+    "DIALOGUE_EXPLICIT_PATTERNS": {
+      "description": "Dialogue Explicit Patterns",
+      "editable": true,
+      "section": "Clue and dialogue extraction vocabulary",
+      "type": "tuple",
+      "value": [
+        "\\b(?:say|speak|utter|recite|chant)\\s+[\"“]([^\"”\\n]{1,100})[\"”]",
+        "\\b(?:magic\\s+word|password|word|phrase|incantation)\\s+(?:is|was)\\s+[\"“]([^\"”\\n]{1,100})[\"”]",
+        "\\b(?:say|speak|utter|recite|chant)\\s+([A-Za-z][^.!?\\n]{0,80})",
+        "\\b(?:magic\\s+word|password|word|phrase|incantation)\\s+(?:is|was)\\s+([A-Za-z][^.!?\\n]{0,80})",
+        "\\bmagic\\s+word\\s+([A-Za-z][A-Za-z0-9'_-]{1,40})"
+      ]
+    },
+    "DIRECTED_INTERACTION_PATTERNS": {
+      "description": "Directed Interaction Patterns",
+      "editable": false,
+      "section": "capture groups containing the reusable source and target entities.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "^(use|show|throw)\\s+(.+?)\\s+(?:on|to|at)\\s+(.+)$",
+            2,
+            3
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(give|offer)\\s+(.+?)\\s+to\\s+(.+)$",
+            2,
+            3
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(put|insert)\\s+(.+?)\\s+(?:in|into|on)\\s+(.+)$",
+            2,
+            3
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(unlock|open|cut|break|attack|kill|feed|water|oil)\\s+(.+?)\\s+(?:with|using)\\s+(.+)$",
+            3,
+            2
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "^(feed)\\s+(.+?)\\s+(.+)$",
+            3,
+            2
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "DIRECTIONAL_PASSAGE_DESCRIPTION_PATTERN": {
+      "description": "Directional Passage Description Pattern",
+      "editable": false,
+      "section": "Portal/tunnel prose that explicitly states a compass continuation.",
+      "type": "str",
+      "value": "\\b(?:tunnel|passage|crawlway|opening|slit|corridor)\\b[^.!?]{0,72}\\b(?:leads?|runs?|goes?|continues?)\\s+(north(?:east|west)?|south(?:east|west)?|east|west|up|down|in|out)\\b"
+    },
+    "DIRECTION_BEARING_MOVEMENT_VERBS": {
+      "description": "Direction Bearing Movement Verbs",
+      "editable": true,
+      "section": "Movement verbs that may prefix a compass token such as \"crawl west\".",
+      "type": "frozenset",
+      "value": [
+        "ascend",
+        "climb",
+        "crawl",
+        "descend",
+        "enter",
+        "exit",
+        "go",
+        "head",
+        "jump",
+        "move",
+        "proceed",
+        "run",
+        "step",
+        "travel",
+        "walk"
+      ]
+    },
+    "DIRECTION_COMMANDS": {
+      "description": "Direction Commands",
+      "editable": true,
+      "section": "Canonical compass/directional commands understood by the IF graph and parser.",
+      "type": "tuple",
+      "value": [
+        "north",
+        "south",
+        "east",
+        "west",
+        "northeast",
+        "northwest",
+        "southeast",
+        "southwest",
+        "up",
+        "down",
+        "in",
+        "out"
+      ]
+    },
+    "DIRECTION_OPPOSITES": {
+      "description": "Direction Opposites",
+      "editable": false,
+      "section": "Paired directions used when reasoning about reverse/reciprocal movement.",
+      "type": "dict",
+      "value": {
+        "down": "up",
+        "east": "west",
+        "in": "out",
+        "north": "south",
+        "northeast": "southwest",
+        "northwest": "southeast",
+        "out": "in",
+        "south": "north",
+        "southeast": "northwest",
+        "southwest": "northeast",
+        "up": "down",
+        "west": "east"
+      }
+    },
+    "DROP_DEPOSIT_VERBS": {
+      "description": "Drop Deposit Verbs",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "frozenset",
+      "value": [
+        "drop",
+        "insert",
+        "put"
+      ]
+    },
+    "EMPTY_INVENTORY_PHRASES": {
+      "description": "Empty Inventory Phrases",
+      "editable": true,
+      "section": "Inventory-heading text emitted by common Z-machine interpreters/stories.",
+      "type": "tuple",
+      "value": [
+        "you are empty-handed.",
+        "you're empty-handed."
+      ]
+    },
+    "EMPTY_INVENTORY_TEXTS": {
+      "description": "Empty Inventory Texts",
+      "editable": true,
+      "section": "Static Z-machine prose vocabulary.",
+      "type": "tuple",
+      "value": [
+        "",
+        "nothing",
+        "nothing at all",
+        "none",
+        "empty-handed",
+        "you are empty-handed",
+        "you're empty-handed"
+      ]
+    },
+    "ENVIRONMENTAL_ACTOR_BEHAVIOR_PATTERN": {
+      "description": "Environmental Actor Behavior Pattern",
+      "editable": false,
+      "section": "Runtime prose patterns used to distinguish environmental actors/plants from characters.",
+      "type": "str",
+      "value": "\\b(murmurs?|speaks?|says?|asks?|demands?|calls?|cries?|grows?|growing|sprouts?|blooms?|wilts?|thirsty|hungry|blocks?|moves?|reaches?|climbs?)\\b"
+    },
+    "ENVIRONMENTAL_ACTOR_NOUN_PATTERN": {
+      "description": "Environmental Actor Noun Pattern",
+      "editable": false,
+      "section": "Runtime prose patterns used to distinguish environmental actors/plants from characters.",
+      "type": "str",
+      "value": "\\b(plant|vine|tree|sapling|seedling|stalk|beanstalk|flower|fungus|mushroom|growth|roots?)\\b"
+    },
+    "ESSENTIAL_PORTABLE_NOUNS": {
+      "description": "Essential Portable Nouns",
+      "editable": true,
+      "section": "Compact portable-light/key nouns that receive special carry priority.",
+      "type": "tuple",
+      "value": [
+        "lamp",
+        "lantern",
+        "light",
+        "key",
+        "keys"
+      ]
+    },
+    "FAILURE_ACQUISITION_FAMILY_PATTERN": {
+      "description": "Failure Acquisition Family Pattern",
+      "editable": false,
+      "section": "Normalize TAKE/GET as the same learned acquisition action family.",
+      "type": "str",
+      "value": "^(take|get)\\s+(.+)$"
+    },
+    "FIXTURE_ACTION_VERBS": {
+      "description": "Fixture Action Verbs",
+      "editable": true,
+      "section": "Fixed scenery/fixture manipulation actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "push",
+        "pull",
+        "turn",
+        "press",
+        "switch",
+        "activate",
+        "operate",
+        "use"
+      ]
+    },
+    "FIXTURE_NOUNS": {
+      "description": "Fixture Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "button",
+        "control",
+        "dial",
+        "handle",
+        "lever",
+        "machine",
+        "mechanism",
+        "panel",
+        "pedal",
+        "switch",
+        "valve",
+        "wheel"
+      ]
+    },
+    "FLUID_CONTAINER_TRANSFER_PATTERN": {
+      "description": "Fluid Container Transfer Pattern",
+      "editable": false,
+      "section": "Additional reusable command/prose regexes shared by multiple engine phases.",
+      "type": "str",
+      "value": "^(?:fill\\s+(.+?)\\s+with\\s+(.+)|put\\s+(.+?)\\s+in(?:to)?\\s+(.+)|pour\\s+(.+?)\\s+into\\s+(.+)|take\\s+(.+?)\\s+in\\s+(.+)|get\\s+(.+?)\\s+in\\s+(.+))$"
+    },
+    "FLUID_DIRECT_APPLICATION_PATTERN": {
+      "description": "Fluid Direct Application Pattern",
+      "editable": false,
+      "section": "Liquid application actions recognized by anti-churn/causal learning.",
+      "type": "str",
+      "value": "^(water|oil|wet|wash)\\s+(.+)$"
+    },
+    "FLUID_TRANSITIVE_APPLICATION_PATTERN": {
+      "description": "Fluid Transitive Application Pattern",
+      "editable": false,
+      "section": "Liquid application actions recognized by anti-churn/causal learning.",
+      "type": "str",
+      "value": "^(pour|empty|use)\\s+(.+?)\\s+(?:on|onto|over|at)\\s+(.+)$"
+    },
+    "FOCUSED_CONTAINER_ITEM_TEMPLATES": {
+      "description": "Focused Container Item Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "put {item} in {target}",
+            "put"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_FOOD_CHARACTER_TEMPLATES": {
+      "description": "Focused Food Character Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "feed {target} {item}",
+            "feed"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer {item} to {target}",
+            "offer"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_GENERIC_CHARACTER_TEMPLATES": {
+      "description": "Focused Generic Character Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "show {item} to {target}",
+            "show"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_GENERIC_OBJECT_TEMPLATES": {
+      "description": "Focused Generic Object Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "use {item} on {target}",
+            "use"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_PORTAL_ITEM_TEMPLATES": {
+      "description": "Focused Portal Item Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "unlock {target} with {item}",
+            "unlock"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "open {target} with {item}",
+            "open"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_SUPPORTER_ITEM_TEMPLATES": {
+      "description": "Focused Supporter Item Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "put {item} on {target}",
+            "put"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOCUSED_VALUE_CHARACTER_TEMPLATES": {
+      "description": "Focused Value Character Templates",
+      "editable": false,
+      "section": "Focused object interaction template lists use (template, verb) order.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer {item} to {target}",
+            "offer"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FOOD_ACTION_VERBS": {
+      "description": "Food Action Verbs",
+      "editable": true,
+      "section": "Food interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "eat",
+        "taste",
+        "give",
+        "feed",
+        "offer",
+        "drop"
+      ]
+    },
+    "FOOD_CAPABILITY_NOUNS": {
+      "description": "Food Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "food",
+        "bread",
+        "meat",
+        "ration"
+      ]
+    },
+    "FOOD_ITEM_TERMS": {
+      "description": "Food Item Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "food",
+        "meat",
+        "bread"
+      ]
+    },
+    "FOOD_NOUNS": {
+      "description": "Food Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "apple",
+        "berries",
+        "berry",
+        "biscuit",
+        "bread",
+        "cake",
+        "candy",
+        "cheese",
+        "cookie",
+        "fish",
+        "food",
+        "fruit",
+        "meal",
+        "meat",
+        "orange",
+        "ration",
+        "sandwich"
+      ]
+    },
+    "FOOD_TO_CHARACTER_TEMPLATES": {
+      "description": "Food To Character Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "feed {target} {item}",
+            "feed"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer {item} to {target}",
+            "offer"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "FRESH_BATTERY_PHRASES": {
+      "description": "Fresh Battery Phrases",
+      "editable": true,
+      "section": "Prose indicating replacement/new batteries are relevant.",
+      "type": "tuple",
+      "value": [
+        "fresh batteries",
+        "new batteries",
+        "replace the batteries",
+        "replace batteries"
+      ]
+    },
+    "FULL_STATUS_LINE_PATTERN": {
+      "description": "Full Status Line Pattern",
+      "editable": false,
+      "section": "Interpreter status-bar and runtime state-language patterns.",
+      "type": "str",
+      "value": "^.+?\\s+(?:Score|Time):\\s*-?\\d+(?:\\s+Moves?:\\s*\\d+)?\\s*$"
+    },
+    "GAME_TERMINAL_RESPONSE_PHRASES": {
+      "description": "Game Terminal Response Phrases",
+      "editable": true,
+      "section": "Terminal/quit-response phrases used by traversal result classification.",
+      "type": "tuple",
+      "value": [
+        "are you sure you want to quit",
+        "please answer yes or no",
+        "thanks for playing"
+      ]
+    },
+    "GENERIC_CHARACTER_ITEM_TEMPLATES": {
+      "description": "Generic Character Item Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "show {item} to {target}",
+            "show"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "attack {target} with {item}",
+            "attack"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "GENERIC_OBJECT_FALLBACK_VERBS": {
+      "description": "Generic Object Fallback Verbs",
+      "editable": true,
+      "section": "Conservative fallback verbs for otherwise unclassified visible objects.",
+      "type": "tuple",
+      "value": [
+        "open",
+        "read",
+        "search"
+      ]
+    },
+    "GENERIC_USE_ITEM_TEMPLATE": {
+      "description": "Generic Use Item Template",
+      "editable": true,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        "use {item} on {target}",
+        "use"
+      ]
+    },
+    "GRAMMAR_CHARACTER_VERBS": {
+      "description": "Grammar Character Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "answer",
+        "ask",
+        "feed",
+        "give",
+        "greet",
+        "kiss",
+        "say",
+        "show",
+        "speak",
+        "talk",
+        "tell",
+        "wake"
+      ]
+    },
+    "GRAMMAR_COMBAT_VERBS": {
+      "description": "Grammar Combat Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "attack",
+        "fight",
+        "hit",
+        "kill",
+        "shoot",
+        "strike",
+        "throw"
+      ]
+    },
+    "GRAMMAR_INVENTORY_VERBS": {
+      "description": "Grammar Inventory Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "carry",
+        "discard",
+        "drop",
+        "get",
+        "hold",
+        "i",
+        "inventory",
+        "pick",
+        "remove",
+        "take",
+        "wear"
+      ]
+    },
+    "GRAMMAR_MECHANICAL_VERBS": {
+      "description": "Grammar Mechanical Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "break",
+        "close",
+        "cut",
+        "dig",
+        "lock",
+        "move",
+        "open",
+        "press",
+        "pull",
+        "push",
+        "rub",
+        "set",
+        "switch",
+        "tie",
+        "turn",
+        "unlock",
+        "untie",
+        "wave",
+        "wind"
+      ]
+    },
+    "GRAMMAR_META_VERBS": {
+      "description": "Grammar Meta Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "again",
+        "brief",
+        "g",
+        "oops",
+        "q",
+        "quit",
+        "restart",
+        "restore",
+        "save",
+        "score",
+        "script",
+        "superbrief",
+        "undo",
+        "unscript",
+        "verbose",
+        "verify",
+        "version"
+      ]
+    },
+    "GRAMMAR_MOVEMENT_VERBS": {
+      "description": "Grammar Movement Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "climb",
+        "crawl",
+        "cross",
+        "d",
+        "down",
+        "e",
+        "east",
+        "enter",
+        "exit",
+        "go",
+        "in",
+        "jump",
+        "n",
+        "ne",
+        "north",
+        "nw",
+        "out",
+        "s",
+        "se",
+        "south",
+        "sw",
+        "swim",
+        "u",
+        "up",
+        "w",
+        "walk",
+        "west"
+      ]
+    },
+    "GRAMMAR_PERCEPTION_VERBS": {
+      "description": "Grammar Perception Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "consult",
+        "count",
+        "examine",
+        "l",
+        "listen",
+        "look",
+        "read",
+        "search",
+        "smell",
+        "touch",
+        "x"
+      ]
+    },
+    "GRAMMAR_PLACEMENT_MOVEMENT_VERBS": {
+      "description": "Grammar Placement Movement Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "move",
+        "push",
+        "throw"
+      ]
+    },
+    "GRAMMAR_PLACEMENT_PREPOSITIONS": {
+      "description": "Grammar Placement Prepositions",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "behind",
+        "from",
+        "in",
+        "inside",
+        "into",
+        "on",
+        "onto",
+        "through",
+        "under"
+      ]
+    },
+    "GRAMMAR_PLACEMENT_VERBS": {
+      "description": "Grammar Placement Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "empty",
+        "insert",
+        "place",
+        "put"
+      ]
+    },
+    "GRAMMAR_RESOURCE_VERBS": {
+      "description": "Grammar Resource Verbs",
+      "editable": true,
+      "section": "Grammar display categories (presentation only; still centralized language data)",
+      "type": "frozenset",
+      "value": [
+        "burn",
+        "drink",
+        "eat",
+        "extinguish",
+        "fill",
+        "ignite",
+        "light",
+        "oil",
+        "pour",
+        "taste",
+        "water"
+      ]
+    },
+    "HOSTILE_CREATURE_TERMS": {
+      "description": "Hostile Creature Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "attack",
+        "dwarf",
+        "dragon",
+        "snake",
+        "creature",
+        "clam",
+        "shell"
+      ]
+    },
+    "HUNGRY_CREATURE_TERMS": {
+      "description": "Hungry Creature Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "hungry",
+        "bear",
+        "animal",
+        "creature",
+        "beast"
+      ]
+    },
+    "ILLUMINATION_EVIDENCE_TERMS": {
+      "description": "Illumination Evidence Terms",
+      "editable": true,
+      "section": "Word stems that indicate observed illumination.",
+      "type": "tuple",
+      "value": [
+        "light",
+        "glow",
+        "lit",
+        "illuminat"
+      ]
+    },
+    "IMMOBILE_OBJECT_PHRASES": {
+      "description": "Immobile Object Phrases",
+      "editable": true,
+      "section": "Responses proving that a TAKE/PULL target is immobile or not a portable object.",
+      "type": "tuple",
+      "value": [
+        "cannot be pulled",
+        "can't be pulled",
+        "cannot pull",
+        "can't pull",
+        "cannot be taken",
+        "can't be taken",
+        "cannot take",
+        "can't take",
+        "fixed in place",
+        "fixed to",
+        "attached to",
+        "deep roots",
+        "hardly portable",
+        "too heavy",
+        "won't budge",
+        "will not budge",
+        "that's not something you need to refer to",
+        "that is not something you need to refer to"
+      ]
+    },
+    "IMMOBILE_OR_REQUIREMENT_PHRASES": {
+      "description": "Immobile Or Requirement Phrases",
+      "editable": true,
+      "section": "Phrases indicating an object/actor is fixed, immobile, or a prerequisite blocker.",
+      "type": "tuple",
+      "value": [
+        "fixed in place",
+        "fixed to",
+        "attached to",
+        "deep roots",
+        "cannot be pulled",
+        "can't be pulled",
+        "won't budge",
+        "will not budge",
+        "bars the way",
+        "bars your way",
+        "blocks the way",
+        "blocks your way",
+        "blocking the way",
+        "blocking your way",
+        "guards the way",
+        "guards your way",
+        "need to get",
+        "you'd have to",
+        "you would have to",
+        "need to move",
+        "need to remove",
+        "cannot get",
+        "can't get",
+        "cannot take",
+        "can't take"
+      ]
+    },
+    "INSERT_COMMAND_PREFIXES": {
+      "description": "Insert Command Prefixes",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "tuple",
+      "value": [
+        "put ",
+        "insert "
+      ]
+    },
+    "INVENTORY_CAPACITY_PHRASES": {
+      "description": "Inventory Capacity Phrases",
+      "editable": true,
+      "section": "Inventory-capacity prose used to detect carry limits.",
+      "type": "tuple",
+      "value": [
+        "carrying too much",
+        "carrying too many",
+        "hands are full",
+        "can't carry any more",
+        "cannot carry any more",
+        "too much to carry"
+      ]
+    },
+    "INVENTORY_HEADING_PREFIXES": {
+      "description": "Inventory Heading Prefixes",
+      "editable": true,
+      "section": "Inventory-heading text emitted by common Z-machine interpreters/stories.",
+      "type": "tuple",
+      "value": [
+        "you are carrying:",
+        "you are carrying ",
+        "you're carrying:",
+        "you're carrying "
+      ]
+    },
+    "INVENTORY_PROSE_PREFIXES": {
+      "description": "Inventory Prose Prefixes",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "tuple",
+      "value": [
+        "you are carrying",
+        "you're carrying"
+      ]
+    },
+    "INVENTORY_REMOVAL_ACTION_VERBS": {
+      "description": "Inventory Removal Action Verbs",
+      "editable": true,
+      "section": "Inventory-changing command heads that can explain an item leaving inventory.",
+      "type": "frozenset",
+      "value": [
+        "discard",
+        "drink",
+        "drop",
+        "eat",
+        "empty",
+        "feed",
+        "free",
+        "give",
+        "insert",
+        "leave",
+        "offer",
+        "pay",
+        "place",
+        "pour",
+        "put",
+        "release",
+        "throw"
+      ]
+    },
+    "INVENTORY_STATE_ANNOTATION_PATTERN": {
+      "description": "Inventory State Annotation Pattern",
+      "editable": false,
+      "section": "Inventory-state annotation text retained for scheduler state signatures.",
+      "type": "str",
+      "value": "\\(([^)]*(?:providing\\s+light|\\blit\\b|\\bunlit\\b|\\bon\\b|\\boff\\b|\\bopen\\b|\\bclosed\\b|\\blocked\\b|\\bunlocked\\b|\\bempty\\b|\\bfull\\b)[^)]*)\\)"
+    },
+    "KEY_NOUNS": {
+      "description": "Key Nouns",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "key",
+        "keys"
+      ]
+    },
+    "KNOWN_INTERACTION_VERBS": {
+      "derived_from": [
+        "CHARACTER_ACTION_VERBS",
+        "CURRENCY_ACTION_VERBS",
+        "DIRECTION_COMMANDS",
+        "LIQUID_VERBS",
+        "PLANT_VERBS",
+        "PORTAL_ACTION_VERBS",
+        "VEHICLE_ACTION_VERBS"
+      ],
+      "description": "Known Interaction Verbs",
+      "editable": false,
+      "expression": "frozenset({\n    \"ask\", \"answer\", \"attack\", \"activate\", \"board\", \"break\", \"buy\", \"catch\", \"capture\", \"climb\",\n    \"close\", \"collect\", \"count\", \"cross\", \"cut\", \"deposit\", \"dig\", \"dip\", \"dismount\", \"distract\",\n    \"drink\", \"drive\", \"drop\", \"eat\", \"empty\", \"enter\", \"examine\", \"exchange\", \"exit\", \"feed\", \"fight\",\n    \"fill\", \"follow\", \"free\", \"get\", \"give\", \"go\", \"harvest\", \"insert\", \"jump\", \"lead\", \"leave\", \"light\",\n    \"lock\", \"look\", \"mount\", \"offer\", \"open\", \"operate\", \"pay\", \"pet\", \"pick\", \"plant\", \"pour\", \"press\",\n    \"pull\", \"push\", \"put\", \"read\", \"release\", \"ride\", \"row\", \"sail\", \"search\", \"sell\", \"show\", \"sow\",\n    \"spill\", \"spend\", \"start\", \"steer\", \"stop\", \"switch\", \"take\", \"talk\", \"taste\", \"tell\", \"throw\",\n    \"touch\", \"trade\", \"transfer\", \"turn\", \"unlock\", \"use\", \"wake\", \"wash\", \"water\", \"wear\", \"wet\",\n    \"withdraw\", \"say\", \"speak\", \"utter\", \"recite\", \"chant\",\n}) | frozenset(DIRECTION_COMMANDS) | frozenset(PLANT_VERBS) | frozenset(LIQUID_VERBS) | frozenset(CURRENCY_ACTION_VERBS) | frozenset(CHARACTER_ACTION_VERBS) | frozenset(VEHICLE_ACTION_VERBS) | frozenset(PORTAL_ACTION_VERBS)",
+      "section": "Story-agnostic command heads used to bound recovered-grammar exploration.",
+      "type": "frozenset",
+      "value": [
+        "activate",
+        "answer",
+        "ask",
+        "attack",
+        "board",
+        "break",
+        "buy",
+        "capture",
+        "catch",
+        "chant",
+        "climb",
+        "close",
+        "collect",
+        "count",
+        "crawl",
+        "cross",
+        "cut",
+        "deposit",
+        "dig",
+        "dip",
+        "dismount",
+        "distract",
+        "down",
+        "drink",
+        "drive",
+        "drop",
+        "east",
+        "eat",
+        "empty",
+        "enter",
+        "examine",
+        "exchange",
+        "exit",
+        "feed",
+        "fertilize",
+        "fight",
+        "fill",
+        "follow",
+        "free",
+        "get",
+        "give",
+        "go",
+        "harvest",
+        "in",
+        "insert",
+        "jump",
+        "launch",
+        "lead",
+        "leave",
+        "light",
+        "lock",
+        "look",
+        "mount",
+        "north",
+        "northeast",
+        "northwest",
+        "offer",
+        "open",
+        "operate",
+        "out",
+        "pass",
+        "pay",
+        "pet",
+        "pick",
+        "plant",
+        "pour",
+        "press",
+        "prune",
+        "pull",
+        "push",
+        "put",
+        "read",
+        "recite",
+        "release",
+        "ride",
+        "row",
+        "sail",
+        "say",
+        "scoop",
+        "search",
+        "sell",
+        "show",
+        "south",
+        "southeast",
+        "southwest",
+        "sow",
+        "speak",
+        "spend",
+        "spill",
+        "squeeze",
+        "start",
+        "steer",
+        "stop",
+        "switch",
+        "take",
+        "talk",
+        "taste",
+        "tell",
+        "throw",
+        "touch",
+        "trade",
+        "transfer",
+        "turn",
+        "unlock",
+        "up",
+        "use",
+        "utter",
+        "wake",
+        "wash",
+        "water",
+        "wear",
+        "west",
+        "wet",
+        "withdraw"
+      ]
+    },
+    "LIGHT_ACTION_VERBS": {
+      "description": "Light Action Verbs",
+      "editable": true,
+      "section": "Light and power vocabulary",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "light",
+        "ignite",
+        "extinguish",
+        "turn",
+        "use"
+      ]
+    },
+    "LIGHT_ACTIVATION_OPERATIONS": {
+      "description": "Light Activation Operations",
+      "editable": true,
+      "section": "Operations whose successful response is evidence of usable activation.",
+      "type": "frozenset",
+      "value": [
+        "ignite",
+        "light",
+        "turn on",
+        "use"
+      ]
+    },
+    "LIGHT_CAPABILITY_NOUNS": {
+      "description": "Light Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "lamp",
+        "lantern",
+        "torch",
+        "light",
+        "candle"
+      ]
+    },
+    "LIGHT_COMMAND_PREFIXES": {
+      "description": "Light Command Prefixes",
+      "editable": true,
+      "section": "Multi-word command prefixes used to identify a light-source operation.",
+      "type": "tuple",
+      "value": [
+        "light ",
+        "ignite ",
+        "extinguish ",
+        "turn on ",
+        "turn off ",
+        "use "
+      ]
+    },
+    "LIGHT_DEPENDENCY_PATTERN_TEMPLATES": {
+      "description": "Light Dependency Pattern Templates",
+      "editable": true,
+      "section": "replaced with a re.escape()-protected source name by world.light.",
+      "type": "tuple",
+      "value": [
+        "^(?:put|insert)\\s+(.+?)\\s+(?:in|into)\\s+{source}$",
+        "^(?:use|pour)\\s+(.+?)\\s+(?:on|into)\\s+{source}$",
+        "^fill\\s+{source}\\s+with\\s+(.+)$"
+      ]
+    },
+    "LIGHT_FAILURE_PHRASES": {
+      "description": "Light Failure Phrases",
+      "editable": true,
+      "section": "Generic parser/device failure text used when evaluating a light command.",
+      "type": "tuple",
+      "value": [
+        "can't",
+        "cannot",
+        "unable",
+        "won't",
+        "will not",
+        "nothing happens",
+        "not lit",
+        "no fuel",
+        "dead",
+        "exhausted",
+        "burned out",
+        "spent"
+      ]
+    },
+    "LIGHT_NOUNS": {
+      "description": "Light Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "candle",
+        "fire",
+        "flame",
+        "flashlight",
+        "glow",
+        "lamp",
+        "lantern",
+        "light",
+        "match",
+        "torch"
+      ]
+    },
+    "LIGHT_OFF_OPERATIONS": {
+      "description": "Light Off Operations",
+      "editable": true,
+      "section": "Operations that indicate the light source should now be off/unlit.",
+      "type": "frozenset",
+      "value": [
+        "extinguish",
+        "turn off"
+      ]
+    },
+    "LIGHT_ON_OPERATIONS": {
+      "description": "Light On Operations",
+      "editable": true,
+      "section": "Operations that indicate the light source should now be on/lit.",
+      "type": "frozenset",
+      "value": [
+        "ignite",
+        "light",
+        "turn on"
+      ]
+    },
+    "LIGHT_SOURCE_COMMAND_PATTERN": {
+      "derived_from": [
+        "LIGHT_SOURCE_OPERATION_VERBS"
+      ],
+      "description": "Light Source Command Pattern",
+      "editable": false,
+      "expression": "r\"^(?:\" + \"|\".join(re.escape(v) for v in LIGHT_SOURCE_OPERATION_VERBS) + r\")\\s+(.+)$\"",
+      "section": "Light-source command heads used when learning on/off state from an issued command.",
+      "type": "str",
+      "value": "^(?:turn\\ on|turn\\ off|light|ignite|extinguish|use)\\s+(.+)$"
+    },
+    "LIGHT_SOURCE_OPERATION_VERBS": {
+      "description": "Light Source Operation Verbs",
+      "editable": true,
+      "section": "Light-source command heads used when learning on/off state from an issued command.",
+      "type": "tuple",
+      "value": [
+        "turn on",
+        "turn off",
+        "light",
+        "ignite",
+        "extinguish",
+        "use"
+      ]
+    },
+    "LIQUID_CAPABILITY_NOUNS": {
+      "description": "Liquid Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "water",
+        "oil",
+        "liquid"
+      ]
+    },
+    "LIQUID_NOUNS": {
+      "description": "Liquid Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "acid",
+        "ale",
+        "beer",
+        "blood",
+        "brine",
+        "broth",
+        "cider",
+        "coffee",
+        "cola",
+        "fluid",
+        "freshwater",
+        "fuel",
+        "gasoline",
+        "ink",
+        "juice",
+        "kerosene",
+        "lemonade",
+        "liquid",
+        "milk",
+        "mud",
+        "nectar",
+        "oil",
+        "petrol",
+        "poison",
+        "pop",
+        "potion",
+        "rainwater",
+        "saltwater",
+        "sap",
+        "seawater",
+        "slime",
+        "soda",
+        "soft drink",
+        "softdrink",
+        "soup",
+        "syrup",
+        "tea",
+        "water",
+        "wine"
+      ]
+    },
+    "LIQUID_PROBLEM_TERMS": {
+      "description": "Liquid Problem Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "dry",
+        "plant",
+        "hinge",
+        "rust",
+        "water",
+        "oil",
+        "door"
+      ]
+    },
+    "LIQUID_TOOL_TERMS": {
+      "description": "Liquid Tool Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "water",
+        "oil",
+        "bottle",
+        "flask",
+        "liquid"
+      ]
+    },
+    "LIQUID_VERBS": {
+      "description": "Liquid Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "drink",
+        "taste",
+        "fill",
+        "pour",
+        "empty",
+        "spill",
+        "collect",
+        "scoop",
+        "dip",
+        "transfer",
+        "give",
+        "use"
+      ]
+    },
+    "LIT_STATE_PHRASES": {
+      "description": "Lit State Phrases",
+      "editable": true,
+      "section": "Runtime descriptions that indicate a light source is currently lit/on.",
+      "type": "tuple",
+      "value": [
+        "providing light",
+        "which is lit",
+        "currently lit",
+        "switched on"
+      ]
+    },
+    "LOCK_EVIDENCE_TERMS": {
+      "description": "Lock Evidence Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "lock",
+        "locked",
+        "unlock",
+        "door",
+        "gate",
+        "grate",
+        "chain"
+      ]
+    },
+    "LOSS_PATTERNS": {
+      "description": "Loss Patterns",
+      "editable": true,
+      "section": "Parser-response, completion, and runtime transcript vocabulary",
+      "type": "tuple",
+      "value": [
+        "\\*\\*\\*\\s*you have died\\s*\\*\\*",
+        "\\*\\*\\*\\s*you are dead\\s*\\*\\*",
+        "\\byou have died\\b",
+        "\\byou are dead\\b",
+        "\\bdo you want to continue\\??\\b",
+        "\\bwould you like to (?:restart|restore)\\b",
+        "\\brestart, restore, or quit\\b"
+      ]
+    },
+    "MAGIC_TOOL_TERMS": {
+      "description": "Magic Tool Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "rod",
+        "wand",
+        "staff",
+        "lever"
+      ]
+    },
+    "META_STATE_COMMANDS": {
+      "description": "Meta State Commands",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "tuple",
+      "value": [
+        "look",
+        "inventory",
+        "score",
+        "save",
+        "restore",
+        "quit"
+      ]
+    },
+    "MOVEMENT_ACTION_VERBS": {
+      "description": "Movement Action Verbs",
+      "editable": true,
+      "section": "Broader movement vocabulary used when recognizing movement-shaped commands.",
+      "type": "tuple",
+      "value": [
+        "go",
+        "walk",
+        "run",
+        "crawl",
+        "climb",
+        "move",
+        "head",
+        "travel",
+        "proceed",
+        "step",
+        "jump",
+        "descend",
+        "ascend",
+        "enter",
+        "exit",
+        "cross",
+        "pass",
+        "squeeze",
+        "swim",
+        "wade"
+      ]
+    },
+    "NAVIGATION_LIGHT_SOURCE_NOUNS": {
+      "description": "Navigation Light Source Nouns",
+      "editable": true,
+      "section": "Compact light-source nouns used by navigation heuristics.",
+      "type": "tuple",
+      "value": [
+        "lantern",
+        "lamp",
+        "torch"
+      ]
+    },
+    "NONCOMPASS_MOVEMENT_VERBS": {
+      "description": "Noncompass Movement Verbs",
+      "editable": true,
+      "section": "Verbs that may move the player without being a compass direction.",
+      "type": "frozenset",
+      "value": [
+        "ascend",
+        "climb",
+        "crawl",
+        "cross",
+        "descend",
+        "enter",
+        "exit",
+        "follow",
+        "go",
+        "jump",
+        "leave",
+        "pass",
+        "return",
+        "run",
+        "travel",
+        "walk"
+      ]
+    },
+    "NO_PROGRESS_RESPONSE_PHRASES": {
+      "description": "No Progress Response Phrases",
+      "editable": true,
+      "section": "Generic no-progress/parser-response phrases.",
+      "type": "tuple",
+      "value": [
+        "nothing happens",
+        "you can't",
+        "you cannot",
+        "you cant",
+        "you don't",
+        "you do not",
+        "not carrying",
+        "not holding",
+        "already open",
+        "already closed",
+        "already on",
+        "already off",
+        "doesn't seem",
+        "does not seem",
+        "isn't possible",
+        "is not possible",
+        "no way to",
+        "what do you want to",
+        "i don't understand",
+        "i only understood",
+        "you can't see any such"
+      ]
+    },
+    "NO_WAY_PHRASES": {
+      "description": "No Way Phrases",
+      "editable": true,
+      "section": "Short parser refusals indicating a requested direction/path is unavailable.",
+      "type": "tuple",
+      "value": [
+        "can't go",
+        "cannot go",
+        "no way"
+      ]
+    },
+    "OBJECT_ACQUISITION_COMMAND_PATTERN": {
+      "derived_from": [
+        "ACQUISITION_COMMAND_PATTERN"
+      ],
+      "description": "Object Acquisition Command Pattern",
+      "editable": false,
+      "expression": "ACQUISITION_COMMAND_PATTERN",
+      "section": "Object acquisition/refusal parser patterns used by engine object learning.",
+      "type": "str",
+      "value": "^(?:take|get|catch)\\s+(.+)$"
+    },
+    "OBJECT_ACQUISITION_CONTEXT_PATTERN": {
+      "derived_from": [
+        "ACQUISITION_WITH_CONTEXT_PATTERN"
+      ],
+      "description": "Object Acquisition Context Pattern",
+      "editable": false,
+      "expression": "ACQUISITION_WITH_CONTEXT_PATTERN",
+      "section": "Object acquisition/refusal parser patterns used by engine object learning.",
+      "type": "str",
+      "value": "^(?:take|get|catch)\\s+(.+?)(?:\\s+(?:in|with)\\s+.+)?$"
+    },
+    "OBJECT_ACQUISITION_PARTIAL_UNDERSTANDING_PATTERN": {
+      "derived_from": [
+        "ACQUISITION_PARTIAL_UNDERSTANDING_PATTERN"
+      ],
+      "description": "Object Acquisition Partial Understanding Pattern",
+      "editable": false,
+      "expression": "ACQUISITION_PARTIAL_UNDERSTANDING_PATTERN",
+      "section": "Object acquisition/refusal parser patterns used by engine object learning.",
+      "type": "str",
+      "value": "only understood you as far as wanting to (?:take|get|catch) (?:the |a |an |some )?(.+?)(?:[.!?]|$)"
+    },
+    "OBJECT_ACTION_VERBS": {
+      "description": "Object Action Verbs",
+      "editable": true,
+      "section": "Base actions applicable to an ordinary manipulable object.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "drop",
+        "push",
+        "pull",
+        "turn",
+        "move",
+        "open",
+        "close",
+        "use"
+      ]
+    },
+    "OBJECT_AFFORDANCE_VERBS": {
+      "description": "Object Affordance Verbs",
+      "editable": true,
+      "section": "Common action heads considered while learning object affordances.",
+      "type": "tuple",
+      "value": [
+        "unlock",
+        "open",
+        "take",
+        "get",
+        "drop",
+        "put",
+        "insert",
+        "turn",
+        "switch",
+        "light",
+        "push",
+        "pull",
+        "move",
+        "enter",
+        "climb",
+        "cross",
+        "give",
+        "show",
+        "wear",
+        "remove",
+        "fill",
+        "pour",
+        "water",
+        "plant",
+        "sow",
+        "feed",
+        "attack",
+        "throw",
+        "use",
+        "read",
+        "eat"
+      ]
+    },
+    "OBJECT_CRUMBLE_PHRASES": {
+      "description": "Object Crumble Phrases",
+      "editable": true,
+      "section": "Responses indicating a transient/fragile object has disintegrated.",
+      "type": "tuple",
+      "value": [
+        "crumbles to nothing in your hands",
+        "crumbles to nothing",
+        "falls to pieces in your hands",
+        "falls apart in your hands"
+      ]
+    },
+    "OBJECT_DESTRUCTION_PHRASES": {
+      "description": "Object Destruction Phrases",
+      "editable": true,
+      "section": "Response fragments indicating an object broke/destroyed.",
+      "type": "tuple",
+      "value": [
+        "shatter",
+        "shattered",
+        "smash",
+        "smashed",
+        "breaks into",
+        "broken into",
+        "breaks on",
+        "destroyed",
+        "ruined",
+        "in pieces"
+      ]
+    },
+    "OBJECT_FLUID_DIRECT_APPLICATION_PATTERN": {
+      "derived_from": [
+        "FLUID_DIRECT_APPLICATION_PATTERN"
+      ],
+      "description": "Object Fluid Direct Application Pattern",
+      "editable": false,
+      "expression": "FLUID_DIRECT_APPLICATION_PATTERN",
+      "section": "Object acquisition/refusal parser patterns used by engine object learning.",
+      "type": "str",
+      "value": "^(water|oil|wet|wash)\\s+(.+)$"
+    },
+    "OBJECT_FLUID_TRANSITIVE_APPLICATION_PATTERN": {
+      "derived_from": [
+        "FLUID_TRANSITIVE_APPLICATION_PATTERN"
+      ],
+      "description": "Object Fluid Transitive Application Pattern",
+      "editable": false,
+      "expression": "FLUID_TRANSITIVE_APPLICATION_PATTERN",
+      "section": "Object acquisition/refusal parser patterns used by engine object learning.",
+      "type": "str",
+      "value": "^(pour|empty|use)\\s+(.+?)\\s+(?:on|onto|over|at)\\s+(.+)$"
+    },
+    "OBJECT_IMMOBILITY_RESPONSE_PHRASES": {
+      "description": "Object Immobility Response Phrases",
+      "editable": true,
+      "section": "Broader refusal phrases used when deciding whether an object should stop receiving TAKE/PULL attempts.",
+      "type": "tuple",
+      "value": [
+        "fixed in place",
+        "fixed to",
+        "attached to",
+        "hardly portable",
+        "cannot be pulled",
+        "can't be pulled",
+        "cannot pull",
+        "can't pull",
+        "cannot be taken",
+        "can't be taken",
+        "cannot take",
+        "can't take",
+        "too heavy",
+        "won't budge",
+        "will not budge",
+        "deep roots",
+        "don't go ripping up the place",
+        "do not go ripping up the place",
+        "surely you're joking",
+        "surely youre joking"
+      ]
+    },
+    "OBJECT_NAME_NOISE_WORDS": {
+      "description": "Object Name Noise Words",
+      "editable": true,
+      "section": "Words commonly stripped from noisy parser noun phrases during object extraction.",
+      "type": "frozenset",
+      "value": [
+        "big",
+        "brass",
+        "carrying",
+        "huge",
+        "inside",
+        "inventory",
+        "large",
+        "little",
+        "many",
+        "outside",
+        "rare",
+        "road?",
+        "room?",
+        "small",
+        "steel",
+        "tiny",
+        "which",
+        "while",
+        "wicker",
+        "within"
+      ]
+    },
+    "OBJECT_NAME_RELATION_WORDS": {
+      "description": "Object Name Relation Words",
+      "editable": true,
+      "section": "Words commonly stripped from noisy parser noun phrases during object extraction.",
+      "type": "frozenset",
+      "value": [
+        "in",
+        "inside",
+        "of",
+        "on",
+        "outside",
+        "with"
+      ]
+    },
+    "OBJECT_NAME_STOPWORDS": {
+      "description": "Object Name Stopwords",
+      "editable": true,
+      "section": "Low-value grammar/function words ignored in object-name extraction.",
+      "type": "frozenset",
+      "value": [
+        "a",
+        "an",
+        "in",
+        "of",
+        "on",
+        "some",
+        "the",
+        "with"
+      ]
+    },
+    "OBJECT_NOT_REFERABLE_PHRASES": {
+      "description": "Object Not Referable Phrases",
+      "editable": true,
+      "section": "Broader refusal phrases used when deciding whether an object should stop receiving TAKE/PULL attempts.",
+      "type": "tuple",
+      "value": [
+        "that's not something you need to refer to",
+        "that is not something you need to refer to"
+      ]
+    },
+    "OBJECT_STATE_WORDS": {
+      "description": "Object State Words",
+      "editable": true,
+      "section": "Descriptive state words used to distinguish materially different object states.",
+      "type": "frozenset",
+      "value": [
+        "closed",
+        "dark",
+        "empty",
+        "full",
+        "lit",
+        "locked",
+        "off",
+        "on",
+        "open",
+        "unlocked"
+      ]
+    },
+    "OPEN_UNLOCK_VERBS": {
+      "description": "Open Unlock Verbs",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "frozenset",
+      "value": [
+        "open",
+        "unlock"
+      ]
+    },
+    "PARSER_REJECTION_PATTERNS": {
+      "description": "Parser Rejection Patterns",
+      "editable": true,
+      "section": "Parser-response, completion, and runtime transcript vocabulary",
+      "type": "tuple",
+      "value": [
+        "\\bi don['’]t know the word\\b",
+        "\\bi don['’]t understand\\b",
+        "\\bi only understood you as far as\\b",
+        "\\bthat sentence isn['’]t one i recognize\\b",
+        "\\byou can['’]t see any such thing\\b",
+        "\\byou can['’]t see .* here\\b",
+        "\\bthere is no .* here\\b"
+      ]
+    },
+    "PAYMENT_COMMAND_TEMPLATES": {
+      "description": "Payment Command Templates",
+      "editable": false,
+      "section": "Explicit payment command forms, ordered from common to more specialized parser forms.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "pay {target} {item}",
+            "pay"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "pay {item} to {target}",
+            "pay"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "pay over {item} to {target}",
+            "pay"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer {item} to {target}",
+            "offer"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "PERCEPTION_PROBE_VERBS": {
+      "description": "Perception Probe Verbs",
+      "editable": true,
+      "section": "Small action families used by semantic prioritization.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "search",
+        "read"
+      ]
+    },
+    "PLANT_CULTIVATION_VERBS": {
+      "description": "Plant Cultivation Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "plant",
+        "sow",
+        "feed",
+        "fertilize",
+        "dig",
+        "cut",
+        "prune",
+        "pull"
+      ]
+    },
+    "PLANT_HARVEST_VERBS": {
+      "description": "Plant Harvest Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "harvest",
+        "pick",
+        "pull"
+      ]
+    },
+    "PLANT_NOUNS": {
+      "description": "Plant Nouns",
+      "editable": true,
+      "section": "Noun vocabularies for semantic classification",
+      "type": "frozenset",
+      "value": [
+        "bamboo",
+        "beanstalk",
+        "beanstalks",
+        "blossom",
+        "blossoms",
+        "bud",
+        "buds",
+        "bulb",
+        "bulbs",
+        "bush",
+        "bushes",
+        "cacti",
+        "cactus",
+        "creeper",
+        "creepers",
+        "crop",
+        "crops",
+        "fern",
+        "ferns",
+        "flora",
+        "flower",
+        "flowers",
+        "fungi",
+        "fungus",
+        "grass",
+        "growth",
+        "hedge",
+        "hedges",
+        "herb",
+        "herbs",
+        "ivy",
+        "moss",
+        "mushroom",
+        "mushrooms",
+        "plant",
+        "plants",
+        "reed",
+        "reeds",
+        "root",
+        "roots",
+        "sapling",
+        "saplings",
+        "seed",
+        "seedling",
+        "seedlings",
+        "seeds",
+        "shoot",
+        "shoots",
+        "shrub",
+        "shrubs",
+        "sprout",
+        "sprouts",
+        "stalk",
+        "stalks",
+        "thorn",
+        "thorns",
+        "tree",
+        "treelet",
+        "trees",
+        "vegetation",
+        "vine",
+        "vines",
+        "weed",
+        "weeds"
+      ]
+    },
+    "PLANT_PICK_VERBS": {
+      "description": "Plant Pick Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "harvest",
+        "pick"
+      ]
+    },
+    "PLANT_VERBS": {
+      "description": "Plant Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "water",
+        "plant",
+        "sow",
+        "feed",
+        "fertilize",
+        "pour",
+        "use",
+        "wet",
+        "wash",
+        "dig",
+        "pick",
+        "harvest",
+        "cut",
+        "prune",
+        "pull",
+        "climb"
+      ]
+    },
+    "PLANT_WATERING_ACTION_VERBS": {
+      "description": "Plant Watering Action Verbs",
+      "editable": true,
+      "section": "Operations that count as recently watering/soaking a plant.",
+      "type": "frozenset",
+      "value": [
+        "empty",
+        "pour",
+        "wash",
+        "water",
+        "wet"
+      ]
+    },
+    "PLANT_WETTING_VERBS": {
+      "description": "Plant Wetting Verbs",
+      "editable": true,
+      "section": "Plant and liquid action vocabulary",
+      "type": "tuple",
+      "value": [
+        "wet",
+        "wash"
+      ]
+    },
+    "PORTABILITY_FAILURE_PHRASES": {
+      "description": "Portability Failure Phrases",
+      "editable": true,
+      "section": "Object/scenery portability failure phrases shared by failures.py and objects.py.",
+      "type": "tuple",
+      "value": [
+        "fixed in place",
+        "hardly portable",
+        "cannot be taken",
+        "can't be taken",
+        "cannot take",
+        "can't take",
+        "won't budge",
+        "will not budge",
+        "not something you need to refer to",
+        "don't suppose",
+        "do not suppose",
+        "you can't see any such thing",
+        "you cannot see any such thing"
+      ]
+    },
+    "PORTAL_ACTION_VERBS": {
+      "description": "Portal Action Verbs",
+      "editable": true,
+      "section": "Portal/door/traversal actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "open",
+        "close",
+        "unlock",
+        "lock",
+        "enter",
+        "exit",
+        "cross",
+        "pass",
+        "climb",
+        "crawl",
+        "squeeze",
+        "jump"
+      ]
+    },
+    "PORTAL_BLOCKED_PHRASES": {
+      "description": "Portal Blocked Phrases",
+      "editable": true,
+      "section": "Portal response recognition",
+      "type": "tuple",
+      "value": [
+        "blocks the way",
+        "bars the way",
+        "can't pass",
+        "cannot pass",
+        "can't enter",
+        "cannot enter"
+      ]
+    },
+    "PORTAL_CLOSED_STATE_PATTERN": {
+      "description": "Portal Closed State Pattern",
+      "editable": false,
+      "section": "Portal response recognition",
+      "type": "str",
+      "value": "\\b(?:is|stands|lies|remains)\\s+closed\\b"
+    },
+    "PORTAL_ENTRY_VERBS": {
+      "description": "Portal Entry Verbs",
+      "editable": true,
+      "section": "Small action families used by semantic prioritization.",
+      "type": "tuple",
+      "value": [
+        "cross",
+        "enter"
+      ]
+    },
+    "PORTAL_FAILURE_PHRASES": {
+      "description": "Portal Failure Phrases",
+      "editable": true,
+      "section": "Portal response recognition",
+      "type": "tuple",
+      "value": [
+        "can't",
+        "cannot",
+        "unable",
+        "won't",
+        "will not",
+        "not possible",
+        "nothing happens"
+      ]
+    },
+    "PORTAL_FALLBACK_NOUNS": {
+      "description": "Portal Fallback Nouns",
+      "editable": true,
+      "section": "Conservative fallback verbs for otherwise unclassified visible objects.",
+      "type": "tuple",
+      "value": [
+        "door",
+        "gate",
+        "grate",
+        "window",
+        "hatch"
+      ]
+    },
+    "PORTAL_FALLBACK_VERBS": {
+      "description": "Portal Fallback Verbs",
+      "editable": true,
+      "section": "Conservative fallback verbs for otherwise unclassified visible objects.",
+      "type": "tuple",
+      "value": [
+        "open",
+        "unlock",
+        "enter"
+      ]
+    },
+    "PORTAL_LOCKED_STATE_PATTERN": {
+      "description": "Portal Locked State Pattern",
+      "editable": false,
+      "section": "Portal response recognition",
+      "type": "str",
+      "value": "\\b(?:is|seems|remains) locked\\b"
+    },
+    "PORTAL_NOUNS": {
+      "description": "Portal Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "arch",
+        "archway",
+        "bridge",
+        "crack",
+        "door",
+        "doorway",
+        "entrance",
+        "exit",
+        "fissure",
+        "gate",
+        "gateway",
+        "grate",
+        "hatch",
+        "hole",
+        "ladder",
+        "opening",
+        "passage",
+        "portal",
+        "rift",
+        "shaft",
+        "staircase",
+        "stairs",
+        "teleporter",
+        "trapdoor",
+        "tunnel",
+        "window"
+      ]
+    },
+    "PORTAL_OPEN_OR_UNLOCKED_PATTERN": {
+      "description": "Portal Open Or Unlocked Pattern",
+      "editable": false,
+      "section": "Light and portal evidence recognized in static/dynamic navigation prose.",
+      "type": "str",
+      "value": "\\b(?:open|unlocked)\\b"
+    },
+    "PORTAL_OPEN_STATE_PATTERN": {
+      "description": "Portal Open State Pattern",
+      "editable": false,
+      "section": "Portal response recognition",
+      "type": "str",
+      "value": "\\b(?:is|stands|lies|remains)\\s+open\\b"
+    },
+    "PORTAL_STATE_PROBE_VERBS": {
+      "description": "Portal State Probe Verbs",
+      "editable": true,
+      "section": "Small action families used by semantic prioritization.",
+      "type": "tuple",
+      "value": [
+        "open",
+        "close",
+        "search",
+        "unlock",
+        "lock"
+      ]
+    },
+    "PORTAL_TRAVERSAL_VERBS": {
+      "description": "Portal Traversal Verbs",
+      "editable": true,
+      "section": "Portal/door/traversal actions.",
+      "type": "frozenset",
+      "value": [
+        "climb",
+        "crawl",
+        "cross",
+        "enter",
+        "jump",
+        "pass",
+        "squeeze"
+      ]
+    },
+    "PORTAL_WITH_ITEM_PATTERN": {
+      "description": "Portal With Item Pattern",
+      "editable": false,
+      "section": "Portal response recognition",
+      "type": "str",
+      "value": "\\b(?:unlock|open)\\s+.+?\\s+with\\s+(.+)$"
+    },
+    "PORTAL_WITH_ITEM_TEMPLATES": {
+      "description": "Portal With Item Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "unlock {target} with {item}",
+            "unlock"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "open {target} with {item}",
+            "open"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "POWER_BATTERY_EVIDENCE_PHRASES": {
+      "derived_from": [
+        "DEAD_BATTERY_PHRASES"
+      ],
+      "description": "Power Battery Evidence Phrases",
+      "editable": false,
+      "expression": "DEAD_BATTERY_PHRASES + (\"batteries in\",)",
+      "section": "Prose that establishes battery power as the relevant source/capability.",
+      "type": "tuple",
+      "value": [
+        "dead battery",
+        "dead batteries",
+        "battery is dead",
+        "batteries are dead",
+        "batteries in"
+      ]
+    },
+    "POWER_DEPLETION_PHRASES": {
+      "description": "Power Depletion Phrases",
+      "editable": true,
+      "section": "General device-depletion prose.",
+      "type": "tuple",
+      "value": [
+        "dead",
+        "spent",
+        "exhausted",
+        "out of power",
+        "no power",
+        "needs batteries",
+        "need batteries"
+      ]
+    },
+    "POWER_DEVICE_COMMAND_PATTERN": {
+      "derived_from": [
+        "POWER_DEVICE_COMMAND_VERBS"
+      ],
+      "description": "Power Device Command Pattern",
+      "editable": false,
+      "expression": "r\"^(?:\" + \"|\".join(re.escape(v) for v in POWER_DEVICE_COMMAND_VERBS) + r\")\\s+(.+)$\"",
+      "section": "Device command heads that can identify the device noun from an action.",
+      "type": "str",
+      "value": "^(?:turn\\ on|turn\\ off|light|ignite|use|activate|operate|switch|press)\\s+(.+)$"
+    },
+    "POWER_DEVICE_COMMAND_VERBS": {
+      "description": "Power Device Command Verbs",
+      "editable": true,
+      "section": "Device command heads that can identify the device noun from an action.",
+      "type": "tuple",
+      "value": [
+        "turn on",
+        "turn off",
+        "light",
+        "ignite",
+        "use",
+        "activate",
+        "operate",
+        "switch",
+        "press"
+      ]
+    },
+    "PRIMARY_LIGHT_SOURCE_NOUNS": {
+      "description": "Primary Light Source Nouns",
+      "editable": true,
+      "section": "Primary light-source nouns used when ranking portable traversal capabilities.",
+      "type": "tuple",
+      "value": [
+        "lamp",
+        "lantern",
+        "light"
+      ]
+    },
+    "PRIORITY_STATE_ACTION_VERBS": {
+      "description": "Priority State Action Verbs",
+      "editable": true,
+      "section": "State-changing object actions whose child VM states deserve priority exploration.",
+      "type": "frozenset",
+      "value": [
+        "climb",
+        "cross",
+        "drop",
+        "enter",
+        "feed",
+        "fertilize",
+        "fill",
+        "get",
+        "give",
+        "insert",
+        "light",
+        "move",
+        "open",
+        "plant",
+        "pour",
+        "pull",
+        "push",
+        "put",
+        "remove",
+        "show",
+        "sow",
+        "switch",
+        "take",
+        "tie",
+        "turn",
+        "unlock",
+        "untie",
+        "wash",
+        "water",
+        "wear",
+        "wet"
+      ]
+    },
+    "QUIT_PROMPT_PHRASES": {
+      "description": "Quit Prompt Phrases",
+      "editable": true,
+      "section": "Prompts used when detecting quit/terminal interaction state.",
+      "type": "tuple",
+      "value": [
+        "your score",
+        "do you wish to leave",
+        "are you sure you want to quit",
+        "t are you sure you want to quit"
+      ]
+    },
+    "READABLE_ACTION_VERBS": {
+      "description": "Readable Action Verbs",
+      "editable": true,
+      "section": "Readable-object actions.",
+      "type": "tuple",
+      "value": [
+        "read",
+        "examine",
+        "look"
+      ]
+    },
+    "READABLE_NOUNS": {
+      "description": "Readable Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "billboard",
+        "book",
+        "booklet",
+        "booklets",
+        "books",
+        "caption",
+        "card",
+        "cards",
+        "chart",
+        "charts",
+        "codex",
+        "diaries",
+        "diary",
+        "directory",
+        "document",
+        "documents",
+        "engraving",
+        "engravings",
+        "glyph",
+        "glyphs",
+        "graffiti",
+        "inscription",
+        "inscriptions",
+        "instruction",
+        "instructions",
+        "journal",
+        "journals",
+        "label",
+        "labels",
+        "leaflet",
+        "leaflets",
+        "ledger",
+        "ledgers",
+        "legend",
+        "letter",
+        "letters",
+        "list",
+        "lists",
+        "log",
+        "logs",
+        "magazine",
+        "magazines",
+        "manual",
+        "manuals",
+        "manuscript",
+        "manuscripts",
+        "map",
+        "maps",
+        "memo",
+        "memorandum",
+        "menu",
+        "menus",
+        "message",
+        "messages",
+        "newspaper",
+        "newspapers",
+        "note",
+        "notebook",
+        "notebooks",
+        "notes",
+        "notice",
+        "notices",
+        "pamphlet",
+        "pamphlets",
+        "paper",
+        "papers",
+        "parchment",
+        "placard",
+        "plaque",
+        "plaques",
+        "poster",
+        "posters",
+        "receipt",
+        "receipts",
+        "record",
+        "records",
+        "report",
+        "reports",
+        "rune",
+        "runes",
+        "script",
+        "scripture",
+        "scroll",
+        "scrolls",
+        "sign",
+        "signs",
+        "tablet",
+        "tablets",
+        "tag",
+        "tags",
+        "text",
+        "ticket",
+        "tickets",
+        "tome",
+        "tomes",
+        "words",
+        "writing"
+      ]
+    },
+    "READ_FAILURE_PHRASES": {
+      "description": "Read Failure Phrases",
+      "editable": true,
+      "section": "Read-command rejection text; a successful READ without these markers can promote Readable semantics.",
+      "type": "tuple",
+      "value": [
+        "can't read",
+        "cannot read",
+        "nothing to read",
+        "not readable",
+        "don't know the word",
+        "do not know the word",
+        "you can't see"
+      ]
+    },
+    "RELEASE_FREE_VERBS": {
+      "description": "Release Free Verbs",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "frozenset",
+      "value": [
+        "free",
+        "release"
+      ]
+    },
+    "REMOVE_COMMAND_PREFIXES": {
+      "description": "Remove Command Prefixes",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "tuple",
+      "value": [
+        "take ",
+        "remove "
+      ]
+    },
+    "REQUIREMENT_HINT_VERBS": {
+      "description": "Requirement Hint Verbs",
+      "editable": true,
+      "section": "Generic operation words extracted from interpreter prose as prerequisite hints.",
+      "type": "tuple",
+      "value": [
+        "blast",
+        "move",
+        "remove",
+        "open",
+        "close",
+        "unlock",
+        "break",
+        "kill",
+        "attack",
+        "cut",
+        "dig",
+        "fill",
+        "empty",
+        "pour",
+        "water",
+        "oil",
+        "feed",
+        "rub",
+        "turn",
+        "push",
+        "pull",
+        "pay",
+        "give",
+        "offer",
+        "show",
+        "throw"
+      ]
+    },
+    "RESOURCE_CONTAINER_TARGET_TEMPLATES": {
+      "description": "Resource Container Target Templates",
+      "editable": false,
+      "section": "Additional semantic interaction template tables.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "pour",
+            "pour {item} on {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "empty",
+            "empty {item} on {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "use",
+            "use {item} on {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "RESOURCE_ITEM_TARGET_TEMPLATES": {
+      "description": "Resource Item Target Templates",
+      "editable": false,
+      "section": "Additional semantic interaction template tables.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "pour",
+            "pour {item} on {target}"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "use",
+            "use {item} on {target}"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "RESOURCE_LIQUID_TERMS": {
+      "description": "Resource Liquid Terms",
+      "editable": true,
+      "section": "Generic liquid/resource nouns used when looking for an applicable carried resource.",
+      "type": "tuple",
+      "value": [
+        "water",
+        "oil",
+        "liquid",
+        "fluid",
+        "potion",
+        "fuel",
+        "pool",
+        "stream",
+        "river",
+        "lake",
+        "reservoir",
+        "spring"
+      ]
+    },
+    "RESOURCE_TARGET_VERBS": {
+      "description": "Resource Target Verbs",
+      "editable": true,
+      "section": "Additional semantic interaction template tables.",
+      "type": "tuple",
+      "value": [
+        "water",
+        "oil",
+        "feed",
+        "rub",
+        "cut",
+        "dig",
+        "break",
+        "push",
+        "pull"
+      ]
+    },
+    "ROOM_OBJECT_TEST_USE_DROP_VERBS": {
+      "description": "Room Object Test Use Drop Verbs",
+      "editable": true,
+      "section": "as names for the deterministic test stages in engine/objects.py.",
+      "type": "frozenset",
+      "value": [
+        "drop",
+        "use"
+      ]
+    },
+    "RUNTIME_BOILERPLATE_PHRASES": {
+      "description": "Runtime Boilerplate Phrases",
+      "editable": true,
+      "section": "Interpreter/runtime banner and boilerplate fragments suppressed from prose analysis.",
+      "type": "tuple",
+      "value": [
+        "infocom interactive fiction",
+        "copyright",
+        "all rights",
+        "zork is",
+        "release ",
+        "serial number",
+        "your score",
+        "this gives you",
+        "you are empty-handed",
+        "you are carrying",
+        "do you wish to leave",
+        "i don't",
+        "you can't",
+        "there is no "
+      ]
+    },
+    "RUNTIME_NAME_ADJECTIVES": {
+      "description": "Runtime Name Adjectives",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "frozenset",
+      "value": [
+        "big",
+        "brass",
+        "huge",
+        "inside",
+        "large",
+        "little",
+        "many",
+        "outside",
+        "rare",
+        "small",
+        "steel",
+        "tiny",
+        "which",
+        "wicker"
+      ]
+    },
+    "RUNTIME_NAME_RELATION_WORDS": {
+      "description": "Runtime Name Relation Words",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "frozenset",
+      "value": [
+        "and",
+        "in",
+        "inside",
+        "of",
+        "on",
+        "or",
+        "outside",
+        "with"
+      ]
+    },
+    "RUNTIME_OBJECT_DESCRIPTOR_WORDS": {
+      "description": "Runtime Object Descriptor Words",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "frozenset",
+      "value": [
+        "a",
+        "an",
+        "big",
+        "cheerful",
+        "closed",
+        "corner",
+        "currently",
+        "empty",
+        "ground",
+        "here",
+        "huge",
+        "large",
+        "lit",
+        "little",
+        "nearby",
+        "new",
+        "old",
+        "open",
+        "opened",
+        "pit",
+        "providing",
+        "room",
+        "shiny",
+        "shut",
+        "small",
+        "some",
+        "the",
+        "there",
+        "tiny",
+        "unlit"
+      ]
+    },
+    "RUNTIME_OBJECT_STOPWORDS": {
+      "description": "Runtime Object Stopwords",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "frozenset",
+      "value": [
+        "and",
+        "from",
+        "into",
+        "large",
+        "little",
+        "new",
+        "object",
+        "old",
+        "small",
+        "some",
+        "that",
+        "the",
+        "this",
+        "with",
+        "you",
+        "your"
+      ]
+    },
+    "RUNTIME_PROSE_STOPWORDS": {
+      "description": "Runtime Prose Stopwords",
+      "editable": true,
+      "section": "Parser noun/article stopwords used by runtime extraction.",
+      "type": "frozenset",
+      "value": [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "but",
+        "by",
+        "closed",
+        "currently",
+        "down",
+        "east",
+        "empty",
+        "for",
+        "from",
+        "here",
+        "how",
+        "in",
+        "into",
+        "is",
+        "it",
+        "lit",
+        "near",
+        "north",
+        "of",
+        "on",
+        "open",
+        "opened",
+        "or",
+        "out",
+        "providing",
+        "shut",
+        "some",
+        "south",
+        "that",
+        "the",
+        "there",
+        "this",
+        "to",
+        "unlit",
+        "up",
+        "west",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "with",
+        "you",
+        "your"
+      ]
+    },
+    "RUNTIME_STATE_CHANGE_EVIDENCE_PATTERN": {
+      "description": "Runtime State Change Evidence Pattern",
+      "editable": false,
+      "section": "Interpreter status-bar and runtime state-language patterns.",
+      "type": "str",
+      "value": "(?:\\b(?:open|opened|closed|shut|locked|unlocked|lit|dark|on|off|broken|fixed|empty|full|dead|alive|blocked|blocking|blocks|barred|obstructed|obstructing|obstructs|prevented|preventing|prevents)\\b|\\bbars?\\s+the\\s+way\\b)"
+    },
+    "SCORE_MAXIMUM_PATTERNS": {
+      "description": "Score Maximum Patterns",
+      "editable": true,
+      "section": "Interpreter score/completion language patterns.",
+      "type": "tuple",
+      "value": [
+        "\\bout of (?:a )?possible\\s+(-?\\d+)\\b",
+        "\\bmaximum(?: possible)? score(?: is|:)?\\s*(-?\\d+)\\b",
+        "\\bmax(?:imum)?(?: score)?(?: is|:)?\\s*(-?\\d+)\\b",
+        "\\bscore\\s+-?\\d+\\s*/\\s*(-?\\d+)\\b"
+      ]
+    },
+    "SCORE_TRANSFER_ACTION_PATTERN": {
+      "description": "Score Transfer Action Pattern",
+      "editable": false,
+      "section": "score/deposit obligation.",
+      "type": "str",
+      "value": "^(drop|put|insert|take|get)\\s+(.+?)(?:\\s+(?:in|into|on)\\s+(.+))?$"
+    },
+    "SECOND_OBJECT_REQUIRED_VERBS": {
+      "description": "Second Object Required Verbs",
+      "editable": true,
+      "section": "by the one-object generic verb-discovery probe.",
+      "type": "frozenset",
+      "value": [
+        "feed",
+        "fill",
+        "give",
+        "insert",
+        "pour",
+        "put",
+        "show"
+      ]
+    },
+    "SEMANTIC_ROLE_DISCOVERY_VERBS": {
+      "description": "Semantic Role Discovery Verbs",
+      "editable": false,
+      "section": "Runtime parser-verb discovery candidates keyed by semantic role.",
+      "type": "dict",
+      "value": {
+        "character": {
+          "items": [
+            "give",
+            "show",
+            "feed",
+            "attack",
+            "catch",
+            "release"
+          ],
+          "type": "tuple"
+        },
+        "container": {
+          "items": [
+            "open",
+            "close",
+            "empty",
+            "put",
+            "insert"
+          ],
+          "type": "tuple"
+        },
+        "device": {
+          "items": [
+            "turn",
+            "switch",
+            "push",
+            "pull",
+            "use"
+          ],
+          "type": "tuple"
+        },
+        "fixture": {
+          "items": [
+            "push",
+            "pull",
+            "turn",
+            "move",
+            "use"
+          ],
+          "type": "tuple"
+        },
+        "food": {
+          "items": [
+            "eat",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        "liquid": {
+          "items": [
+            "drink",
+            "fill",
+            "pour"
+          ],
+          "type": "tuple"
+        },
+        "object": {
+          "items": [
+            "examine",
+            "take",
+            "move",
+            "search",
+            "use"
+          ],
+          "type": "tuple"
+        },
+        "plant": {
+          "items": [
+            "climb",
+            "cut",
+            "break",
+            "pour",
+            "water"
+          ],
+          "type": "tuple"
+        },
+        "portal": {
+          "items": [
+            "open",
+            "unlock",
+            "enter",
+            "cross",
+            "climb"
+          ],
+          "type": "tuple"
+        },
+        "portal_candidate": {
+          "items": [
+            "open",
+            "unlock",
+            "enter",
+            "cross",
+            "climb"
+          ],
+          "type": "tuple"
+        },
+        "supporter": {
+          "items": [
+            "put",
+            "place",
+            "take"
+          ],
+          "type": "tuple"
+        },
+        "wearable": {
+          "items": [
+            "wear",
+            "remove"
+          ],
+          "type": "tuple"
+        }
+      }
+    },
+    "SNAKE_BLOCKER_TERMS": {
+      "description": "Snake Blocker Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "snake",
+        "creature",
+        "animal",
+        "afraid",
+        "blocks"
+      ]
+    },
+    "STATEFUL_ACTOR_TARGET_PATTERN": {
+      "description": "Stateful Actor Target Pattern",
+      "editable": false,
+      "section": "Runtime commands whose material effects identify a stateful actor/object.",
+      "type": "str",
+      "value": "^(?:examine|water|plant|sow|feed|fertilize|wet|wash|pour|empty|use|give|show|catch|capture|release|free|climb(?:\\s+up)?)\\s+(.+)$"
+    },
+    "STATE_CHANGE_PRIORITY_VERBS": {
+      "description": "State Change Priority Verbs",
+      "editable": true,
+      "section": "Small action families used by semantic prioritization.",
+      "type": "frozenset",
+      "value": [
+        "attack",
+        "climb",
+        "extinguish",
+        "fight",
+        "free",
+        "kill",
+        "light",
+        "open",
+        "release",
+        "rub",
+        "unlock",
+        "wave"
+      ]
+    },
+    "STATE_OBSERVATION_COMMANDS": {
+      "description": "State Observation Commands",
+      "editable": true,
+      "section": "Baseline observation commands used to normalize a runtime state.",
+      "type": "tuple",
+      "value": [
+        "look",
+        "inventory"
+      ]
+    },
+    "STATIC_ACTOR_NOUNS": {
+      "description": "Static Actor Nouns",
+      "editable": true,
+      "section": "Static Z-machine prose vocabulary.",
+      "type": "frozenset",
+      "value": [
+        "actor",
+        "animal",
+        "character",
+        "creature",
+        "female",
+        "human",
+        "male",
+        "man",
+        "monster",
+        "npc",
+        "people",
+        "person",
+        "woman"
+      ]
+    },
+    "STATIC_AGENTIVE_BEHAVIOR_PATTERN": {
+      "description": "Static Agentive Behavior Pattern",
+      "editable": false,
+      "section": "Static packed-string evidence used to infer character-like objects.",
+      "type": "str",
+      "value": "\\b(stands?|sits?|waits?|guards?|blocks?|attacks?|follows?|chases?|refuses?|insists?|demands?|speaks?|says?|tells?|asks?|offers?|wants?|carries?|holds?|eats?|drinks?|moves?|walks?|runs?|flies?|crawls?)\\b"
+    },
+    "STATIC_ANIMATE_EVIDENCE_PATTERN": {
+      "description": "Static Animate Evidence Pattern",
+      "editable": false,
+      "section": "Static packed-string evidence used to infer character-like objects.",
+      "type": "str",
+      "value": "\\b(he|him|his|she|her|hers|who|someone|person|creature|animal|beast|monster|man|woman|boy|girl)\\b"
+    },
+    "STATIC_LIGHT_EVIDENCE_PATTERN": {
+      "description": "Static Light Evidence Pattern",
+      "editable": false,
+      "section": "Light and portal evidence recognized in static/dynamic navigation prose.",
+      "type": "str",
+      "value": "\\b(light|lit|gleam|bright|shining|lamp|lantern|torch)\\b"
+    },
+    "STATIC_OBJECT_NAME_SCENERY_FRAGMENTS": {
+      "description": "Static Object Name Scenery Fragments",
+      "editable": true,
+      "section": "Scenery/sentence fragments that should never be promoted to parser object names.",
+      "type": "tuple",
+      "value": [
+        "openings to either side",
+        "other side of hill",
+        "other side of the hill"
+      ]
+    },
+    "STATIC_PORTAL_NOUNS": {
+      "description": "Static Portal Nouns",
+      "editable": true,
+      "section": "Static Z-machine prose vocabulary.",
+      "type": "frozenset",
+      "value": [
+        "arch",
+        "door",
+        "gate",
+        "grate",
+        "hatch",
+        "passage",
+        "window"
+      ]
+    },
+    "STATIC_TRANSIENT_INVENTORY_ANNOTATION_PATTERN": {
+      "description": "Static Transient Inventory Annotation Pattern",
+      "editable": false,
+      "section": "Transient inventory annotations stripped from stable object identity.",
+      "type": "str",
+      "value": "\\s*\\((?:which\\b[^)]*|providing\\b[^)]*|currently\\b[^)]*|open\\b[^)]*|closed\\b[^)]*|empty\\b[^)]*|lit\\b[^)]*)\\)\\s*$"
+    },
+    "STATUS_ROOM_LINE_PATTERN": {
+      "description": "Status Room Line Pattern",
+      "editable": false,
+      "section": "Interpreter status-bar and runtime state-language patterns.",
+      "type": "str",
+      "value": "^(?P<room>.+?)(?:\\s+(?:Score|Time):\\s*|\\s{2,}[-+]?\\d+\\s*/\\s*[-+]?\\d+\\s*$)"
+    },
+    "STATUS_SCORE_MOVES_PREFIX_PATTERN": {
+      "description": "Status Score Moves Prefix Pattern",
+      "editable": false,
+      "section": "Interpreter status-bar and runtime state-language patterns.",
+      "type": "str",
+      "value": "^.+?\\s+(?:Score|Time):\\s*-?\\d+\\s+Moves?:\\s*\\d+\\s*"
+    },
+    "STRUCTURAL_FIXTURE_NAME_PATTERN": {
+      "description": "Structural Fixture Name Pattern",
+      "editable": false,
+      "section": "Structural/scenery noun pattern used when promoting object names to fixture evidence.",
+      "type": "str",
+      "value": "\\b(?:stair|staircase|steps?|dome|stalactite|stalagmite|passage|passageway|corridor|hall|room|canyon|pit|shaft|doorway|arch|bridge|wall|floor|ceiling|window)\\b"
+    },
+    "SUBSTANCE_ROLE_WORDS": {
+      "description": "Substance Role Words",
+      "editable": true,
+      "section": "Semantic substance-role vocabulary is lexical data even though it is used as a role set.",
+      "type": "frozenset",
+      "value": [
+        "alcohol",
+        "fluid",
+        "fuel",
+        "gas",
+        "gasoline",
+        "granular",
+        "liquid",
+        "oil",
+        "powder",
+        "vapor",
+        "water"
+      ]
+    },
+    "SUPPORTER_WITH_ITEM_TEMPLATES": {
+      "description": "Supporter With Item Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "put {item} on {target}",
+            "put"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "TAKE_COMMAND_PREFIXES": {
+      "description": "Take Command Prefixes",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "tuple",
+      "value": [
+        "take ",
+        "get "
+      ]
+    },
+    "TAKE_FROM_PATTERNS": {
+      "description": "Take From Patterns",
+      "editable": true,
+      "section": "Object extraction regex patterns.",
+      "type": "tuple",
+      "value": [
+        "^(?:take|get|remove)\\s+(.+?)\\s+from\\s+(.+)$",
+        "^(?:take|get)\\s+(.+)$"
+      ]
+    },
+    "TAKE_GET_COMMAND_PATTERN": {
+      "description": "Take Get Command Pattern",
+      "editable": false,
+      "section": "Command regex used when a forced acquisition action needs its target noun.",
+      "type": "str",
+      "value": "^(?:take|get)\\s+(.+)$"
+    },
+    "TAKE_GET_VERBS": {
+      "description": "Take Get Verbs",
+      "editable": true,
+      "section": "Common acquisition verbs.",
+      "type": "frozenset",
+      "value": [
+        "get",
+        "take"
+      ]
+    },
+    "TIGHT_PASSAGE_PHRASES": {
+      "description": "Tight Passage Phrases",
+      "editable": true,
+      "section": "Parser/world prose indicating a tight-inventory passage restriction.",
+      "type": "tuple",
+      "value": [
+        "tight squeeze",
+        "extremely tight",
+        "very tight",
+        "narrow squeeze",
+        "won't fit through",
+        "will not fit through",
+        "too large to fit"
+      ]
+    },
+    "TOOL_ACTION_VERBS": {
+      "description": "Tool Action Verbs",
+      "editable": true,
+      "section": "Tool manipulation actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "use",
+        "turn",
+        "pull",
+        "push",
+        "dig",
+        "cut",
+        "pry",
+        "tie",
+        "untie"
+      ]
+    },
+    "TOOL_CAPABILITY_NOUNS": {
+      "description": "Tool Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "rod",
+        "staff",
+        "rope",
+        "shovel",
+        "pick",
+        "hammer",
+        "tool"
+      ]
+    },
+    "TOOL_NOUNS": {
+      "description": "Tool Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "axe",
+        "crowbar",
+        "hammer",
+        "hook",
+        "key",
+        "keys",
+        "knife",
+        "pick",
+        "pickaxe",
+        "pole",
+        "rod",
+        "rope",
+        "saw",
+        "screwdriver",
+        "shovel",
+        "spade",
+        "wrench"
+      ]
+    },
+    "TRANSFER_COMMAND_PREFIXES": {
+      "description": "Transfer Command Prefixes",
+      "editable": true,
+      "section": "Traversal/runtime command vocabulary",
+      "type": "tuple",
+      "value": [
+        "drop ",
+        "release ",
+        "free ",
+        "show ",
+        "give ",
+        "use ",
+        "throw "
+      ]
+    },
+    "TRANSIT_MOVEMENT_HEADS": {
+      "description": "Transit Movement Heads",
+      "editable": true,
+      "section": "Commands retained when a room is classified as pure portal/transit space.",
+      "type": "frozenset",
+      "value": [
+        "climb",
+        "crawl",
+        "cross",
+        "enter",
+        "look",
+        "score",
+        "wait"
+      ]
+    },
+    "TRANSIT_PORTAL_HEADS": {
+      "description": "Transit Portal Heads",
+      "editable": true,
+      "section": "Commands retained when a room is classified as pure portal/transit space.",
+      "type": "frozenset",
+      "value": [
+        "open",
+        "unlock"
+      ]
+    },
+    "TRAVERSAL_DARKNESS_PHRASES": {
+      "description": "Traversal Darkness Phrases",
+      "editable": true,
+      "section": "Darkness prose used by traversal when deciding whether a light capability is required.",
+      "type": "tuple",
+      "value": [
+        "pitch dark",
+        "too dark",
+        "can't see a thing",
+        "cannot see a thing",
+        "it is dark",
+        "it's dark",
+        "in the darkness"
+      ]
+    },
+    "TREASURE_NOUNS": {
+      "description": "Treasure Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "coin",
+        "coins",
+        "crown",
+        "diamond",
+        "gem",
+        "gems",
+        "gold",
+        "jewel",
+        "jewels",
+        "painting",
+        "pearl",
+        "silver",
+        "treasure",
+        "vase"
+      ]
+    },
+    "UNSAFE_BARE_COMMANDS": {
+      "description": "Unsafe Bare Commands",
+      "editable": true,
+      "section": "Meta/bare commands intentionally excluded from broad promotion.",
+      "type": "frozenset",
+      "value": [
+        "inventory",
+        "look",
+        "quit",
+        "restart",
+        "restore",
+        "save",
+        "score",
+        "script",
+        "unscript",
+        "verify",
+        "version",
+        "wait"
+      ]
+    },
+    "VALUE_BLOCKER_INTERACTION_VERBS": {
+      "description": "Value Blocker Interaction Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "give",
+        "offer",
+        "pay",
+        "throw"
+      ]
+    },
+    "VALUE_DELIVERY_VERBS": {
+      "description": "Value Delivery Verbs",
+      "editable": true,
+      "section": "Value-delivery verbs used when a clue requires putting or transferring Value.",
+      "type": "frozenset",
+      "value": [
+        "give",
+        "insert",
+        "offer",
+        "pay",
+        "put"
+      ]
+    },
+    "VALUE_INSERTION_EVIDENCE_PHRASES": {
+      "description": "Value Insertion Evidence Phrases",
+      "editable": true,
+      "section": "Phrases that indicate an INSERT/PUT hypothesis probably means Value/payment.",
+      "type": "tuple",
+      "value": [
+        "insert coin",
+        "insert money",
+        "payment",
+        "pay "
+      ]
+    },
+    "VALUE_OR_ACTOR_INTERACTION_VERBS": {
+      "description": "Value Or Actor Interaction Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "feed",
+        "give",
+        "offer",
+        "pay",
+        "show",
+        "throw"
+      ]
+    },
+    "VALUE_PAYMENT_VERBS": {
+      "description": "Value Payment Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "buy",
+        "exchange",
+        "pay",
+        "spend",
+        "trade"
+      ]
+    },
+    "VALUE_REQUIREMENT_TERMS": {
+      "description": "Value Requirement Terms",
+      "editable": true,
+      "section": "Common words that explicitly describe Value/payment requirements in clue text.",
+      "type": "frozenset",
+      "value": [
+        "coin",
+        "coins",
+        "money",
+        "payment",
+        "treasure"
+      ]
+    },
+    "VALUE_TO_CHARACTER_TEMPLATES": {
+      "description": "Value To Character Templates",
+      "editable": false,
+      "section": "Command templates used for evidence-driven binary object interactions.",
+      "type": "tuple",
+      "value": [
+        {
+          "items": [
+            "give {item} to {target}",
+            "give"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "offer {item} to {target}",
+            "offer"
+          ],
+          "type": "tuple"
+        },
+        {
+          "items": [
+            "throw {item} at {target}",
+            "throw"
+          ],
+          "type": "tuple"
+        }
+      ]
+    },
+    "VALUE_TRANSFER_VERBS": {
+      "description": "Value Transfer Verbs",
+      "editable": true,
+      "section": "Value/payment-oriented verb families used to score carried capabilities.",
+      "type": "frozenset",
+      "value": [
+        "give",
+        "offer",
+        "show"
+      ]
+    },
+    "VEHICLE_ACTION_VERBS": {
+      "description": "Vehicle Action Verbs",
+      "editable": true,
+      "section": "Vehicle interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "enter",
+        "board",
+        "ride",
+        "mount",
+        "drive",
+        "sail",
+        "row",
+        "launch",
+        "start",
+        "stop",
+        "steer",
+        "leave",
+        "exit",
+        "dismount"
+      ]
+    },
+    "VEHICLE_NOUNS": {
+      "description": "Vehicle Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "airship",
+        "automobile",
+        "bicycle",
+        "bike",
+        "boat",
+        "canoe",
+        "car",
+        "carriage",
+        "cart",
+        "elevator",
+        "ferry",
+        "horse",
+        "lift",
+        "locomotive",
+        "minecart",
+        "motorcycle",
+        "mount",
+        "platform",
+        "raft",
+        "ship",
+        "sled",
+        "sledge",
+        "submarine",
+        "train",
+        "truck",
+        "wagon"
+      ]
+    },
+    "VESSEL_NOUNS": {
+      "description": "Vessel Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "barrel",
+        "basin",
+        "bottle",
+        "bowl",
+        "bucket",
+        "can",
+        "canteen",
+        "cruet",
+        "cup",
+        "decanter",
+        "flask",
+        "glass",
+        "jar",
+        "jug",
+        "kettle",
+        "mug",
+        "pail",
+        "pitcher",
+        "pot",
+        "tank",
+        "urn",
+        "vial",
+        "waterskin"
+      ]
+    },
+    "VISIBLE_OBJECT_PROSE_PATTERNS": {
+      "description": "Visible Object Prose Patterns",
+      "editable": true,
+      "section": "Runtime room-prose patterns that expose visible object noun phrases.",
+      "type": "tuple",
+      "value": [
+        "^There (?:is|are) (.+?)(?: here| nearby| on the ground)?\\.?$",
+        "^On the ground (?:is|are) (.+?)\\.?$",
+        "^You can see (.+?)(?: here| nearby)?\\.?$",
+        "^Nearby (?:is|are) (.+?)\\.?$",
+        "^(?:Set|Lying|Sitting|Standing|Resting) .+? (?:is|are) (?:a|an|the|some) (.+?)\\.?$",
+        "^(?:a|an|the|some) (.+?) (?:is|are) (?:sitting|standing|lying|resting|waiting|singing|sleeping|crouching|perched)(?:\\s+.*)?\\.?$",
+        "^(?:Your|your) .+?, (?:a|an|the) (.+?), is (?:at your feet|here|nearby|on the ground)\\.?$"
+      ]
+    },
+    "VISUALIZATION_SCORE_MOVES_PREFIX_PATTERN": {
+      "description": "Visualization Score Moves Prefix Pattern",
+      "editable": false,
+      "section": "Interpreter status-bar and runtime state-language patterns.",
+      "type": "str",
+      "value": "^.*?\\bScore:\\s*-?\\d+\\s+Moves:\\s*\\d+\\s*"
+    },
+    "WAIT_SCORE_VERBS": {
+      "description": "Wait Score Verbs",
+      "editable": true,
+      "section": "Small action families used by semantic prioritization.",
+      "type": "tuple",
+      "value": [
+        "wait",
+        "score"
+      ]
+    },
+    "WATER_IMPLICIT_RESOURCE_VERBS": {
+      "description": "Water Implicit Resource Verbs",
+      "editable": true,
+      "section": "Liquid verbs that imply use of carried water rather than a separately named tool.",
+      "type": "tuple",
+      "value": [
+        "water",
+        "wet",
+        "wash"
+      ]
+    },
+    "WATER_OR_OIL_TERMS": {
+      "description": "Water Or Oil Terms",
+      "editable": true,
+      "section": "Generic liquid/resource nouns used when looking for an applicable carried resource.",
+      "type": "tuple",
+      "value": [
+        "water",
+        "oil"
+      ]
+    },
+    "WEAPON_ACTION_VERBS": {
+      "description": "Weapon Action Verbs",
+      "editable": true,
+      "section": "Weapon interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "attack",
+        "hit",
+        "strike",
+        "shoot",
+        "stab",
+        "cut",
+        "throw"
+      ]
+    },
+    "WEAPON_CAPABILITY_NOUNS": {
+      "description": "Weapon Capability Nouns",
+      "editable": true,
+      "section": "Compact capability noun families used by traversal ranking.",
+      "type": "tuple",
+      "value": [
+        "axe",
+        "sword",
+        "knife",
+        "dagger",
+        "weapon",
+        "club"
+      ]
+    },
+    "WEAPON_NOUNS": {
+      "description": "Weapon Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "axe",
+        "bow",
+        "club",
+        "dagger",
+        "gun",
+        "knife",
+        "mace",
+        "pistol",
+        "rifle",
+        "spear",
+        "staff",
+        "sword"
+      ]
+    },
+    "WEAPON_TOOL_TERMS": {
+      "description": "Weapon Tool Terms",
+      "editable": true,
+      "section": "Object-heuristic language",
+      "type": "tuple",
+      "value": [
+        "axe",
+        "sword",
+        "knife",
+        "weapon",
+        "trident"
+      ]
+    },
+    "WEARABLE_ACTION_VERBS": {
+      "description": "Wearable Action Verbs",
+      "editable": true,
+      "section": "Wearable-object interaction actions.",
+      "type": "tuple",
+      "value": [
+        "examine",
+        "take",
+        "get",
+        "wear",
+        "remove"
+      ]
+    },
+    "WEARABLE_NOUNS": {
+      "description": "Wearable Nouns",
+      "editable": true,
+      "section": "Plant nouns that are especially likely to support CLIMB semantics.",
+      "type": "frozenset",
+      "value": [
+        "amulet",
+        "belt",
+        "boots",
+        "cloak",
+        "coat",
+        "glasses",
+        "gloves",
+        "hat",
+        "helmet",
+        "jacket",
+        "mask",
+        "necklace",
+        "ring",
+        "shoes"
+      ]
+    },
+    "WIN_PATTERNS": {
+      "description": "Win Patterns",
+      "editable": true,
+      "section": "Parser-response, completion, and runtime transcript vocabulary",
+      "type": "tuple",
+      "value": [
+        "\\*\\*\\*\\s*you have won\\s*\\*\\*",
+        "\\*\\*\\*\\s*you have completed\\b",
+        "\\bcongratulations[!.]",
+        "\\byou have won\\b"
+      ]
+    },
+    "WORLD_PHASE_TRANSITION_PHRASES": {
+      "description": "World Phase Transition Phrases",
+      "editable": true,
+      "section": "Phrases indicating transition into closing/endgame world phases.",
+      "type": "tuple",
+      "value": [
+        "cave closing",
+        "cave is closing",
+        "closing time",
+        "closed forever",
+        "endgame",
+        "final phase",
+        "repository",
+        "treasures are safe"
+      ]
+    },
+    "YES_NO_PROMPT_PHRASES": {
+      "description": "Yes No Prompt Phrases",
+      "editable": true,
+      "section": "Prompts indicating the interpreter/game expects a yes/no answer.",
+      "type": "tuple",
+      "value": [
+        "yes or no",
+        "answer yes or no",
+        "are you sure",
+        "do you really",
+        "really want",
+        "your bare hands?",
+        "with your bare hands?",
+        "is that what you mean",
+        "shall i",
+        "should i"
+      ]
+    },
+    "OBJECT_POSSESSION_RESPONSE_PATTERNS": {
+      "description": "Object Possession Response Patterns",
+      "editable": true,
+      "section": "Interpreter responses that prove an acquisition target is already possessed, including nested containment.",
+      "type": "tuple",
+      "value": [
+        "\\byou\\s+(?:already|currently)\\s+(?:have|hold|carry)\\b",
+        "\\byou(?:'re| are)\\s+already\\s+(?:holding|carrying)\\b",
+        "\\balready\\s+(?:in|inside)\\s+(?:your|the)\\s+(?:inventory|possession)\\b"
+      ]
+    }
+  },
+  "schema": "cinterforge-if-vocabulary",
+  "schema_version": 1
+}

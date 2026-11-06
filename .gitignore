@@ -15,7 +15,7 @@ CinterForge.code-workspace
 CinterForgeWebApp/resources/_gen*
 CinterForgeServer/libs/build*
 CinterForgeServer/libs/dist*
-CinterForgeServer/cinterenv/*
+CinterForgeServer/cfenv/*
 CinterForgeServer/build*
 CinterForgeServer/dist*
 CinterForgeServer/*env/*
@@ -27,9 +27,9 @@ CinterForgeWebApp/static/Assets/CraftMaster/BlockMappings/wiki_xlsx_official_fir
 CinterForgeWebApp/static/Assets/CraftMaster/BlockMappings/wiki_xlsx_official_first_filtered/pages
 
 
-CinterForgeServer/cinter/build_cinterforge/rag/minecraft/libraries/*
-CinterForgeServer/cinter/build_cinterforge/rag/minecraft/logs/*
-CinterForgeServer/cinter/build_cinterforge/rag/minecraft/versions/*
+CinterForgeServer/cf/build_cinterforge/rag/minecraft/libraries/*
+CinterForgeServer/cf/build_cinterforge/rag/minecraft/logs/*
+CinterForgeServer/cf/build_cinterforge/rag/minecraft/versions/*
 
 # Ignore all generated RAG content under Plugin templates
 CinterForgePlugins/Templates/CONV-PTCG/RAG/*
