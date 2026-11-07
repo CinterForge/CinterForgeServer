@@ -1100,13 +1100,13 @@ def publish_shared_assets(
         return
     script = _shared_asset_sync_script(repo_root)
     if not script.is_file():
-        raise FileNotFoundError(f"Shared asset sync script not found; cannot publish Builds/InteractiveFiction/Assets: {script}")
+        raise FileNotFoundError(f"Shared asset sync script not found; cannot publish Builds/Assets: {script}")
     args = [sys.executable, str(script), "publish", "--repo-root", str(repo_root), "--config", str(config)]
-    log(f"Assets working-set publish start: local={builds_root(repo_root) / 'InteractiveFiction' / 'Assets'} delete_remote_missing=False")
+    log(f"Assets working-set publish start: local={builds_root(repo_root) / 'Assets'} delete_remote_missing=False")
     rc = _run(args, env=env)
     if rc != 0:
         raise RuntimeError(f"Collaborative Assets publish failed with exit code {rc}; local Assets were kept unchanged")
-    log(f"Assets working-set publish complete: local={builds_root(repo_root) / 'InteractiveFiction' / 'Assets'} delete_remote_missing=False")
+    log(f"Assets working-set publish complete: local={builds_root(repo_root) / 'Assets'} delete_remote_missing=False")
 
 def _third_party_web_tools_provider() -> str:
     return os.environ.get(
@@ -1135,7 +1135,7 @@ def publish_third_party_web_tools(repo_root: Path, config: Path, *, no_publish: 
 
 
 # Shared and Research are independently published directory trees. They are not
-# generated RAG outputs, nor the collaborative InteractiveFiction/Assets store.
+# generated RAG outputs, nor the collaborative Assets store.
 DISTRIBUTED_DIRECTORY_NAMES = ("Shared", "Research")
 
 
@@ -1569,7 +1569,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--only-source-templates", action="store_true", help="Download and restore only the published source template archive")
     ap.add_argument("--only-asset-inputs", action="store_true", help="Download source templates and generated template RAGs only")
     ap.add_argument("--allow-upload", action="store_true", help="Explicitly allow Cloudflare uploads. Required for publish operations; setup-sync is always download-only.")
-    ap.add_argument("--only-shared-assets", action="store_true", help="With publish, upload only Builds/InteractiveFiction/Assets; do not publish templates, artwork-derived output, RAGs, examples, USDZ, or Pack payloads")
+    ap.add_argument("--only-shared-assets", action="store_true", help="With publish, upload only Builds/Assets; do not publish templates, artwork-derived output, RAGs, examples, USDZ, or Pack payloads")
     args = ap.parse_args(argv)
 
     repo_root = Path(args.repo_root).expanduser().resolve()
@@ -1607,7 +1607,7 @@ def main(argv: list[str]) -> int:
             log("Search-index-only publish: syncing finished Objaverse, PD12M, and Mixamo databases; no archives are created")
             publish_search_indexes(repo_root, config, no_publish=args.no_publish, env=publish_env)
         elif args.command == "publish-assets" or args.only_shared_assets:
-            log("Assets-only publish: uploading new/changed files from the local Builds/InteractiveFiction/Assets working set; remote-only assets are preserved; templates/artwork/RAGs/examples/USDZ/Packs are untouched")
+            log("Assets-only publish: uploading new/changed files from the local Builds/Assets working set; remote-only assets are preserved; templates/artwork/RAGs/examples/USDZ/Packs are untouched")
             publish_shared_assets(repo_root, config, no_publish=args.no_publish, env=publish_env)
             # This is an exclusive maintenance operation.  Do not fall through
             # into any setup/download/product synchronization after Assets finish.

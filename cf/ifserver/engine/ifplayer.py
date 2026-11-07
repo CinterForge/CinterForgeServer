@@ -2255,7 +2255,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     shutil.copytree(runtime_libs, rpg_dest / "lib")
 
     # Shared content assets are Cloudflare resources.  Launch staging must not
-    # inspect, copy, require, or recreate Builds/InteractiveFiction/Assets.
+    # inspect, copy, require, or recreate Builds/Assets.
     # All runtime model/image/sound URLs resolve through the public Assets base.
 
     # Code - OSS is a packaged third-party Web runtime, not a host endpoint.

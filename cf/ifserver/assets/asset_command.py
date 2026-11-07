@@ -268,7 +268,7 @@ def reconcile_story_assigned_assets() -> dict[str, Any]:
     if not alias:
         return {"ok": True, "skipped": True, "reason": "story asset context unavailable"}
     assigned: set[str] = set()
-    prefixes = ("<builds>/InteractiveFiction/Assets/", "Builds/InteractiveFiction/Assets/")
+    prefixes = ("<builds>/Assets/", "Builds/Assets/")
     for kind in ("objects", "rooms", "characters"):
         dataset = load_dataset(alias, kind) or {}
         for record in (dataset.get("records") or {}).values():
@@ -492,7 +492,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
                 if pack_name:
                     from cf.ifserver.assets.asset_management import project_root
                     safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
-                    staged_folder = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons" / safe_pack / command_name
+                    staged_folder = cinterforgeBuildsRootPath(project_root()) / "Assets" / "MCAddons" / safe_pack / command_name
                     staged_folder.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(addon, staged_folder / f"{command_name}.mcaddon")
                     shutil.copy2(block_folder / f"{name}_block_thumbnail.png", staged_folder / f"{command_name}.png")
@@ -643,7 +643,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
                 raise FileNotFoundError(f"existing managed asset Block thumbnail is missing: {thumbnail}")
 
             safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
-            staged_folder = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons" / safe_pack / command_name
+            staged_folder = cinterforgeBuildsRootPath(project_root()) / "Assets" / "MCAddons" / safe_pack / command_name
             staged_folder.mkdir(parents=True, exist_ok=True)
             shutil.copy2(addon, staged_folder / f"{command_name}.mcaddon")
             shutil.copy2(thumbnail, staged_folder / f"{command_name}.png")
@@ -669,7 +669,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
 
     if operation == "asset-migration-pack-reset":
         from cf.ifserver.assets.asset_management import project_root
-        root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
+        root = cinterforgeBuildsRootPath(project_root()) / "Assets" / "MCAddons"
         if root.exists():
             shutil.rmtree(root)
         root.mkdir(parents=True, exist_ok=True)
@@ -680,7 +680,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         import uuid
         from cf.ifserver.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
 
-        root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
+        root = cinterforgeBuildsRootPath(project_root()) / "Assets" / "MCAddons"
         root.mkdir(parents=True, exist_ok=True)
         built: list[dict[str, Any]] = []
 
@@ -821,9 +821,11 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
     if operation == "asset-migration-pack-galleries":
         from cf.ifserver.assets.asset_management import project_root
 
-        root = cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "MCAddons"
+        root = cinterforgeBuildsRootPath(project_root()) / "Assets" / "MCAddons"
         root.mkdir(parents=True, exist_ok=True)
-        content_root = project_root() / "CinterForgeServer" / "cinter" / "ifplayer" / "Media" / "content-packs"
+        from cf.ifserver.assets.asset_migration_path import content_packs_root
+
+        content_root = content_packs_root()
         background_width = 1536
         background_height = 864
 
@@ -943,46 +945,8 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         return _ok(packs=generated_packs, assets=total_assets, path=str(root / "Heroes of the Realm" / "index.html"))
 
     if operation == "asset-migration-gallery":
-        from html import escape
-        from cf.ifserver.assets.asset_management import assets_root
-
-        root = assets_root().resolve()
-        cards: list[str] = []
-        for manifest_path in sorted(root.glob("*/CINTERASST*/manifest.json"), key=lambda path: path.as_posix().casefold()):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            name = str(manifest.get("name") or manifest_path.parent.name)
-            uci = str(manifest.get("uci") or manifest_path.parent.name)
-            representations = manifest.get("representations") or {}
-            solid = representations.get("solid") or {}
-            block_key = next((key for key in representations if str(key).startswith("block_")), "")
-            block = representations.get(block_key) or {}
-            base = manifest_path.parent.relative_to(root).as_posix()
-            solid_model = f"{base}/{solid.get('model')}" if solid.get("model") else ""
-            solid_thumb = f"{base}/{solid.get('thumbnail')}" if solid.get("thumbnail") else ""
-            block_model = f"{base}/{block.get('model')}" if block.get("model") else ""
-            block_thumb = f"{base}/{block.get('thumbnail')}" if block.get("thumbnail") else ""
-            thumb = block_thumb or solid_thumb
-            cards.append(
-                f'<article class="asset" data-name="{escape(name, quote=True)}">'
-                f'<button class="thumb" data-model="{escape(block_model or solid_model, quote=True)}" data-title="{escape(name, quote=True)}"><img loading="lazy" src="{escape(thumb, quote=True)}" alt="{escape(name, quote=True)}"></button>'
-                f'<div class="meta"><strong>{escape(name)}</strong><small>{escape(uci)}</small>'
-                f'<div class="actions"><button data-model="{escape(solid_model, quote=True)}" data-title="{escape(name + " · Solid", quote=True)}" {"" if solid_model else "disabled"}>Solid</button>'
-                f'<button data-model="{escape(block_model, quote=True)}" data-title="{escape(name + " · Block", quote=True)}" {"" if block_model else "disabled"}>Block</button></div></div></article>'
-            )
-
-        html = """<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CinterForge Asset Gallery</title>
-<style>body{margin:0;font:14px system-ui;background:#111;color:#eee}header{position:sticky;top:0;z-index:2;padding:12px 16px;background:#181818;border-bottom:1px solid #333}h1{font-size:18px;margin:0}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;padding:12px}.asset{background:#1b1b1b;border:1px solid #333;border-radius:8px;overflow:hidden}.thumb{display:block;width:100%;height:180px;padding:0;border:0;background:#222;cursor:pointer}.thumb img{width:100%;height:100%;object-fit:contain}.meta{padding:9px}.meta strong,.meta small{display:block;overflow:hidden;text-overflow:ellipsis}.meta small{color:#999;font-size:10px;margin-top:3px}.actions{display:flex;gap:6px;margin-top:8px}.actions button{flex:1}.viewer{position:fixed;inset:0;z-index:10;background:#000d;display:none}.viewer.open{display:block}.viewer canvas{width:100%;height:100%;touch-action:none}.viewer .bar{position:absolute;z-index:11;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center}.viewer .bar button{font-size:20px}</style>
-<script src="https://cdn.babylonjs.com/babylon.js"></script><script src="https://cdn.babylonjs.com/loaders/babylonjs.loaders.min.js"></script></head>
-<body><header><h1>CinterForge Asset Gallery · __COUNT__ assets</h1></header><main class="grid">__CARDS__</main>
-<div id="viewer" class="viewer"><div class="bar"><strong id="viewerTitle"></strong><button id="close">×</button></div><canvas id="canvas"></canvas></div>
-<script>const viewer=document.getElementById('viewer'),canvas=document.getElementById('canvas'),title=document.getElementById('viewerTitle');let engine=null,scene=null;
-async function show(model,label){if(!model)return;viewer.classList.add('open');title.textContent=label;if(!engine)engine=new BABYLON.Engine(canvas,true);if(scene)scene.dispose();scene=new BABYLON.Scene(engine);scene.clearColor=new BABYLON.Color4(.08,.08,.08,1);const camera=new BABYLON.ArcRotateCamera('camera',Math.PI/2,Math.PI/2.4,4,BABYLON.Vector3.Zero(),scene);camera.attachControl(canvas,true);new BABYLON.HemisphericLight('fill',new BABYLON.Vector3(0,1,0),scene).intensity=1.2;const result=await BABYLON.SceneLoader.ImportMeshAsync('',model.substring(0,model.lastIndexOf('/')+1),model.substring(model.lastIndexOf('/')+1),scene);const meshes=result.meshes.filter(m=>m.getBoundingInfo&&m.getTotalVertices&&m.getTotalVertices()>0);if(meshes.length){let min=meshes[0].getBoundingInfo().boundingBox.minimumWorld.clone(),max=meshes[0].getBoundingInfo().boundingBox.maximumWorld.clone();for(const m of meshes.slice(1)){m.computeWorldMatrix(true);const b=m.getBoundingInfo().boundingBox;min=BABYLON.Vector3.Minimize(min,b.minimumWorld);max=BABYLON.Vector3.Maximize(max,b.maximumWorld)}const center=min.add(max).scale(.5),size=Math.max(...max.subtract(min).asArray(),.01);camera.target=center;camera.radius=size*1.8}if(scene.animationGroups.length)scene.animationGroups[0].start(true);engine.runRenderLoop(()=>scene&&scene.render());engine.resize()}
-document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');if(b&&!b.disabled)show(b.dataset.model,b.dataset.title).catch(err=>{title.textContent='FAILED: '+err.message;console.error(err)})});document.getElementById('close').onclick=()=>{viewer.classList.remove('open');if(scene){scene.dispose();scene=null}};window.addEventListener('resize',()=>engine&&engine.resize());</script></body></html>"""
-        html = html.replace("__COUNT__", str(len(cards))).replace("__CARDS__", "\n".join(cards))
-        output = root / "AssetGallery.html"
-        output.write_text(html, encoding="utf-8")
-        return _ok(path=str(output), assets=len(cards))
+        from cf.ifserver.assets.asset_migration_path import generate_asset_gallery
+        return _ok(generate_asset_gallery())
 
     if operation in {"search-index-status", "search-index-install"}:
         provider = str(body.get("provider") or "").strip().casefold()
@@ -1192,8 +1156,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         alias = str(body.get("alias") or "").strip()
         story_id = str(body.get("story_id") or "").strip()
         relative = str(body.get("asset_path") or "").strip().replace("\\", "/")
-        if relative.startswith("Builds/InteractiveFiction/Assets/"):
-            relative = relative[len("Builds/InteractiveFiction/Assets/"):]
+        if relative.startswith("Builds/Assets/"):
+            relative = relative[len("Builds/Assets/"):]
 
         # Asset identity is portable. Adding/removing a WorldData reference never
         # requires the referenced bytes to exist in the optional local Assets cache.
@@ -1265,8 +1229,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
         if str(document.get("asset", {}).get("version") or "") != "2.0":
             raise ValueError("TestingGrounds glTF save requires a glTF 2.0 document")
 
-        target = (cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / Path(relative)).resolve()
-        testing_grounds = (cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "TestingGrounds").resolve()
+        target = (cinterforgeBuildsRootPath(project_root()) / "Assets" / Path(relative)).resolve()
+        testing_grounds = (cinterforgeBuildsRootPath(project_root()) / "Assets" / "TestingGrounds").resolve()
         try:
             target.relative_to(testing_grounds)
         except ValueError as exc:
@@ -1597,8 +1561,8 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-model]');i
                 raise ValueError(f"TestingGrounds glTF stage rejected invalid path: {relative}")
             if Path(relative).suffix.casefold() != ".gltf":
                 raise ValueError(f"TestingGrounds glTF stage requires a .gltf document: {relative}")
-            source = (cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / Path(relative)).resolve()
-            testing_grounds = (cinterforgeBuildsRootPath(project_root()) / "InteractiveFiction" / "Assets" / "TestingGrounds").resolve()
+            source = (cinterforgeBuildsRootPath(project_root()) / "Assets" / Path(relative)).resolve()
+            testing_grounds = (cinterforgeBuildsRootPath(project_root()) / "Assets" / "TestingGrounds").resolve()
             try:
                 source.relative_to(testing_grounds)
             except ValueError as exc:

@@ -1698,10 +1698,10 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
                     try:
                         from cf.ifserver.data.world_data import set_object_asset
                         relative = str(body.get("asset_path") or "").strip().replace("\\","/")
-                        if relative.startswith("Builds/InteractiveFiction/Assets/"):
-                            relative = relative[len("Builds/InteractiveFiction/Assets/"):]
-                        if relative.startswith("<builds>/InteractiveFiction/Assets/"):
-                            relative = relative[len("<builds>/InteractiveFiction/Assets/"):]
+                        if relative.startswith("Builds/Assets/"):
+                            relative = relative[len("Builds/Assets/"):]
+                        if relative.startswith("<builds>/Assets/"):
+                            relative = relative[len("<builds>/Assets/"):]
                         stored = relative.lstrip("/") if relative else ""
                         record = set_object_asset(str(body.get("alias") or ""), str(body.get("object_id") or ""), stored)
                         payload={"ok":True,"record":record}; status=200
@@ -2315,7 +2315,7 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
         # port; no absolute filesystem path or machine-specific story root crosses
         # the presentation boundary. CIFUIState.js constructs the loopback origin and
         # keeps every asset reference relative to the /ui/ namespace.
-        # RPG/editor content assets are served directly from shared Builds/InteractiveFiction/Assets;
+        # RPG/editor content assets are served directly from shared Builds/Assets;
         # no private regression asset copies are staged beside the viewer.
 
         bootstrap_path = output_dir / "SVG" / "ifplayer_bootstrap.js"

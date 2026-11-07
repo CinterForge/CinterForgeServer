@@ -1,30 +1,48 @@
-"""Resolve the AssetMigration catalog from the authoritative IFPlayer website.
+"""Resolve the Converter-owned editable content Pack spreadsheet.
 
-The CSV is a browser-source asset, not part of cinter/ifplayer Python code.
+AssetMigration.csv is project data at <workspace>/Builds/Assets/ContentPacks,
+not website/browser source, an intermediate, or a test fixture.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+from cf.io.CinterIO import cinterforgeContentPacksRootPath
+
+
+def content_packs_root() -> Path:
+    """Resolve the authored Pack project root without creating it."""
+    return cinterforgeContentPacksRootPath().resolve()
 
 
 def asset_migration_csv() -> Path:
-    from cf.ifserver.assets.asset_management import project_root
+    """Require the authoritative CSV; do not silently fall back to a stale copy."""
+    path = content_packs_root() / "assets" / "AssetMigration.csv"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Converter Pack spreadsheet missing: {path}. "
+            "Import the project data to Builds/Assets/ContentPacks first."
+        )
+    return path
 
-    relative = Path("Code/IFPlayer/Media/content-packs/assets/AssetMigration.csv")
-    repository = project_root()
-    storage = os.environ.get("CINTERFORGE_STORAGE_ROOT", "").strip()
-    candidates = []
-    if storage:
-        candidates.append(Path(storage).expanduser() / "CinterForge/websites/dev" / relative)
-    candidates.append(repository / "Builds/CinterForge/websites/dev" / relative)
-    candidates.append(repository / "CinterForgeWebApp/static" / relative)
 
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate.resolve()
+def generate_asset_gallery() -> dict:
+    """Delegate static gallery generation to the authoritative Converter CLI."""
+    import json
+    import subprocess
+    import sys
+    from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeSiblingRepoPath
 
-    raise FileNotFoundError(
-        "IFPlayer AssetMigration.csv missing from authoritative website: "
-        + "; ".join(str(candidate) for candidate in candidates)
+    builds = cinterforgeBuildsRootPath().resolve()
+    generator = cinterforgeSiblingRepoPath("CinterForgeConverter") / "api" / "asset_gallery.py"
+    if not generator.is_file():
+        raise FileNotFoundError(f"Converter Asset Gallery generator is missing: {generator}")
+    result = subprocess.run(
+        [sys.executable, str(generator), "--builds", str(builds)],
+        text=True, capture_output=True, timeout=120, check=False,
     )
+    if result.returncode:
+        raise RuntimeError(
+            "Converter Asset Gallery failed: " + (result.stderr or result.stdout).strip()[:2000]
+        )
+    return json.loads(result.stdout)

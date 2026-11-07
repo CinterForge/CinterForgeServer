@@ -2,7 +2,7 @@
 
 Each first-class project is one directory: Builds/InteractiveFiction/Projects/<STORY-id>/{Source,Data,Story}.
 Source is editable story source, Data is editable authored WorldData/Map state, and Story is the last successful generated runtime/graph presentation.
-Generated/managed asset bytes remain exclusively under Builds/InteractiveFiction/Assets. Each story's successful runnable Play closure lives under Projects/<STORY-id>/Play. Intermediates is scratch only.
+Generated/managed asset bytes remain exclusively under Builds/Assets. Each story's successful runnable Play closure lives under Projects/<STORY-id>/Play. Intermediates is scratch only.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -439,17 +439,17 @@ def validate_asset_references(repo: Path, alias: str, *, require_present: bool =
     """Validate Project asset closure without copying generated assets into source.
 
     Authored Data stores portable CinterForge asset identities. Cloudflare owns
-    runtime bytes; the local Builds/InteractiveFiction/Assets tree is an optional
+    runtime bytes; the local Builds/Assets tree is an optional
     migration/cache source. Local presence can be reported but is not validity.
     """
     import json
     project = project_root(alias)
     data = project / "Data"
     from cf.io.CinterFileIO import cinterforgeBuildsRootPath
-    central = cinterforgeBuildsRootPath(Path(repo)) / "InteractiveFiction" / "Assets"
+    central = cinterforgeBuildsRootPath(Path(repo)) / "Assets"
     prefixes = (
-        "Builds/InteractiveFiction/Assets/",
-        "<builds>/InteractiveFiction/Assets/",
+        "Builds/Assets/",
+        "<builds>/Assets/",
     )
     references: set[str] = set()
 

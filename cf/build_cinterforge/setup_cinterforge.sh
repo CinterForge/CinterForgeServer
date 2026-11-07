@@ -274,7 +274,7 @@ if [[ "$PUSH_ASSETS" == "1" || "$PULL_ASSETS" == "1" ]]; then
 
   # Pull is the inverse explicit operation: fully stage the Cloudflare snapshot
   # first, then replace the local Assets tree. It never uploads.
-  echo "[setup] Pull Assets: Cloudflare -> local Builds/InteractiveFiction/Assets (Cloudflare authoritative)."
+  echo "[setup] Pull Assets: Cloudflare -> local Builds/Assets (Cloudflare authoritative)."
   exec python3 "${SCRIPT_DIR}/assets/shared_asset_sync.py" pull --repo-root "${REPO_ROOT}" --config "$CONFIG_PATH"
 fi
 
@@ -1114,7 +1114,7 @@ fi
 if [[ "$UPDATE_DATA" == "0" && "$UPDATE_REGISTRY" == "0" && "$UPDATE_RAGS" == "0" && "$UPDATE_CINTER" == "0" && "$GENERATE_BUILD_ASSETS" == "0" && "$GENERATE_DLCS" == "0" ]]; then
   sync_shared_assets
 else
-  echo "[setup] Shared Builds/InteractiveFiction/Assets consumer download skipped during maintainer update; existing local Assets are preserved."
+  echo "[setup] Shared Builds/Assets consumer download skipped during maintainer update; existing local Assets are preserved."
 fi
 
 retrieve_published_asset_inputs_for_update

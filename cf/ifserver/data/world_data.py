@@ -504,7 +504,7 @@ def save_editable(alias: str, datasets: dict[str, Any]) -> list[str]:
 
 
 def _assignment_token(text: str) -> str:
-    """Normalize a room/object name to the logical Builds/InteractiveFiction/Assets folder key."""
+    """Normalize a room/object name to the logical Builds/Assets folder key."""
     value = str(text or "").strip()
     previous = None
     while value != previous:
@@ -548,13 +548,13 @@ def _world_asset_reference(value: Any) -> str:
         return ""
     text = value.strip().replace("\\", "/")
     # Accept legacy machine-specific paths on read, but collapse them immediately
-    # to the portable identity after the final InteractiveFiction/Assets boundary.
+    # to the portable identity after the final Assets boundary.
     # This does not read the filesystem.
-    marker = "/InteractiveFiction/Assets/"
+    marker = "/Assets/"
     if marker in text:
         text = text.split(marker, 1)[1]
     else:
-        for prefix in ("<builds>/InteractiveFiction/Assets/", "Builds/InteractiveFiction/Assets/", "/Assets/", "Assets/"):
+        for prefix in ("<builds>/Assets/", "Builds/Assets/", "/Assets/", "Assets/"):
             if text.startswith(prefix):
                 text = text[len(prefix):]
                 break
@@ -691,7 +691,7 @@ def _reconcile_legacy_asset_provenance(payload: dict[str, Any], source_path: Pat
             current = "<unknown>"
             changed += 1
         # Normal editor/runtime asset resolution is Cloudflare-only.  Do not consult
-        # Builds/InteractiveFiction/Assets here, even for legacy provenance recovery.
+        # Builds/Assets here, even for legacy provenance recovery.
         # Legacy absolute managed references are normalized to their portable key
         # above; provenance already persisted in WorldData is retained as metadata.
 
@@ -815,8 +815,8 @@ def _reconcile_record_assets(record: dict[str, Any], *, root: Path, by_token: di
         if not path:
             stats["removed"] += 1
             return None
-        builds_prefix = "Builds/InteractiveFiction/Assets/"
-        virtual_prefix = "<builds>/InteractiveFiction/Assets/"
+        builds_prefix = "Builds/Assets/"
+        virtual_prefix = "<builds>/Assets/"
         if path.startswith(virtual_prefix):
             relative = path[len(virtual_prefix):]
         elif path.startswith(builds_prefix):
@@ -939,7 +939,7 @@ def _reconcile_record_assets(record: dict[str, Any], *, root: Path, by_token: di
 def reconcile_assignment_datasets(datasets: dict[str, dict[str, Any]], *, _asset_index=None) -> dict[str, int]:
     """Compatibility no-op: WorldData, never the local cache, owns assignments.
 
-    Older code reconciled records against Builds/InteractiveFiction/Assets and
+    Older code reconciled records against Builds/Assets and
     could auto-assign, advance, or remove collaborator-authored references.  That
     made cache state destructive.  Keep the API while making it data-preserving.
     """
@@ -1058,7 +1058,7 @@ def _asset_ref(path: str) -> str:
     value = str(path or "").strip().replace("\\", "/")
     if re.match(r"^(?:https?:|file:|blob:|data:)", value, re.I) or re.match(r"^[A-Za-z]:/", value):
         raise ValueError("managed asset path must be relative")
-    for prefix in ("<builds>/InteractiveFiction/Assets/", "Builds/InteractiveFiction/Assets/", "/Assets/", "Assets/"):
+    for prefix in ("<builds>/Assets/", "Builds/Assets/", "/Assets/", "Assets/"):
         if value.startswith(prefix):
             value = value[len(prefix):]
             break

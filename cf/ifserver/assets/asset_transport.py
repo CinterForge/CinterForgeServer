@@ -74,7 +74,7 @@ def _folder_bytes(folder: Path) -> int:
     return sum((p.stat().st_size for p in folder.rglob('*') if p.is_file()))
 
 def _build_transport_bundles(source: Path, transport: Path, *, progress: Callable[..., None] | None=None) -> dict[str, Any]:
-    """Package the complete Builds/InteractiveFiction/Assets tree exactly as it exists on disk.
+    """Package the complete Builds/Assets tree exactly as it exists on disk.
 
     The Cloudflare transport is a byte transport, not an asset-schema migration.
     It must not rewrite manifests or require per-version runtime descriptors merely
@@ -374,7 +374,7 @@ def request_asset_url(relative_path: str) -> str:
     """Resolve one bucket-independent managed asset path to its public Cloudflare URL."""
     from urllib.parse import quote
     relative = str(relative_path or '').strip().replace('\\', '/')
-    for prefix in ('<builds>/InteractiveFiction/Assets/', 'Builds/InteractiveFiction/Assets/', '/Assets/', 'Assets/'):
+    for prefix in ('<builds>/Assets/', 'Builds/Assets/', '/Assets/', 'Assets/'):
         if relative.startswith(prefix):
             relative = relative[len(prefix):]
             break
@@ -476,7 +476,7 @@ def _temporary_assets_root(root: Path):
     """Scope legacy asset-generation helpers to an isolated temp workspace.
 
     This is request/thread-local via ContextVar; normal runtime Assets never point at
-    Builds/InteractiveFiction/Assets.
+    Builds/Assets.
     """
     token = _ASSETS_ROOT_CONTEXT.set(Path(root).resolve())
     try:
@@ -978,11 +978,11 @@ def pull_official(*, destination_root: Path | None=None, progress: Callable[...,
     return {'ok': True, 'skipped': False, 'mode': 'pull', 'root': str(destination), 'added': added, 'changed': changed, 'unchanged': unchanged, 'deleted': 0, 'pending': str(pending_run) if changed else '', 'expired_pending': expired, 'uci_assets': uci_assets, 'testing_grounds': testing_grounds, 'summary': f"Pull complete: {added} file(s) added, {changed} file(s) changed. UCI library restored ({int(uci_assets.get('assets') or 0)} asset(s)); TestingGrounds restored ({int(testing_grounds.get('files') or 0)} file(s))."}
 
 def sync_official(progress: Callable[..., None] | None=None, *, reconcile_remote: bool=True) -> dict[str, Any]:
-    """Publish Builds/InteractiveFiction/Assets through one transport.
+    """Publish Builds/Assets through one transport.
 
     Interactive/collaborative callers may request the historical three-way reconcile.
     Explicit maintainer publish uses ``reconcile_remote=False``: the current local
-    Builds/InteractiveFiction/Assets tree is authoritative and is uploaded as one complete snapshot.
+    Builds/Assets tree is authoritative and is uploaded as one complete snapshot.
     """
     log(f'official-sync-start reconcile_remote={reconcile_remote}')
     root = assets_root().resolve()
@@ -1028,7 +1028,7 @@ def sync_official(progress: Callable[..., None] | None=None, *, reconcile_remote
     if progress:
         progress(state='running', phase='finalize', percent=99, message='Finalizing asset sync…')
     log(f'official-sync-complete reconcile={reconcile} upload={upload}')
-    return {'ok': True, 'skipped': False, 'reconcile': reconcile, 'transport': extracted, 'root': 'Builds/InteractiveFiction/Assets', 'library': None, 'simulated': _using_linux_cloudflare_simulation(), 'upload': upload}
+    return {'ok': True, 'skipped': False, 'reconcile': reconcile, 'transport': extracted, 'root': 'Builds/Assets', 'library': None, 'simulated': _using_linux_cloudflare_simulation(), 'upload': upload}
 
 def _cloudflare_visual_catalog(root: Path) -> dict[str, Any]:
     from cf.ifserver.assets.asset_cloudflare_catalog import build_visual_catalog
@@ -1116,7 +1116,7 @@ def sync_cloudflare_visual_assets(progress: Callable[..., None] | None=None) -> 
             percent = 5 + 90 * index // max(1, total)
             progress(state='running', phase='download', current=index, total=total, percent=percent, message=f'Checking Cloudflare Assets… {index}/{total}')
     log(f'cloudflare-assets-sync-complete catalog_files={total} downloaded={downloaded} unchanged={unchanged} preserved_local={preserved} conflicts={conflicts}')
-    return {'ok': True, 'root': 'Builds/InteractiveFiction/Assets', 'catalog_files': total, 'downloaded': downloaded, 'unchanged': unchanged, 'preserved_local': preserved, 'conflicts': conflicts}
+    return {'ok': True, 'root': 'Builds/Assets', 'catalog_files': total, 'downloaded': downloaded, 'unchanged': unchanged, 'preserved_local': preserved, 'conflicts': conflicts}
 
 def publish_official(progress: Callable[..., None] | None=None) -> dict[str, Any]:
     """Publish the authored Assets tree directly at the canonical Cloudflare ``assets/`` prefix.
@@ -1160,4 +1160,4 @@ def publish_official(progress: Callable[..., None] | None=None) -> dict[str, Any
     if progress:
         progress(state='running', phase='finalize', percent=100, message='Cloudflare Assets publish complete.')
     log(f"official-publish-complete destination={destination} files={len(snapshot)} added={int(upload.get('added') or 0)} changed={int(upload.get('changed') or 0)} deleted=0")
-    return {'ok': True, 'skipped': False, 'root': 'Builds/InteractiveFiction/Assets', 'simulated': _using_linux_cloudflare_simulation(), 'upload': upload}
+    return {'ok': True, 'skipped': False, 'root': 'Builds/Assets', 'simulated': _using_linux_cloudflare_simulation(), 'upload': upload}

@@ -2,7 +2,7 @@
 """CinterForge asset management.
 
 Normal editor/runtime asset authority is Cloudflare.  The local
-``Builds/InteractiveFiction/Assets`` tree is a Build-time authoring input only
+``Builds/Assets`` tree is a Build-time authoring input only
 (Art Department and TestingGrounds included); live Asset UI paths must not use it
 as an asset catalog or byte source.
 """
@@ -156,9 +156,9 @@ def _managed_tree_snapshot(root: Path) -> dict[str, str]:
     return result
 
 def _authoritative_tree_snapshot(root: Path) -> dict[str, str]:
-    """Snapshot the complete shared Builds/InteractiveFiction/Assets tree.
+    """Snapshot the complete shared Builds/Assets tree.
 
-    Cloudflare transport treats Builds/InteractiveFiction/Assets as one authoritative byte library.
+    Cloudflare transport treats Builds/Assets as one authoritative byte library.
     Asset manifests remain application metadata; they do not decide which files
     are allowed to travel between machines.
     """
@@ -166,7 +166,7 @@ def _authoritative_tree_snapshot(root: Path) -> dict[str, str]:
 
 
 def _overlay_authoritative_tree(source: Path, destination: Path) -> dict[str, int]:
-    """Overlay one published Builds/InteractiveFiction/Assets snapshot onto a local tree.
+    """Overlay one published Builds/Assets snapshot onto a local tree.
 
     Every published path is authoritative and is copied/updated in place. Files
     that exist only on the local machine are preserved so ordinary setup does not
@@ -197,16 +197,16 @@ def project_root() -> Path:
 
 
 def assets_root() -> Path:
-    """Return the legacy/local Assets path without materializing it.
+    """Return the shared Builds/Assets library without materializing it.
 
-    Runtime reads must never recreate Builds/InteractiveFiction/Assets. Writers own
+    Runtime reads must never recreate Builds/Assets. Writers own
     creation of the specific destination directories they need.
     """
     contextual = _ASSETS_ROOT_CONTEXT.get()
     if contextual is not None:
         return contextual
     override = os.environ.get("CINTERFORGE_ASSETS_ROOT", "").strip()
-    return Path(override).expanduser().resolve() if override else interactive_fiction_root() / "Assets"
+    return Path(override).expanduser().resolve() if override else interactive_fiction_root().parent / "Assets"
 
 
 def _log_path() -> Path:

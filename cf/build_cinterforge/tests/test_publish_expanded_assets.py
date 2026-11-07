@@ -341,7 +341,7 @@ def test_private_production_csv_allows_assets_artwork_websites_only():
             "CreativeSuite/Inspection/Sources/Artwork/GIMP.png": "art",
             "CreativeSuite/CinterForgeArtwork/CinterForgeImage/GIMP.png": "Kevin source",
             "Intermediates/Packs/PackMasters/Example.jpg": "pack art",
-            "InteractiveFiction/Assets/model.glb": "asset",
+            "Assets/model.glb": "asset",
             "Research/secret.json": "private",
             "WebApps/CinterForgeWebApp/2026/runtime/CinterRuntime.py": "not public Python",
             "CreativeSuite/Built/gimp/mac/2026/Logs/build.log": "log",
@@ -369,10 +369,10 @@ def test_private_production_csv_allows_assets_artwork_websites_only():
         )
         assert {item["path"] for item in selected} == {
             "websites/dev/index.html",
-            "InteractiveFiction/Assets/model.glb",
+            "Assets/model.glb",
         }
         assert {item["object_key"] for item in selected} == {
-            "websites/dev/index.html", "InteractiveFiction/Assets/model.glb",
+            "websites/dev/index.html", "Assets/model.glb",
         }
         assert migration.main(["builds", "production", "--repo-root", str(repo),
                                "--config", str(config), "--dry-run"]) == 0
@@ -407,7 +407,7 @@ def test_reflection_inventory_prunes_excluded_trees_without_descending_and_rejec
             "Universes/Demo/World.glb",
             "Registry/Output/zips/WIZCST.zip",
             "Registry/UCReg/RawImages/POKEMN/Full/2026/BASE/POKEMN.jpg",
-            "InteractiveFiction/Assets/story.glb", "Research/safe.txt",
+            "Assets/story.glb", "Research/safe.txt",
             "Models/Packages/ArtModel/model.safetensors",
             "Models/Packages/ArtModel/metadata.json",
             "Models/Packages/ArtModel/model.onnx",
@@ -1403,7 +1403,7 @@ def test_cloudflare_bucket_policy_dev_resources_public_content_and_no_main_site(
         "InteractiveFiction/Artwork/title.png",
     }
     public = {
-        "websites/dev/index.html", "InteractiveFiction/Assets/model.glb",
+        "websites/dev/index.html", "Assets/model.glb",
         "InteractiveFiction/Runtime/runtime.js", "InteractiveFiction/CodeOSS/editor.js",
         "InteractiveFiction/Blockbench/viewer.js",
         "CreativeSuite/Zipped/cfaudio-win-2026.zip",

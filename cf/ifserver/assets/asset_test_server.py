@@ -386,7 +386,7 @@ def _start_asset_test_server(world_path: str, addon_paths: list[str] | None = No
         canonical_assets = assets_root().resolve()
         requested_pack = str(pack_name or "").strip()
         if requested_pack:
-            packs_root = (cinterforgeBuildsRootPath() / "InteractiveFiction" / "Assets" / "MCAddons").resolve()
+            packs_root = (cinterforgeBuildsRootPath() / "Assets" / "MCAddons").resolve()
             pack_folder = (packs_root / requested_pack).resolve()
             if packs_root not in pack_folder.parents:
                 raise RuntimeError(f"Minecraft pack selection is invalid: {requested_pack}")

@@ -58,7 +58,7 @@ def resolve_ifplayer_http_path(request_target: str, publication_root: Path) -> P
         from cf.ifserver.assets.asset_management import project_root
         testing_grounds_root = (
             project_root()
-            / "Builds" / "InteractiveFiction" / "Assets" / "TestingGrounds"
+            / "Builds" / "Assets" / "TestingGrounds"
         ).resolve()
         candidate = _safe_child(testing_grounds_root, path[len("/Assets/TestingGrounds/"):])
         return candidate if candidate and candidate.is_file() else None

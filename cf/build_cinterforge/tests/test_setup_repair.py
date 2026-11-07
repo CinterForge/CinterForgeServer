@@ -48,7 +48,7 @@ def test_shell_repair_preserves_independent_build_trees_in_place(tmp_path: Path)
     pairs = [
         ("MaintainerTools", "InteractiveFiction/MaintainerTools"),
         ("ToolBundles", "InteractiveFiction/ToolBundles"),
-        ("Assets", "InteractiveFiction/Assets"),
+        ("Assets", "Assets"),
         ("Tools", "InteractiveFiction/Tools"),
     ]
     for left, right in pairs:
@@ -82,22 +82,22 @@ def test_setup_scripts_have_no_automatic_build_tree_moves() -> None:
 def test_preflight_never_copies_interactive_fiction_assets(tmp_path: Path) -> None:
     import json, zipfile
     repo = _mini_repo(tmp_path)
-    asset = repo / "Builds/InteractiveFiction/Assets/local/model.glb"
+    asset = repo / "Builds/Assets/local/model.glb"
     asset.parent.mkdir(parents=True)
     asset.write_bytes(b"local-only")
     source = repo / "CinterForgeServer/cf/ifplayer/data/reference.json"
     source.parent.mkdir(parents=True)
-    source.write_text('{"asset":"Builds/InteractiveFiction/Assets/local/model.glb"}', encoding="utf-8")
+    source.write_text('{"asset":"Builds/Assets/local/model.glb"}', encoding="utf-8")
     proc = subprocess.run(["bash", str(repo / "CinterForgeServer/cf/build_cinterforge/setup_cinterforge.sh"), "--preflight"], cwd=repo, text=True, capture_output=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    payload_assets = repo / "Builds/CinterForgePreflight/Payload/Builds/InteractiveFiction/Assets"
+    payload_assets = repo / "Builds/CinterForgePreflight/Payload/Builds/Assets"
     assert not payload_assets.exists()
     with zipfile.ZipFile(repo / "Builds/CinterForgePreflight.zip") as z:
         assert z.testzip() is None
         assert "CinterForgePreflight/BUILDS_REPORT.txt" not in z.namelist()
-        assert not any(name.startswith("CinterForgePreflight/Payload/Builds/InteractiveFiction/Assets/") for name in z.namelist())
+        assert not any(name.startswith("CinterForgePreflight/Payload/Builds/Assets/") for name in z.namelist())
         manifest=json.loads(z.read("CinterForgePreflight/PREFLIGHT_MANIFEST.json"))
-        assert not any(x["path"].startswith("InteractiveFiction/Assets/") for x in manifest["captured_files"])
+        assert not any(x["path"].startswith("Assets/") for x in manifest["captured_files"])
         assert not any("node_modules" in x["path"] or "npm-cache" in x["path"] for x in manifest["captured_files"])
 
 
@@ -140,23 +140,23 @@ def test_no_asset_reference_can_expand_preflight_payload(tmp_path: Path) -> None
     import json
     repo = _mini_repo(tmp_path)
     for name in ("source-ref.glb", "generated-ref.glb"):
-        asset = repo / "Builds/InteractiveFiction/Assets/local" / name
+        asset = repo / "Builds/Assets/local" / name
         asset.parent.mkdir(parents=True, exist_ok=True)
         asset.write_bytes(name.encode("utf-8"))
     source = repo / "CinterForgeServer/cf/ifplayer/data/reference.json"
     source.parent.mkdir(parents=True)
-    source.write_text('{"asset":"Builds/InteractiveFiction/Assets/local/source-ref.glb"}', encoding="utf-8")
+    source.write_text('{"asset":"Builds/Assets/local/source-ref.glb"}', encoding="utf-8")
     staging = repo / "Builds/InteractiveFiction/Intermediates/ProductStaging/generated.json"
     staging.parent.mkdir(parents=True)
-    staging.write_text('{"asset":"Builds/InteractiveFiction/Assets/local/generated-ref.glb"}', encoding="utf-8")
+    staging.write_text('{"asset":"Builds/Assets/local/generated-ref.glb"}', encoding="utf-8")
     proc = subprocess.run(
         ["bash", str(repo / "CinterForgeServer/cf/build_cinterforge/setup_cinterforge.sh"), "--preflight"],
         cwd=repo, text=True, capture_output=True,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     manifest = json.loads((repo / "Builds/CinterForgePreflight/PREFLIGHT_MANIFEST.json").read_text(encoding="utf-8"))
-    assert not any(row["path"].startswith("InteractiveFiction/Assets/") for row in manifest["captured_files"])
-    assert not (repo / "Builds/CinterForgePreflight/Payload/Builds/InteractiveFiction/Assets").exists()
+    assert not any(row["path"].startswith("Assets/") for row in manifest["captured_files"])
+    assert not (repo / "Builds/CinterForgePreflight/Payload/Builds/Assets").exists()
 
 
 

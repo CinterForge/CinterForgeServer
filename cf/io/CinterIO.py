@@ -73,6 +73,25 @@ def cinterforgeBuildsRootPath(repo_root=None):
     return cinterforgeWorkspaceRootPath(repo_root) / "Builds"
 
 
+def cinterforgeAssetsRootPath(repo_root=None):
+    """Authoritative shared editable asset library for IF and Converter."""
+    return cinterforgeBuildsRootPath(repo_root) / "Assets"
+
+
+def cinterforgeContentPacksRootPath(repo_root=None):
+    """Shared editable Pack project inputs under Builds/Assets/ContentPacks.
+
+    Not a repository checkout or an installed/published Pack; do not create
+    directories as a side effect of reading this path.
+    """
+    return cinterforgeAssetsRootPath(repo_root) / "ContentPacks"
+
+
+def cinterforgeConverterContentPacksRootPath(repo_root=None):
+    """Compatibility alias for callers migrating to shared Pack project data."""
+    return cinterforgeContentPacksRootPath(repo_root)
+
+
 def cinterforgeDatabasesRootPath(repo_root=None):
     return cinterforgeBuildsRootPath(repo_root) / "Databases"
 

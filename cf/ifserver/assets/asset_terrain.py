@@ -84,7 +84,7 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
         rec=records.get(rid) if isinstance(records.get(rid),dict) else None
         if semantic_id and duplicate:
             rec=dict(rec or {})
-            if not str(rec.get("asset3d") or "").startswith("Builds/InteractiveFiction/Assets/") and str(duplicate.get("asset3d") or "").startswith("Builds/InteractiveFiction/Assets/"):
+            if not str(rec.get("asset3d") or "").startswith("Builds/Assets/") and str(duplicate.get("asset3d") or "").startswith("Builds/Assets/"):
                 rec["asset3d"]=duplicate.get("asset3d")
                 rec["assets"]=list(duplicate.get("assets") or [])
             # Promotion is a one-time migration. Once a user has moved an already
@@ -96,8 +96,8 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
             records[rid]=rec; records.pop(generated_rid,None)
 
         # Once assigned to a managed asset, never overwrite/re-import it.
-        if rec and str(rec.get("asset3d") or "").startswith("Builds/InteractiveFiction/Assets/"):
-            managed=str(rec.get("asset3d") or "")[len("Builds/InteractiveFiction/Assets/"):]
+        if rec and str(rec.get("asset3d") or "").startswith("Builds/Assets/"):
+            managed=str(rec.get("asset3d") or "")[len("Builds/Assets/"):]
             if (assets_root()/managed).is_file():
                 rec=dict(rec)
                 if str(rec.get("terrain_source") or "") != "legacy_shell":
@@ -151,7 +151,7 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
                         character_animations=legacy.get("character_animations") if isinstance(legacy.get("character_animations"),dict) else None,
                         product_name=stem.replace('_',' ').title(),
                     )
-                    log(f"terrain-migration-repaired-blockify alias={alias} asset=Builds/InteractiveFiction/Assets/{managed} blockify={repaired_blockify.get('file','')}")
+                    log(f"terrain-migration-repaired-blockify alias={alias} asset=Builds/Assets/{managed} blockify={repaired_blockify.get('file','')}")
 
                 records[rid]=rec; result.append(dict(rec)); continue
         source=block_path.with_name(stem+".glb")
@@ -185,7 +185,7 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
                     log(f"terrain-migration-pruned-duplicate alias={alias} file={filename0} canonical={chosen.get('file','')}")
                 manifest["versions"]=keep; manifest["version_count"]=len(keep); manifest["last_viewed"]=str(chosen.get("file") or ""); _write_manifest(managed_folder,manifest)
             rel=(managed_folder.relative_to(assets_root())/str(chosen.get("file") or "")).as_posix()
-            log(f"terrain-migration-reused alias={alias} source={source} asset=Builds/InteractiveFiction/Assets/{rel}")
+            log(f"terrain-migration-reused alias={alias} source={source} asset=Builds/Assets/{rel}")
         else:
             saved=save_version(source_path=source,query=stem,provider="cinterforge-terrain",kind="3d",asset_id=f"{alias}:{stem}",metadata={"title":stem.replace('_',' ').title(),"terrain":True,"story_alias":alias})
             rel=str(saved["relative_path"])
@@ -202,10 +202,10 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
         current_blockify_file=str(current_blockify.get("file") or "")
         if current_blockify_file and (assets_root()/folder_rel/current_blockify_file).is_file():
             meta=current_blockify
-            log(f"terrain-migration-preserved-blockify alias={alias} asset=Builds/InteractiveFiction/Assets/{rel} blockify={current_blockify_file}")
+            log(f"terrain-migration-preserved-blockify alias={alias} asset=Builds/Assets/{rel} blockify={current_blockify_file}")
         else:
             meta=save_blockify(folder_rel,filename,width=int(legacy.get("width") or 1),height=int(legacy.get("height") or 1),depth=int(legacy.get("depth") or 1),resolution=int(legacy.get("resolution") or 16),voxels=list(legacy.get("voxels") or []),character_voxels=list(legacy.get("character_voxels") or []),character_rig=legacy.get("character_rig") if isinstance(legacy.get("character_rig"),dict) else None,character_animations=legacy.get("character_animations") if isinstance(legacy.get("character_animations"),dict) else None,product_name=stem.replace('_',' ').title())
-        asset_path="Builds/InteractiveFiction/Assets/"+rel
+        asset_path="Builds/Assets/"+rel
         if rec:
             rec=dict(rec)
             rec["asset3d"] = asset_path
@@ -355,7 +355,7 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
                     candidate_paths.append(str(assignment.get("path") or ""))
             for candidate in candidate_paths:
                 normalized = candidate.replace("\\", "/").strip().lstrip("/")
-                prefix = "Builds/InteractiveFiction/Assets/"
+                prefix = "Builds/Assets/"
                 if normalized.startswith(prefix):
                     normalized = normalized[len(prefix):]
                 resolved_uci = legacy_uci_by_path.get(normalized.casefold())
@@ -383,7 +383,7 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
         try:
             if not asset_uci and legacy_asset:
                 rel = legacy_asset
-                prefix = "Builds/InteractiveFiction/Assets/"
+                prefix = "Builds/Assets/"
                 if rel.startswith(prefix):
                     rel = rel[len(prefix):]
                 rel = rel.lstrip("/")

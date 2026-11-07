@@ -253,7 +253,7 @@ def _discover_assets(root, source_index, report):
     representations and sync metadata, without synthesizing a different identity.
     """
     selections = []
-    asset_roots = (root / "InteractiveFiction" / "Assets", root / "Assets")
+    asset_roots = (root / "Assets", root / "Assets")
     for assets in asset_roots:
         if not assets.is_dir() or assets.is_symlink():
             continue

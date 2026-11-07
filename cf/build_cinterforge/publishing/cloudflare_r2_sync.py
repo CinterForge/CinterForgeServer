@@ -290,8 +290,99 @@ def _read_config_with_provider(path: Path, provider: str) -> tuple[Path, dict, d
     raise KeyError(f"Provider '{provider}' not found. Searched: {', '.join(searched)}")
 
 
-def _load_config(path: Path, provider: str) -> dict:
-    resolved_path, cfg, out = _read_config_with_provider(path, provider)
+def _provider_names(data: dict) -> list[str]:
+    """Discover configured R2 providers without reading or logging credentials."""
+    names = set()
+    for source in (data, data.get("providers")):
+        if isinstance(source, dict):
+            names.update(name for name, value in source.items()
+                         if name.startswith("cloudflare_r2") and isinstance(value, dict))
+    return sorted(names)
+
+
+def _read_config_for_bucket(path: Path, required_bucket: str) -> tuple[Path, str, dict]:
+    """Find an existing usable R2 provider for a specific, allowed bucket.
+
+    The Companion product does not require a second copy of credentials under
+    the name cloudflare_r2_companion. Reuse a configured private-bucket provider
+    while refusing to guess a target when multiple unrelated accounts match.
+    """
+    candidates = _candidate_config_paths(path)
+    matches: list[tuple[Path, str, dict]] = []
+    found_names: set[str] = set()
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        data = json.loads(candidate.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"R2 configuration must be an object: {candidate}")
+        for name in _provider_names(data):
+            found_names.add(name)
+            cfg = _provider_from_config(data, name)
+            if cfg is None:
+                continue
+            enabled = cfg.get("enabled", cfg.get("CINTERFORGE_CLOUDFLARE_R2_JSON_ENABLED", True))
+            if enabled is False or str(enabled).strip().lower() in ("0", "false", "no", "off"):
+                continue
+            resolved = _extract_canonical_fields(cfg)
+            if (resolved.get("bucket") == required_bucket and
+                    all(resolved.get(key) for key in
+                        ("bucket", "endpoint_url", "access_key_id", "secret_access_key"))):
+                matches.append((candidate, name, resolved))
+
+    if not matches:
+        searched = ", ".join(str(p) for p in candidates)
+        providers = ", ".join(sorted(found_names)) or "(none)"
+        raise KeyError(f"No enabled, complete Cloudflare R2 provider targets bucket '{required_bucket}'. "
+                       f"Found providers: {providers}. Searched: {searched}")
+
+    # A bucket name alone does not identify an R2 account. Do not route a
+    # default upload across independently configured R2 accounts by guesswork.
+    accounts = {entry[2]["endpoint_url"].rstrip("/") for entry in matches}
+    if len(accounts) != 1:
+        providers = ", ".join(sorted({name for _, name, _ in matches}))
+        raise RuntimeError("Multiple Cloudflare R2 accounts target the required bucket "
+                           f"'{required_bucket}' ({providers}); select one with --provider")
+
+    # Prefer the product-specific provider, then the established shared USDZ
+    # provider. An explicit --provider always bypasses automatic selection.
+    for preferred in ("cloudflare_r2_companion", "cloudflare_r2_usdz"):
+        preferred_matches = [entry for entry in matches if entry[1] == preferred]
+        if preferred_matches:
+            selected = preferred_matches[0]
+            break
+    else:
+        selected = matches[0]
+    return selected
+
+
+def _load_config(path: Path, provider: str, *, required_bucket: str = "") -> dict:
+    # Backwards compatibility for Companion installs that still send the
+    # retired provider alias. This alias is *always* private-scoped, including
+    # calls from older lifecycle versions that omit --require-bucket. A missing
+    # alias may select another configured provider for that SAME bucket, but an
+    # explicitly configured alias pointing at the wrong bucket must fail.
+    legacy_companion = provider == "cloudflare_r2_companion"
+    if legacy_companion:
+        if required_bucket and required_bucket != "cdn-assets-dev":
+            raise RuntimeError("Companion R2 sync may only use private bucket cdn-assets-dev")
+        required_bucket = "cdn-assets-dev"
+    if provider == "auto":
+        if not required_bucket:
+            raise ValueError("Automatic R2 provider selection requires --require-bucket")
+        resolved_path, provider, out = _read_config_for_bucket(path, required_bucket)
+    else:
+        try:
+            resolved_path, _cfg, out = _read_config_with_provider(path, provider)
+        except KeyError as exc:
+            if not legacy_companion or "not found" not in str(exc):
+                raise
+            _log("legacy Companion provider alias absent; selecting an existing "
+                 "complete provider for private bucket cdn-assets-dev")
+            resolved_path, provider, out = _read_config_for_bucket(path, required_bucket)
+    if required_bucket and out["bucket"] != required_bucket:
+        raise RuntimeError(f"Cloudflare provider '{provider}' targets bucket '{out['bucket']}', "
+                           f"but this operation requires private bucket '{required_bucket}'")
     out["object_prefix"] = _trim_slashes(out.get("object_prefix", "assets"))
     out["endpoint_url"] = out["endpoint_url"].rstrip("/")
     _log(
@@ -900,6 +991,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("mode", choices=["upload-sync", "download-sync"])
     ap.add_argument("--config", default=str(default_config))
     ap.add_argument("--provider", default="cloudflare_r2_usdz")
+    ap.add_argument("--require-bucket", default="", help="Refuse any provider not targeting this exact R2 bucket. Required with --provider auto.")
     ap.add_argument("--local", required=True)
     ap.add_argument("--prefix", default="", help="Optional override. If omitted, uses provider object_prefix from config JSON.")
     ap.add_argument("--extension", default=".usdz")
@@ -918,7 +1010,8 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     global _VERBOSE
     _VERBOSE = bool(args.verbose)
-    cfg = _load_config(Path(args.config).expanduser(), args.provider)
+    cfg = _load_config(Path(args.config).expanduser(), args.provider,
+                       required_bucket=args.require_bucket)
     local = Path(args.local).expanduser().resolve()
     if args.mode == "upload-sync":
         if os.environ.get("CINTERFORGE_SETUP_DISABLE_UPLOADS") == "1":

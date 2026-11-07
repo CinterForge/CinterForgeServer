@@ -18,7 +18,7 @@ if str(_SERVER_ROOT) not in sys.path:
 
 from cf.io.CinterIO import cinterforgeBuildsRootPath
 
-ASSET_PREFIX = 'Builds/InteractiveFiction/Assets/'
+ASSET_PREFIX = 'Builds/Assets/'
 MAX_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024
 MAX_PAYLOAD_FILES = 100_000
 ASSET_TEXT_SUFFIXES = {'.json', '.js', '.html', '.css', '.svg', '.gltf', '.txt', '.md'}
@@ -122,7 +122,7 @@ def _safe_asset_rel(value: str) -> str | None:
 
 
 def _discover_asset_refs(repo: Path) -> set[str]:
-    pattern = re.compile(r"Builds/InteractiveFiction/Assets/([^\"'<>\\\s]+)")
+    pattern = re.compile(r"Builds/Assets/([^\"'<>\\\s]+)")
     refs: set[str] = set()
     # Input discovery must be source-authoritative. Never inspect generated Builds
     # output here: doing so makes one --update-data run expand the next preflight.
@@ -534,12 +534,12 @@ def _plan_payload(repo: Path) -> tuple[list[dict], list[str]]:
         )
 
     # Hard invariant: preflight is a build-prerequisite handoff, not a duplicate
-    # of the maintainer's InteractiveFiction/Assets authoring library.
-    forbidden = Path('InteractiveFiction/Assets')
+    # of the maintainer's Assets authoring library.
+    forbidden = Path('Assets')
     leaked = [item for item in plan if Path(item['payload_rel']) == forbidden or forbidden in Path(item['payload_rel']).parents]
     if leaked:
         paths = ', '.join(str(item['payload_rel']) for item in leaked[:10])
-        raise RuntimeError(f'preflight planner attempted to capture forbidden InteractiveFiction/Assets content: {paths}')
+        raise RuntimeError(f'preflight planner attempted to capture forbidden Assets content: {paths}')
     return plan, missing
 
 

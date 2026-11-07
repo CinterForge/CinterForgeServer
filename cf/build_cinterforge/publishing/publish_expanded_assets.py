@@ -2,7 +2,7 @@
 """One-time migration of expanded Interactive Fiction assets to canonical R2 paths.
 
 This deliberately does *not* use the historical bundle transport.  Every file below
-Builds/InteractiveFiction/Assets is published at the same relative path below the
+Builds/Assets is published at the same relative path below the
 configured R2 asset prefix (normally ``assets``).
 
 Safety contract:
@@ -661,7 +661,7 @@ def main(argv: list[str]) -> int:
         raise RuntimeError("Refusing upload because CINTERFORGE_SETUP_DISABLE_UPLOADS=1")
 
     repo_root = args.repo_root.expanduser().resolve()
-    local_root = cinterforgeBuildsRootPath(repo_root) / "InteractiveFiction" / "Assets"
+    local_root = cinterforgeBuildsRootPath(repo_root) / "Assets"
     cfg = r2._load_config(args.config.expanduser(), args.provider)
     publish_missing(cfg=cfg, local_root=local_root, prefix=args.prefix, dry_run=args.dry_run)
     return 0

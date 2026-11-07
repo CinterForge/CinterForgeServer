@@ -614,7 +614,7 @@ if ($UpdateData) {
 if (-not $UpdateData -and -not $UpdateRegistry -and -not $UpdateRags -and -not $UpdateCinter -and -not $GenerateBuildAssets -and -not $GenerateDlcs) {
   Sync-SharedAssets
 } else {
-  Write-Host "[setup] Shared Builds/InteractiveFiction/Assets consumer download skipped during maintainer update; existing local Assets are preserved."
+  Write-Host "[setup] Shared Builds/Assets consumer download skipped during maintainer update; existing local Assets are preserved."
 }
 Write-Host "[setup] === UPDATE-DATA STAGE: IF + Registry + RAG producers ==="
 Update-CinterForgeData

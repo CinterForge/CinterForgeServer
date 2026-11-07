@@ -34,7 +34,7 @@ def default_assets_root() -> Path:
     override = os.environ.get("CINTERFORGE_ASSETS_ROOT", "").strip()
     if override:
         return Path(override).expanduser().resolve()
-    return cinterforgeBuildsRootPath(project_root() / "CinterForge") / "InteractiveFiction" / "Assets"
+    return cinterforgeBuildsRootPath(project_root() / "CinterForge") / "Assets"
 
 
 def declared_files(representation: dict[str, Any]) -> list[str]:
@@ -113,7 +113,7 @@ def main() -> int:
         "--assets-root",
         type=Path,
         default=default_assets_root(),
-        help="Assets root (defaults to Builds/InteractiveFiction/Assets or CINTERFORGE_ASSETS_ROOT).",
+        help="Assets root (defaults to Builds/Assets or CINTERFORGE_ASSETS_ROOT).",
     )
     args = parser.parse_args()
 
