@@ -5,6 +5,12 @@ $ServerRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:CINTER_SERVER_ROOT = $ServerRoot
 $env:CINTER_REPO_ROOT = $ServerRoot
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$ServerRoot;$env:PYTHONPATH" } else { $ServerRoot }
+if ($CommandArgs.Count -ge 2 -and (
+    $CommandArgs[1] -in @('runtime','environment-bases') -or
+    ($CommandArgs[0] -in @('setup','build','stage','test','all','publish') -and $CommandArgs[1] -in @('mac','win','linux','all')))) {
+  & (Join-Path $ServerRoot 'cf/dispatch/Cinter.lifecycle.ps1') @CommandArgs
+  exit $LASTEXITCODE
+}
 if ($CommandArgs.Count -ge 3 -and $CommandArgs[0] -in @('setup','build','stage','test','publish','inspect','all') -and
     $CommandArgs[1] -ne 'cinterforge-os' -and $CommandArgs[2] -in @('mac','linux','win')) {
   & python (Join-Path (Split-Path -Parent $ServerRoot) 'CinterForgeOS/build/creativeSuite/command.py') @CommandArgs

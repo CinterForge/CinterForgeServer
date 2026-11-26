@@ -27,6 +27,19 @@ SCRIPT_DIR="${CINTER_REPO_ROOT:?Cinter launcher must supply repository root}"
 CINTER_SERVER_ROOT="${CINTER_SERVER_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeServer}"
 CINTER_WEBAPP_ROOT="${CINTER_WEBAPP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeWebApp}"
 CINTER_DESKTOP_ROOT="${CINTER_DESKTOP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeSteam}"
+# Server owns its own platform lifecycle. Route before legacy suite delegation.
+case "${1:-}" in
+  setup|build|stage|test|all|publish)
+    case "${2:-}" in
+      mac|win|linux|all)
+        exec python3 -B -c 'import sys; from cf.build_cinterforge.runtime.developer_runtime_bundle import server_lifecycle; sys.exit(server_lifecycle(sys.argv[1:]))' "$@" ;;
+    esac ;;
+esac
+case "${2:-}" in
+  runtime|environment-bases)
+    echo 'Retired Server target. Use ./Cinter <setup|build|stage|test|all> <mac|win|linux|all> [publish <channel>].' >&2
+    exit 64 ;;
+esac
 # All Creative Suite applications are now built by CFOS, not Server.
 # Preserve the public ./Cinter interface while delegating before any Server
 # lifecycle code creates build outputs or rewrites a recipe.

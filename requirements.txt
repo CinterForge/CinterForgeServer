@@ -227,7 +227,8 @@ hydra-core==1.3.2
 antlr4-python3-runtime==4.9.3
 timm==0.9.16
 opencv-python==4.10.0.84
-Pillow==10.4.0
+# Shared with the existing Endstone display provider and Runtime plugin.
+Pillow==11.3.0
 # SVG-to-JPEG card rendering during --update-assets
 CairoSVG==2.7.1
 pyfqmr==0.4.0

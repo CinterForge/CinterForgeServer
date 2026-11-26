@@ -22,3 +22,28 @@ this repository. The former package path `cinter/` is retired.
 For the OS image, use `CinterForgeOS/CFOS`; for conversion use
 `CinterForgeConverter/CC`; for the integrated Hugo WebApp use
 `CinterForgeWebApp/Cinter`.
+
+## Standard Server lifecycle
+
+```bash
+./Cinter setup all
+./Cinter build all
+./Cinter stage all
+./Cinter test all
+./Cinter all all publish beta
+```
+
+Use `mac`, `win`, `linux` or `all` in the platform position. Explicit standalone Publish is `./Cinter publish <platform> <channel>`. Both CinterEnv and RuntimeEnv are outputs of the same lifecycle. No application argument or separate environment/runtime target. macOS is the maintainer build host. Server-owned portable environment candidates, wheel inventories, Runtime packages, staging and lifecycle logs are under sibling `Builds/CinterForgeServer`. Shared DevTools remain in `Builds/Toolchains`. The old special targets are retired; delete `cf/runtime/lifecycle.py` if present from prior deliveries.
+
+The current implementation is partial: Setup acquires pinned interpreter archives and resolves platform-specific Python wheelhouses using the target interpreter. Build now installs the exact Setup wheel inventories offline into the target portable Python interpreters, and Stage copies and verifies those Python-only candidates. Linux candidates include the verified Cairo native closure and a generated executable `python/bin/cinter-python` (inside either environment ZIP), which resolves the installed root and supplies the bundled native loader path. Use that entrypoint with Python arguments or `-m`, not the build-time console-script shebangs. The existing Stage Test exercises that same launcher. Other native dependencies, console-script relocation, macOS/Windows native library provisioning and full environment assembly remain incomplete. Build/Stage also create the shared Endstone display candidate; incomplete phases return nonzero. Test and Publish are blocked until the actual target environments and acceptance exist. For the current Linux candidate checkpoint, invoke `./Cinter setup linux`, `./Cinter build linux`, `./Cinter stage linux`, and `./Cinter test linux` separately: the deliberate incomplete-environment exit status prevents the aggregate `all` workflow from reaching later phases. Stop if a phase fails for any other reason; no publication is authorized by a candidate check. See [deployment instructions](cf/runtime/DEPLOY.md) for standalone display prerequisites. The legacy developer virtual environment still uses its previous paths; moving that provisioning and its consumers remains outstanding. Existing working environments are not relocated in place.
+
+See [RuntimeArchitecture.md](RuntimeArchitecture.md) for the capability matrix, six-bundle chart, Creative Suite ownership, SVG and deployment architecture. See [ServerProject.md](ServerProject.md) for current status and the next task. The Creative Suite remains under CinterForgeOS; its separately built native applications consume appropriate Server environment artifacts later.
+
+
+Foreign-platform Setup consumes the independent Terminal-owned DevTools product from `Builds/Toolchains`. If missing, it downloads the verified standalone beta SDK; it never invokes its producer. Publish DevTools independently from the Terminal repository with `./Cinter all devtools publish beta`. The existing sibling Terminal source is still used for shared runner/portable-Python code, not for installing or building Terminal.
+
+### macOS native Cairo checkpoint (Drop 22)
+
+Mac ARM64 Setup now acquires Cairo from the existing Server maintainer Homebrew installation (installs the Cairo formula if absent), records the local keg versions and source hashes, collects redistribution notices, and copies the non-system ARM64 dylib closure into the existing Mac environment intermediate directory. Copied load commands use `@loader_path` and the copied libraries are ad-hoc signed. No Homebrew dependency is introduced on consumer machines. Build installs the same exact Setup wheelhouse, includes this receipted closure and generates `python/bin/cinter-python` in both Mac archives. Stage verifies the native file inventory and launcher; Test invokes the relocated pinned interpreter, renders SVG pixels and checks dyld's actual loaded image paths. Native Mac execution is not yet verified. Unresolved Mach-O references or missing notices fail closed. Font resources, other native/executable dependencies, service closure, release signing and actual publication are not completed by this checkpoint.
+
+The Linux producer is running on HOPE-DEV under Drop 20. Do not replace its producer source until Linux Build, Stage and Test have finished: the current archive verifier fingerprints the producer file. While Linux runs, `./Cinter setup mac` on the existing source can acquire Mac wheel candidates independently without using the AMD64 VM. After Linux completes, apply Drop 22 and run Mac Setup again; the verified wheel receipt is reused if unchanged. Run Mac Build, Stage, Test individually, advancing only on the known deliberate incomplete-environment guard. Do not run aggregate Publish until full target closure and acceptance are implemented.

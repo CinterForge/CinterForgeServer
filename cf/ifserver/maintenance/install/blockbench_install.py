@@ -119,7 +119,17 @@ def _sync_checkout(source: Path, *, refresh: bool, ref: str) -> str:
     return completed.stdout.strip()
 
 
-def _build_web(source: Path, *, npm_cache: Path | None = None) -> str:
+def _install_web_dependencies(source: Path, *, npm_cache: Path | None = None,
+                              native_cache: Path | None = None, offline: bool = False) -> str:
+    """Acquire/install the existing lockfile closure, separately from compilation.
+
+    Preserve the historical Linux offline-profile caller. Terminal's native
+    Setup uses its own cache; dirty Build consumes that cache offline.
+    """
+    if npm_cache is not None and native_cache is not None:
+        raise ValueError("Choose either the existing Linux profile or the native npm cache")
+    if offline and native_cache is None:
+        raise ValueError("Offline native installation requires its Setup cache")
     node_version = _command_version("node")
     if node_version and node_version[0] < 20:
         raise RuntimeError(f"Blockbench requires Node.js 20 or newer; found {'.'.join(map(str, node_version))}")
@@ -150,16 +160,43 @@ def _build_web(source: Path, *, npm_cache: Path | None = None) -> str:
         package_json.write_bytes(profile_package.read_bytes())
         lock.write_bytes(profile_lock.read_bytes())
         ci.extend(["--offline", "--os=linux", "--cpu=x64", "--cache", str(npm_cache), "--no-audit", "--no-fund"])
+    if native_cache is not None:
+        native_cache = Path(native_cache)
+        if offline and not native_cache.is_dir():
+            raise RuntimeError(f"Native offline npm cache is missing: {native_cache}")
+        ci.extend(["--cache", str(native_cache), "--no-audit", "--no-fund"])
+        if offline:
+            ci.append("--offline")
     try:
         _run_checked(ci, cwd=source)
     finally:
         if npm_cache is not None:
             package_json.write_bytes(original_package)
             lock.write_bytes(original_lock)
-    _run_checked([npm, "run", "build-web"], cwd=source)
+    return version
+
+
+def _compile_web(source: Path, *, offline: bool = False, native_cache: Path | None = None) -> None:
+    npm = shutil.which("npm")
+    if not npm:
+        raise RuntimeError("Blockbench Build requires npm")
+    command = [npm]
+    if offline:
+        command.append("--offline")
+    if native_cache is not None:
+        command.extend(["--cache", str(native_cache)])
+    # Do not let an old bundle satisfy the real compilation requirement.
     bundle = source / "dist" / "bundle.js"
+    bundle.unlink(missing_ok=True)
+    _run_checked(command + ["run", "build-web"], cwd=source)
     if not bundle.is_file() or bundle.stat().st_size <= 0:
         raise RuntimeError(f"Blockbench build did not produce {bundle}")
+
+
+def _build_web(source: Path, *, npm_cache: Path | None = None) -> str:
+    """Preserve the original callers while separating Setup and Build for Terminal."""
+    version = _install_web_dependencies(source, npm_cache=npm_cache)
+    _compile_web(source)
     return version
 
 

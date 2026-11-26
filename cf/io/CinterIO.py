@@ -49,7 +49,16 @@ def cinterforgeSiblingRepoPath(name, repo_root=None):
     """Resolve a named sibling checkout without traversing an output tree."""
     if not name or Path(name).name != name or name in (".", ".."):
         raise ValueError(f"Invalid sibling repository name: {name!r}")
-    return cinterforgeWorkspaceRootPath(repo_root) / name
+    source = cinterforgeSourceRootPath(repo_root)
+    # The Terminal-owned checkout is nested inside the shared Builds tree.
+    # Other managed dependencies are siblings of that checkout; the existing
+    # Terminal build helpers remain in the actual producer source repository.
+    # Never infer or search for a different Builds tree inside a checkout.
+    if name == "CinterForgeTerminal" and os.environ.get("CINTER_BUILDS_ROOT"):
+        builds = cinterforgeBuildsRootPath(repo_root)
+        if source.is_relative_to(builds):
+            return builds.parent / name
+    return source.parent / name
 
 
 def cinterforgeServerRootPath(repo_root=None):
@@ -69,8 +78,32 @@ def cinterforgePluginsRootPath(repo_root=None):
 
 
 def cinterforgeBuildsRootPath(repo_root=None):
-    """Shared generated-artifact root beside all source repositories."""
-    return cinterforgeWorkspaceRootPath(repo_root) / "Builds"
+    """Shared generated-artifact root; nested consumers receive it explicitly.
+
+    CINTER_BUILDS_ROOT is the existing lifecycle contract used by Terminal's
+    managed backend and CraftMaster. Never create a second Builds tree inside
+    a Terminal-managed checkout. Ordinary sibling builds retain their path.
+    """
+    source = cinterforgeSourceRootPath(repo_root)
+    configured = os.environ.get("CINTER_BUILDS_ROOT", "").strip()
+    if configured:
+        root = Path(configured).expanduser()
+        if not root.is_absolute() or root.name != "Builds" or root.is_symlink():
+            raise ValueError("CINTER_BUILDS_ROOT must identify the absolute shared Builds directory")
+        root = root.resolve()
+        if source.parent != root.parent and not source.is_relative_to(root):
+            raise ValueError("Server checkout is outside the configured Builds workspace")
+        if root.is_relative_to(source):
+            raise ValueError("Builds must not be inside the Server source checkout")
+        return root
+    if any(parent.name == "Builds" for parent in source.parents):
+        raise RuntimeError("Nested Server checkout requires CINTER_BUILDS_ROOT from its owning lifecycle")
+    return source.parent / "Builds"
+
+
+def cinterforgeServerBuildsRootPath(repo_root=None):
+    """Server-owned generated environments, runtime packages and lifecycle state."""
+    return cinterforgeBuildsRootPath(repo_root) / "CinterForgeServer"
 
 
 def cinterforgeAssetsRootPath(repo_root=None):

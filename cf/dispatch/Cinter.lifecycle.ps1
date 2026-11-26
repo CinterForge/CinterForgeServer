@@ -40,6 +40,16 @@ function Show-Usage {
 }
 
 $RepoRoot = (Resolve-Path $env:CINTER_REPO_ROOT).Path
+# Standard Server platform lifecycle must precede legacy suite dispatch.
+if ($CommandArgs.Count -ge 2 -and $CommandArgs[1] -in @('runtime','environment-bases')) {
+  [Console]::Error.WriteLine('Retired Server target. Use ./Cinter.ps1 <setup|build|stage|test|all> <mac|win|linux|all> [publish <channel>].')
+  exit 64
+}
+if ($CommandArgs.Count -ge 2 -and $CommandArgs[0] -in @('setup','build','stage','test','all','publish') -and
+    $CommandArgs[1] -in @('mac','win','linux','all')) {
+  & python -B -c 'import sys; from cf.build_cinterforge.runtime.developer_runtime_bundle import server_lifecycle; sys.exit(server_lifecycle(sys.argv[1:]))' @CommandArgs
+  exit $LASTEXITCODE
+}
 # CFOS is the sole owner of the Creative Suite application lifecycle.
 # Delegate before the Server product setup and publishing paths are examined.
 if ($CommandArgs.Count -ge 3 -and

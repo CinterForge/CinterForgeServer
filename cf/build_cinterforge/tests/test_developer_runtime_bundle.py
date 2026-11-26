@@ -1,4 +1,4 @@
-import json, tarfile
+import hashlib, json, tarfile
 from pathlib import Path
 from cf.build_cinterforge.runtime import developer_runtime_bundle as d
 
@@ -144,3 +144,1140 @@ def test_darwin_target_refuses_manifest_only_incomplete_toolchain(tmp_path):
   assert 'Inform7' in message
  else:
   raise AssertionError('Mac developer runtime publish must reject a manifest-only toolchain')
+
+
+def test_nested_server_resolves_shared_builds_and_terminal_source(tmp_path, monkeypatch):
+ from cf.io import CinterIO
+ builds = tmp_path / 'Builds'
+ source = builds / 'CinterForgeTerminal/Dependencies/Sources/CinterForgeServer'
+ (source / 'cf/io').mkdir(parents=True)
+ (source / 'cf/io/CinterIO.py').touch()
+ (source / 'CinterCore.py').touch()
+ monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
+ assert CinterIO.cinterforgeBuildsRootPath(source) == builds
+ assert CinterIO.cinterforgeServerBuildsRootPath(source) == builds / 'CinterForgeServer'
+ assert CinterIO.cinterforgeSiblingRepoPath('CinterForgeTerminal', source) == tmp_path / 'CinterForgeTerminal'
+ assert CinterIO.cinterforgeSiblingRepoPath('CinterForgeVoxel', source) == source.parent / 'CinterForgeVoxel'
+ monkeypatch.delenv('CINTER_BUILDS_ROOT')
+ with pytest.raises(RuntimeError, match='Nested Server checkout requires'):
+  CinterIO.cinterforgeBuildsRootPath(source)
+
+
+def test_server_rejects_unrelated_builds_root(tmp_path, monkeypatch):
+ from cf.io import CinterIO
+ source = tmp_path / 'workspace/CinterForgeServer'
+ (source / 'cf/io').mkdir(parents=True)
+ (source / 'cf/io/CinterIO.py').touch()
+ (source / 'CinterCore.py').touch()
+ monkeypatch.setenv('CINTER_BUILDS_ROOT', str(tmp_path / 'other/Builds'))
+ with pytest.raises(ValueError, match='outside the configured Builds workspace'):
+  CinterIO.cinterforgeBuildsRootPath(source)
+
+
+def test_shared_bedrock_pack_installer_preserves_unrelated_registrations(tmp_path):
+    import hashlib, io, runpy, zipfile
+    source = Path(__file__).resolve().parents[4] / 'cinterforge-craftmaster/data/CinterForgeBedrockAccess.py'
+    install = runpy.run_path(str(source))['install_selected_world_pack']
+    root = tmp_path / 'Server'; world = root / 'worlds' / 'Fixture'; world.mkdir(parents=True)
+    behavior = world / 'world_behavior_packs.json'; resource = world / 'world_resource_packs.json'
+    native = {'pack_id': '00000000-0000-0000-0000-000000000001', 'version': [1, 0, 0]}
+    behavior.write_text(json.dumps([native])); resource.write_text('[]')
+    ids = ['00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003']
+    addon = tmp_path / 'Fixture.mcaddon'
+    with zipfile.ZipFile(addon, 'w') as outer:
+        for ident, kind in zip(ids, ('script', 'resources')):
+            inner = io.BytesIO()
+            with zipfile.ZipFile(inner, 'w') as pack:
+                module = {'type': kind}
+                if kind == 'script':
+                    module['entry'] = 'scripts/main.js'
+                    pack.writestr('scripts/main.js', '// fixture')
+                pack.writestr('manifest.json', json.dumps({'header': {'uuid': ident, 'version': [1, 0, 0]}, 'modules': [module]}))
+            outer.writestr(kind + '.mcpack', inner.getvalue())
+    record = {'name': 'Fixture', 'bytes': addon.stat().st_size, 'sha256': hashlib.sha256(addon.read_bytes()).hexdigest()}
+    install(root, world, record, addon)
+    assert json.loads(behavior.read_text()) == [native, {'pack_id': ids[0], 'version': [1, 0, 0]}]
+    assert json.loads(resource.read_text()) == [{'pack_id': ids[1], 'version': [1, 0, 0]}]
+    assert (root / 'behavior_packs' / ('cinterforge-selected-' + record['sha256'][:12] + '-0') / 'scripts/main.js').is_file()
+    install(root, world, record, addon)
+    before = behavior.read_bytes(), resource.read_bytes()
+    with pytest.raises(RuntimeError, match='SHA-256'):
+        install(root, world, {**record, 'sha256': '0'*64}, addon)
+    assert (behavior.read_bytes(), resource.read_bytes()) == before
+    resource.write_text('{}')
+    with pytest.raises(RuntimeError, match='Invalid Bedrock pack registry'):
+        install(root, world, None)
+    assert behavior.read_bytes() == before[0]
+    resource.write_bytes(before[1])
+    install(root, world, None)
+    assert json.loads(behavior.read_text()) == [native]
+    assert json.loads(resource.read_text()) == []
+    assert json.loads((world / 'cinterforge-selected-pack.json').read_text())['name'] is None
+
+
+def test_essentials_and_testgrounds_are_independent(tmp_path):
+    import runpy
+    data = Path(__file__).resolve().parents[4] / 'cinterforge-craftmaster/data'
+    api = runpy.run_path(str(data / 'CinterForgeBedrockAccess.py'))
+    root = tmp_path / 'BDS'; world = root / 'worlds/fixture'; world.mkdir(parents=True)
+    essential = data / 'bedrock_status_bridge'; fixture = data / 'bedrock_testgrounds'
+    with pytest.raises(RuntimeError, match='Install CinterForge Essentials'):
+        api['install_testgrounds_pack'](root, world, fixture)
+    api['install_world_status_bridge'](root, world, essential)
+    registry = world / 'world_behavior_packs.json'
+    core = json.loads((essential / 'manifest.json').read_text())['header']
+    test = json.loads((fixture / 'manifest.json').read_text())['header']
+    assert core['name'] == 'CinterForge Essentials'
+    assert core['uuid'] != test['uuid']
+    assert json.loads(registry.read_text()) == [{'pack_id':core['uuid'],'version':core['version']}]
+    assert not (root / 'behavior_packs/cinterforge-testgrounds').exists()
+    assert 'function prepareTerminalWall' not in (essential / 'scripts/main.js').read_text()
+    assert 'oldChestRemoved' not in (fixture / 'scripts/main.js').read_text()
+    api['install_testgrounds_pack'](root, world, fixture)
+    before = registry.read_bytes()
+    api['install_testgrounds_pack'](root, world, fixture)
+    assert registry.read_bytes() == before
+    assert json.loads(before) == [{'pack_id':core['uuid'],'version':core['version']},
+                                  {'pack_id':test['uuid'],'version':test['version']}]
+
+
+def test_linux_cairo_acquisition_and_real_relocated_render(tmp_path):
+    """Use actual installed Debian libraries, never fake native library bytes."""
+    import inspect, io, os, platform, shutil, subprocess, sys, sysconfig, zipfile
+    if (platform.system(), platform.machine()) != ('Linux', 'x86_64'):
+        pytest.skip('requires native Linux AMD64 producer')
+    if not Path('/usr/lib/x86_64-linux-gnu/libcairo.so.2').is_file() or not all(shutil.which(x) for x in ('dpkg-query', 'readelf', 'ldd')):
+        pytest.skip('requires actual Debian Cairo packages and tools')
+    pytest.importorskip('cairosvg')
+    pytest.importorskip('PIL')
+    work = tmp_path / 'setup'; work.mkdir()
+    first = d._provision_linux_cairo(work, io.StringIO())
+    assert 'libcairo.so.2' in first['packages']
+    assert not set(first['packages']) & d._LINUX_CAIRO_ABI
+    assert d._provision_linux_cairo(work, io.StringIO()) == first
+    root = tmp_path / 'different location/python'
+    destination = root / 'native/cairo'
+    shutil.copytree(work / 'native-cairo', destination)
+    # The fixture uses the available native CPython and its installed packages;
+    # it does not claim acceptance of the pinned standalone interpreter.
+    (root / 'bin').mkdir()
+    shutil.copy2(sys.executable, root / 'bin/python')
+    d._write_linux_environment_entrypoint(root)
+    # Seal actual fixture bytes with the existing archive verifier, then use
+    # the existing extraction path to relocate them, including executable bits.
+    # This deliberately is not a production wheel inventory or acceptance receipt.
+    profile = 'RuntimeEnv'
+    data = {'inputs': {'platform': 'linux'}, 'wheels': {profile: {}}, 'native_cairo': first}
+    manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION,
+                'profile': profile, 'inputs': data['inputs'], 'wheels': {},
+                'native_cairo': first, 'producer_sha256': d._runtime_digest(Path(d.__file__)),
+                'complete_environment': False, 'entrypoint': d._LINUX_ENV_ENTRYPOINT, 'files': {}}
+    archive = tmp_path / 'fixture.zip'
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+        for member in root.rglob('*'):
+            if member.is_file():
+                relative = member.relative_to(root.parent).as_posix()
+                manifest['files'][relative] = {'sha256': d._runtime_digest(member),
+                    'size': member.stat().st_size, 'mode': member.stat().st_mode & 0o777}
+                z.write(member, relative)
+        z.writestr('manifest.json', json.dumps(manifest))
+    assert d._verify_environment_archive(archive, data, profile) == manifest
+    bad = tmp_path / 'modified.zip'
+    with zipfile.ZipFile(archive) as source, zipfile.ZipFile(bad, 'w') as target:
+        for info in source.infolist():
+            if info.filename == d._LINUX_ENV_ENTRYPOINT:
+                target.writestr(info, b'#!/bin/sh\nexit 0\n')
+            else:
+                target.writestr(info, source.read(info))
+    with pytest.raises(RuntimeError, match='Linux launcher missing or modified'):
+        d._verify_environment_archive(bad, data, profile)
+    relocated = tmp_path / 'relocated environment'
+    d._safe_extract(archive, relocated)
+    shutil.rmtree(root.parent)
+    root = relocated / 'python'
+    destination = root / 'native/cairo'
+    launcher = relocated / d._LINUX_ENV_ENTRYPOINT
+    code = inspect.getsource(d._exercise_linux_cairo) + '\nimport os, sys\nsys.path.insert(0, sys.argv.pop(2))\n_exercise_linux_cairo(sys.argv[1])\nassert sys.argv[2:] == ["argument with spaces", "--literal"]\nassert "PYTHONHOME" not in os.environ and "PYTHONPATH" not in os.environ'
+    env = dict(os.environ, LD_LIBRARY_PATH='/invalid host library path', PYTHONHOME='/invalid host python',
+               PYTHONPATH='/invalid host python modules')
+    for key in ('LD_PRELOAD', 'LD_AUDIT'):
+        env.pop(key, None)
+    result = subprocess.run([str(launcher), '-B', '-I', '-c', code, str(root), sysconfig.get_path('purelib'), 'argument with spaces', '--literal'],
+                            cwd=tmp_path, env=env, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'real SVG raster and relocated library resolution PASS' in result.stdout
+    assert launcher.stat().st_mode & 0o777 == 0o755
+    # PATH-based invocation and exact child exit status are part of the
+    # same generated launcher contract, not a separate command implementation.
+    by_path = subprocess.run(['cinter-python', '-c', 'raise SystemExit(42)'], cwd=tmp_path,
+                             env=dict(env, PATH=str(launcher.parent) + os.pathsep + env['PATH']),
+                             text=True, capture_output=True, timeout=60)
+    assert by_path.returncode == 42, by_path.stderr
+    (destination / 'lib/libcairo.so.2').unlink()
+    missing = subprocess.run([str(launcher), '-c', 'raise SystemExit(42)'], cwd=tmp_path, env=env,
+                             text=True, capture_output=True, timeout=60)
+    assert missing.returncode == 1 and 'incomplete Linux environment' in missing.stderr
+    with (work / 'native-cairo/lib/libcairo.so.2').open('ab') as stream:
+        stream.write(b'modified')
+    with pytest.raises(RuntimeError, match='native inventory mismatch'):
+        d._linux_cairo_receipt(work / 'native-cairo')
+
+
+def test_linux_wheel_resolution_selects_target_compilers_only():
+    linux = ['/builds/resolve/python/bin/python']
+    args = ['pip', 'wheel', '-r', '/builds/requirements.txt']
+    assert d._wheel_python_command(linux, args, 'linux') == [
+        'env', 'CC=gcc', 'CXX=g++', *linux, '-B', '-I', '-m', *args]
+    assert d._wheel_python_command(linux, ['ensurepip', '--upgrade'], 'linux') == [
+        *linux, '-B', '-I', '-m', 'ensurepip', '--upgrade']
+    for system, prefix in [('mac', ['/path/python']), ('win', ['wine', '/path/python.exe'])]:
+        assert d._wheel_python_command(prefix, args, system) == [
+            *prefix, '-B', '-I', '-m', *args]
+
+
+def test_wheel_scratch_cleanup_retries_and_preserves_primary_failure(tmp_path, monkeypatch):
+    import errno
+    import shutil
+    original_rmtree = shutil.rmtree
+    monkeypatch.setattr(d.time, 'sleep', lambda seconds: None)
+    calls = []
+    def transient(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError(errno.ENOTEMPTY, 'directory not empty')
+        original_rmtree(path)
+    monkeypatch.setattr(d.shutil, 'rmtree', transient)
+    with d._environment_scratch(tmp_path, lambda msg: None, prefix='resolve-', label='Wheel resolution') as scratch:
+        (scratch / 'example').write_text('data')
+    assert len(calls) == 2
+    assert not scratch.exists()
+
+    def persistent(path):
+        raise OSError(errno.ENOTEMPTY, 'directory not empty')
+    monkeypatch.setattr(d.shutil, 'rmtree', persistent)
+    messages = []
+    with pytest.raises(RuntimeError, match='compiler failed') as error:
+        with d._environment_scratch(tmp_path, messages.append, prefix='resolve-', label='Wheel resolution'):
+            raise RuntimeError('compiler failed')
+    assert 'cleanup also failed' in messages[0]
+    assert 'cleanup also failed' in error.value.__notes__[0]
+    with pytest.raises(OSError, match='directory not empty'):
+        with d._environment_scratch(tmp_path, messages.append, prefix='resolve-', label='Wheel resolution'):
+            pass
+    monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
+
+
+def test_environment_lock_accepts_legacy_dotted_wheel_names():
+    wheels = {
+        'discord.py-2.4.0-py3-none-any.whl': 'a' * 64,
+        'CairoSVG-2.7.1-py3-none-any.whl': 'b' * 64,
+        'torch-2.4.1+cu121-cp311-cp311-linux_x86_64.whl': 'c' * 64,
+        'Example__Name-1.0-1-py3-none-any.whl': 'd' * 64,
+    }
+    original = wheels.copy()
+    assert set(d._environment_lock(wheels).splitlines()) == {
+        'discord-py==2.4.0 --hash=sha256:' + 'a' * 64,
+        'cairosvg==2.7.1 --hash=sha256:' + 'b' * 64,
+        'torch==2.4.1+cu121 --hash=sha256:' + 'c' * 64,
+        'example-name==1.0 --hash=sha256:' + 'd' * 64,
+    }
+    assert wheels == original
+
+
+def test_environment_lock_rejects_duplicate_normalized_identity_and_bad_inputs():
+    with pytest.raises(RuntimeError, match='Multiple resolved wheels for distribution: discord-py'):
+        d._environment_lock({'discord.py-2.4.0-py3-none-any.whl': 'a' * 64,
+                             'Discord_Py-2.4.0-py3-none-any.whl': 'b' * 64})
+    for name in ('../discord.py-2.4.0-py3-none-any.whl',
+                 'discord.py-2.4.0-py3-none-any',
+                 'discord/py-2.4.0-py3-none-any.whl'):
+        with pytest.raises(RuntimeError, match='Invalid wheel filename'):
+            d._environment_lock({name: 'a' * 64})
+    with pytest.raises(RuntimeError, match='Invalid wheel digest'):
+        d._environment_lock({'discord.py-2.4.0-py3-none-any.whl': 'invalid'})
+
+
+def test_mac_cairo_receipt_and_launcher(tmp_path):
+    """Exercise receipt/launcher validation only; these are not Mach-O files."""
+    import hashlib, subprocess, os, zipfile
+    root = tmp_path / 'mac setup'; lib = root / 'lib'; lib.mkdir(parents=True)
+    notice = root / 'licenses/cairo/1.18.4/COPYING'; notice.parent.mkdir(parents=True)
+    notice.write_text('fixture notice')
+    library = lib / 'libcairo.2.dylib'; library.write_bytes(b'fixture, not a Mach-O')
+    data = {'schema': 'cinterforge.mac-cairo.v1', 'platform': 'mac', 'arch': 'arm64',
+            'packages': {library.name: {'formula': 'cairo', 'version': '1.18.4', 'source_sha256': 'a'*64}},
+            'files': {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in (notice, library)}}
+    (root / 'receipt.json').write_text(json.dumps(data))
+    assert d._mac_cairo_receipt(root) == data
+    python = tmp_path / 'candidate/python'; (python / 'bin').mkdir(parents=True)
+    import shutil
+    shutil.copytree(root, python / 'native/cairo')
+    exe = python / 'bin/python'
+    exe.write_text('#!/bin/sh\nprintf "%s\\n" "$DYLD_LIBRARY_PATH" "$1"\nexit 42\n'); exe.chmod(0o755)
+    d._write_mac_environment_entrypoint(python)
+    launcher = python.parent / d._LINUX_ENV_ENTRYPOINT
+    if os.name != 'nt' and __import__('platform').system() != 'Darwin':
+        # macOS SIP can strip loader environment variables when executing the
+        # system shell; real macOS acceptance must use the actual CPython binary.
+        result = subprocess.run([str(launcher), 'argument with spaces'], env=dict(os.environ, DYLD_LIBRARY_PATH='/bad'), capture_output=True, text=True)
+        assert result.returncode == 42
+        assert result.stdout.splitlines() == [str(python / 'native/cairo/lib'), 'argument with spaces']
+    profile = 'RuntimeEnv'
+    inputs = {'platform':'mac'}
+    receipt = {'inputs': inputs, 'wheels': {profile: {}}, 'native_cairo': data}
+    manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
+                'inputs': inputs, 'wheels': {}, 'native_cairo': data, 'producer_sha256': d._runtime_digest(Path(d.__file__)),
+                'complete_environment': False, 'entrypoint': d._LINUX_ENV_ENTRYPOINT, 'files': {}}
+    archive = tmp_path / 'fixture.zip'
+    with zipfile.ZipFile(archive, 'w') as z:
+        for p in python.rglob('*'):
+            if p.is_file():
+                name = p.relative_to(python.parent).as_posix()
+                manifest['files'][name] = {'sha256': d._runtime_digest(p), 'size': p.stat().st_size, 'mode': p.stat().st_mode & 0o777}
+                z.write(p, name)
+        z.writestr('manifest.json', json.dumps(manifest))
+    assert d._verify_environment_archive(archive, receipt, profile) == manifest
+    library.write_bytes(b'changed')
+    with pytest.raises(RuntimeError, match='Mac Cairo native inventory mismatch'):
+        d._mac_cairo_receipt(root)
+
+
+def test_mac_cairo_acquisition_requires_native_arm64(tmp_path, monkeypatch):
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
+    with pytest.raises(RuntimeError, match='requires native macOS ARM64'):
+        d._collect_mac_cairo(tmp_path / 'native-cairo')
+
+
+def test_mac_cairo_runpath_resolution(tmp_path, monkeypatch):
+    loader = tmp_path / 'Cellar/brotli/1.2/lib/libbrotlidec.1.dylib'
+    loader.parent.mkdir(parents=True)
+    local = loader.parent / 'libbrotlicommon.1.dylib'; local.touch()
+    inherited = tmp_path / 'opt/other/lib'; inherited.mkdir(parents=True)
+    (inherited / local.name).touch()
+    (inherited / 'libparent.1.dylib').touch()
+    output = f'''{loader}:
+Load command 0
+          cmd LC_ID_DYLIB
+      cmdsize 64
+         name @rpath/libbrotlidec.1.dylib (offset 24)
+Load command 1
+          cmd LC_RPATH
+      cmdsize 32
+         path @loader_path (offset 12)
+Load command 2
+          cmd LC_RPATH
+      cmdsize 64
+         path {inherited} (offset 12)
+Load command 3
+          cmd LC_RPATH
+      cmdsize 32
+         path @executable_path/../lib (offset 12)
+'''
+    def otool(args, **kwargs):
+        assert args == ['/usr/bin/otool', '-l', str(loader)]
+        return output
+    monkeypatch.setattr(d.subprocess, 'check_output', otool)
+    roots = d._mac_cairo_runpaths(loader)
+    assert roots == (loader.parent, inherited)
+    assert d._resolve_mac_cairo_dependency('@rpath/' + local.name, loader, roots) == local
+    assert d._resolve_mac_cairo_dependency('@rpath/libparent.1.dylib', loader, roots) == inherited / 'libparent.1.dylib'
+    assert d._resolve_mac_cairo_dependency('@loader_path/' + local.name, loader, roots) == local
+    assert d._resolve_mac_cairo_dependency(str(local), loader, roots) == local
+    with pytest.raises(RuntimeError, match='searched:'):
+        d._resolve_mac_cairo_dependency('@rpath/libmissing.dylib', loader, roots)
+    with pytest.raises(RuntimeError, match='Unresolved Mac Cairo dependency'):
+        d._resolve_mac_cairo_dependency('@executable_path/libmissing.dylib', loader, roots)
+
+
+def test_mac_cairo_collector_follows_inherited_rpath(tmp_path, monkeypatch):
+    """Mock Mach-O tools, exercise actual recursive collection and receipts."""
+    cellar = tmp_path / 'Cellar'
+    cairo = cellar / 'cairo/1/lib/libcairo.2.dylib'
+    decoder = cellar / 'brotli/1/lib/libbrotlidec.1.dylib'
+    common = decoder.parent / 'libbrotlicommon.1.dylib'
+    for path in (cairo, decoder, common):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(path.name.encode())
+        (path.parent.parent / 'LICENSE').write_text('fixture license')
+    brew = tmp_path / 'brew'; brew.touch()
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d.shutil, 'which', lambda name: str(brew))
+    def check_output(args, **kwargs):
+        if args[0] == str(brew):
+            return str(cellar if args[1] == '--cellar' else cairo.parent.parent)
+        assert args[:2] == ('/usr/bin/lipo', '-archs')
+        return 'arm64'
+    monkeypatch.setattr(d.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(d, '_mac_cairo_runpaths', lambda p: (decoder.parent,) if p == cairo else ())
+    original = {cairo: ['@rpath/' + decoder.name], decoder: ['@rpath/' + common.name], common: ['/usr/lib/libSystem.B.dylib']}
+    relocated = {}
+    def run(args, **kwargs):
+        if args[0] == '/usr/bin/install_name_tool':
+            relocated[Path(args[-1])] = [args[i+2] for i, value in enumerate(args) if value == '-change']
+    monkeypatch.setattr(d.subprocess, 'run', run)
+    monkeypatch.setattr(d, '_mac_cairo_dependencies', lambda path: original[path] if path in original else relocated[path])
+    dest = tmp_path / 'native-cairo'
+    d._collect_mac_cairo(dest)
+    assert set(d._mac_cairo_receipt(dest)['packages']) == {p.name for p in original}
+    assert relocated[dest / 'lib' / decoder.name] == ['@loader_path/' + common.name]
+
+
+def test_mac_llama_policy_is_targeted_and_receipted(tmp_path):
+    args = ['pip', 'wheel', '--no-deps', 'llama-cpp-python==0.3.19']
+    prefix = ['/path/python']
+    command = d._wheel_python_command(prefix, args, 'mac', mac_llama=True)
+    assert command == [
+        'env', 'CMAKE_ARGS=-DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF',
+        *prefix, '-B', '-I', '-m', *args]
+    assert d._wheel_python_command(prefix, args, 'mac') == [
+        *prefix, '-B', '-I', '-m', *args]
+    with pytest.raises(RuntimeError):
+        d._wheel_python_command(prefix, args, 'linux', mac_llama=True)
+    requirements = (d._SERVER_ROOT / 'requirements.txt').read_text()
+    assert d._mac_llama_requirement(requirements) == 'llama-cpp-python==0.3.19'
+    for invalid in ('llama-cpp-python>=0.3.19', 'llama-cpp-python==0.3.19\nllama-cpp-python==0.3.20'):
+        with pytest.raises(RuntimeError):
+            d._mac_llama_requirement(invalid)
+    producer = tmp_path / 'producer.py'
+    producer.write_text('producer')
+    common = {'sha256': 'hash', 'arch': 'arm64', 'python': '3.11.18'}
+    assert d._environment_inputs(dict(common, platform='mac'), producer, requirements)['llama_cpp_cmake_args'] == d._MAC_LLAMA_CMAKE_ARGS
+    assert 'llama_cpp_cmake_args' not in d._environment_inputs(dict(common, platform='linux', arch='x64'), producer, requirements)
+
+
+def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeypatch):
+    import errno
+    original_rmtree = d.shutil.rmtree
+    messages, calls = [], []
+    monkeypatch.setattr(d.time, 'sleep', lambda seconds: None)
+    def persistent(path):
+        calls.append(path)
+        raise OSError(errno.ENOTEMPTY, 'directory not empty')
+    monkeypatch.setattr(d.shutil, 'rmtree', persistent)
+    output = tmp_path / 'CinterEnv.zip'
+    with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build CinterEnv',
+                                completed_cleanup_warning=True) as scratch:
+        candidate = scratch / output.name
+        candidate.write_bytes(b'sealed fixture')
+        candidate.replace(output)
+    assert output.read_bytes() == b'sealed fixture'
+    assert len(calls) == 4 and scratch.exists()
+    assert 'scratch cleanup deferred' in messages[0] and str(scratch) in messages[0]
+    with pytest.raises(RuntimeError, match='sealing failed') as error:
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build RuntimeEnv',
+                                    completed_cleanup_warning=True):
+            raise RuntimeError('sealing failed')
+    assert 'cleanup also failed' in error.value.__notes__[0]
+    def denied(path):
+        raise OSError(errno.EACCES, 'permission denied')
+    monkeypatch.setattr(d.shutil, 'rmtree', denied)
+    with pytest.raises(OSError, match='permission denied'):
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build',
+                                    completed_cleanup_warning=True):
+            pass
+    monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
+
+
+@pytest.mark.parametrize('previous_producer', [
+    'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
+    'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
+])
+def test_build_reuses_verified_prior_candidate_and_assembles_remaining_profile(tmp_path, monkeypatch, previous_producer):
+    import io
+    import errno
+    import zipfile
+    root = tmp_path / 'output'
+    work = tmp_path / 'work'; work.mkdir()
+    profile = 'CinterEnv'
+    previous = d._environment_archive(root, 'mac', 'arm64', profile)
+    previous.parent.mkdir(parents=True)
+    # Offline assembly control-flow fixture: tiny stand-in executable bytes,
+    # not a claim of target Python installation or native acceptance.
+    data = {'inputs': {'platform': 'mac', 'arch': 'arm64'},
+            'wheels': {'CinterEnv': {}, 'RuntimeEnv': {}}}
+    exe = tmp_path / 'fixture-exe'; exe.write_bytes(b'fixture interpreter'); exe.chmod(0o755)
+    manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
+                'inputs': data['inputs'], 'wheels': {}, 'producer_sha256': previous_producer,
+                'complete_environment': False, 'files': {'python/bin/python': {
+                    'sha256': d._runtime_digest(exe), 'size': exe.stat().st_size, 'mode': 0o755}}}
+    def seal(path, metadata, content=exe):
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.write(content, 'python/bin/python')
+            archive.writestr('manifest.json', json.dumps(metadata))
+    seal(previous, manifest)
+    assert d._verify_environment_archive(previous, data, profile) == manifest
+    checksum = d._runtime_digest(previous)
+    invalid = tmp_path / 'invalid.zip'
+    seal(invalid, dict(manifest, producer_sha256='0'*64))
+    with pytest.raises(RuntimeError, match='producer_sha256'):
+        d._verify_environment_archive(invalid, data, profile)
+    seal(invalid, dict(manifest, inputs={'platform': 'linux'}))
+    with pytest.raises(RuntimeError, match='inputs'):
+        d._verify_environment_archive(invalid, data, profile)
+    corrupt = tmp_path / 'corrupt'; corrupt.write_bytes(b'corrupt interpreter'); corrupt.chmod(0o755)
+    seal(invalid, manifest, corrupt)
+    with pytest.raises(RuntimeError, match='member SHA mismatch'):
+        d._verify_environment_archive(invalid, data, profile)
+    commands = []
+    def extract(_, python):
+        target = python / 'bin/python'; target.parent.mkdir(parents=True)
+        d.shutil.copy2(exe, target)
+    api = {'_extract_portable': extract, '_binary': lambda python, system: python / 'bin/python'}
+    class InstallFixture:
+        def __init__(self, command, **kwargs):
+            commands.append(command); self.stdout = io.StringIO('fixture install\n')
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def wait(self): return 0
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path / name)
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *target: (api, {'path': exe}, work, data))
+    monkeypatch.setattr(d.subprocess, 'Popen', InstallFixture)
+    monkeypatch.setattr(d.time, 'sleep', lambda seconds: None)
+    original_rmtree = d.shutil.rmtree
+    def busy(path):
+        if Path(path).name.startswith('assemble-'):
+            raise OSError(errno.ENOTEMPTY, 'directory not empty')
+        return original_rmtree(path)
+    monkeypatch.setattr(d.shutil, 'rmtree', busy)
+    log = io.StringIO()
+    d._build_environments(root, 'mac', log)
+    assert d._runtime_digest(previous) == checksum
+    assert len(commands) == 2 and 'ensurepip' in commands[0] and 'pip' in commands[1]
+    runtime = d._environment_archive(root, 'mac', 'arm64', 'RuntimeEnv')
+    assert d._verify_environment_archive(runtime, data, 'RuntimeEnv')['producer_sha256'] == d._runtime_digest(Path(d.__file__))
+    assert 'Reusing verified Python environment candidate' in log.getvalue()
+    assert 'scratch cleanup deferred' in log.getvalue()
+    d._stage_environments(root, 'mac', lambda msg: None)
+    assert d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile)) == checksum
+    monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
+
+
+def test_mac_ocr_collection_and_archive_upgrade(tmp_path, monkeypatch):
+    """Exercise real collector/receipt/reseal logic with explicit Mach-O tool fixtures."""
+    import io, os, zipfile
+    cellar = tmp_path / 'Cellar'
+    keg = cellar / 'tesseract/5.5.3'
+    executable = keg / 'bin/tesseract'
+    model = keg / 'share/tessdata/eng.traineddata'
+    library = cellar / 'leptonica/1/lib/libleptonica.6.dylib'
+    for path in (executable, model, model.parent / 'osd.traineddata', model.parent / 'configs/tsv', library):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(path.name.encode())
+    (keg / 'LICENSE').write_text('fixture notice')
+    (library.parent.parent / 'leptonica-license.txt').write_text('fixture Leptonica notice')
+    brew = tmp_path / 'brew'; brew.touch()
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d.shutil, 'which', lambda name: str(brew))
+    def check_output(args, **kwargs):
+        if args[0] == str(brew):
+            return str(cellar if args[1] == '--cellar' else keg)
+        assert args[:2] == ('/usr/bin/lipo', '-archs')
+        return 'arm64'
+    monkeypatch.setattr(d.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(d, '_mac_cairo_runpaths', lambda p, *args: (library.parent,) if p == executable else ())
+    original = {executable: ['@rpath/' + library.name], library: ['/usr/lib/libSystem.B.dylib']}
+    relocated = {}
+    def run(args, **kwargs):
+        if args[0] == '/usr/bin/install_name_tool':
+            relocated[Path(args[-1])] = [args[i+2] for i, value in enumerate(args) if value == '-change']
+    monkeypatch.setattr(d.subprocess, 'run', run)
+    monkeypatch.setattr(d, '_mac_cairo_dependencies', lambda path, **kwargs: original[path] if path in original else relocated[path])
+    work = tmp_path / 'work'; work.mkdir()
+    ocr = work / 'native-ocr'
+    d._collect_mac_cairo(ocr, ocr=True)
+    native_ocr = d._mac_cairo_receipt(ocr, ocr=True)
+    assert set(native_ocr['packages']) == {'tesseract', 'eng.traineddata', 'osd.traineddata', 'configs/tsv', library.name}
+    assert relocated[ocr / 'libexec/tesseract'] == ['@loader_path/../lib/' + library.name]
+    assert (ocr / 'tessdata/eng.traineddata').read_bytes() == model.read_bytes()
+    assert (ocr / 'bin/tesseract').read_bytes() == d._MAC_OCR_WRAPPER
+    notice = 'licenses/leptonica/1/leptonica-license.txt'
+    assert native_ocr['files'][notice] == d._runtime_digest(library.parent.parent / 'leptonica-license.txt')
+    # Existing verified Cairo-only archive: preserve each installed member
+    # exactly, except the authored launcher which must expose OCR.
+    native = work / 'native-cairo'; (native / 'lib').mkdir(parents=True)
+    (native / 'lib/libcairo.2.dylib').write_bytes(b'fixture Cairo')
+    notice = native / 'licenses/cairo/1/LICENSE'; notice.parent.mkdir(parents=True); notice.write_text('fixture')
+    cairo = {'schema': 'cinterforge.mac-cairo.v1', 'platform': 'mac', 'arch': 'arm64',
+             'packages': {'libcairo.2.dylib': {'formula': 'cairo', 'version': '1', 'source_sha256': 'a'*64}},
+             'files': {p.relative_to(native).as_posix(): d._runtime_digest(p) for p in native.rglob('*') if p.is_file()}}
+    (native / 'receipt.json').write_text(json.dumps(cairo))
+    wheel = work / 'CinterEnv/matplotlib-3.11.2-cp311-cp311-macosx_11_0_arm64.whl'
+    wheel.parent.mkdir()
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        for name in ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf', 'DejaVuSerif.ttf', 'DejaVuSansMono.ttf', 'LICENSE_DEJAVU'):
+            archive.writestr('matplotlib/mpl-data/fonts/ttf/' + name, b'fixture ' + name.encode())
+        archive.writestr('matplotlib/mpl-data/fonts/ttf/LICENSE_STIX', b'not selected')
+    data = {'inputs': {'platform': 'mac', 'arch': 'arm64'},
+            'wheels': {'CinterEnv': {wheel.name: d._runtime_digest(wheel)}, 'RuntimeEnv': {}},
+            'native_cairo': cairo, 'native_ocr': native_ocr}
+    base = {k: v for k, v in data.items() if k != 'native_ocr'}
+    root = tmp_path / 'output'
+    tree = tmp_path / 'old/python'; (tree / 'bin').mkdir(parents=True)
+    exe = tree / 'bin/python'; exe.write_bytes(b'fixture interpreter'); exe.chmod(0o755)
+    d.shutil.copytree(native, tree / 'native/cairo')
+    d._write_mac_environment_entrypoint(tree)
+    before = {}
+    for profile in d._ENVIRONMENT_PROFILES:
+        output = d._environment_archive(root, 'mac', 'arm64', profile)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
+                    'inputs': data['inputs'], 'wheels': data['wheels'][profile], 'producer_sha256': '1059e2f4d9493f6e508d9914e714d5ac22bf887a74886e81b977498e00376c2c',
+                    'complete_environment': False, 'native_cairo': cairo, 'entrypoint': d._LINUX_ENV_ENTRYPOINT, 'files': {}}
+        with zipfile.ZipFile(output, 'w') as archive:
+            for path in tree.rglob('*'):
+                if path.is_file():
+                    name = path.relative_to(tree.parent).as_posix()
+                    manifest['files'][name] = {'sha256': d._runtime_digest(path), 'size': path.stat().st_size, 'mode': path.stat().st_mode & 0o777}
+                    archive.write(path, name)
+            archive.writestr('manifest.json', json.dumps(manifest))
+        before[profile] = d._verify_environment_archive(output, base, profile)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path / name)
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *target: ({}, {}, work, data))
+    def unexpected(*args, **kwargs):
+        pytest.fail('must not install Python again')
+    monkeypatch.setattr(d.subprocess, 'Popen', unexpected)
+    log = io.StringIO()
+    d._build_environments(root, 'mac', log)
+    assert log.getvalue().count('Reusing verified installed Python tree and adding Mac OCR') == 2
+    d._stage_environments(root, 'mac', lambda msg: None)
+    for profile in d._ENVIRONMENT_PROFILES:
+        path = d._environment_archive(root, 'mac', 'arm64', profile)
+        manifest = d._verify_environment_archive(path, data, profile)
+        assert manifest['native_ocr'] == native_ocr
+        for name, entry in before[profile]['files'].items():
+            if name != d._LINUX_ENV_ENTRYPOINT:
+                assert manifest['files'][name] == entry
+        assert manifest['files'][d._LINUX_ENV_ENTRYPOINT] != before[profile]['files'][d._LINUX_ENV_ENTRYPOINT]
+        assert d._runtime_digest(path) == d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile))
+    # Upgrade the now-verified OCR archives with the actual receipted wheel
+    # subset. The previous interpreter, Cairo and OCR bytes must not change.
+    before_fonts = {profile: d._verify_environment_archive(d._environment_archive(root, 'mac', 'arm64', profile), data, profile)
+                    for profile in d._ENVIRONMENT_PROFILES}
+    receipt, payload = d._mac_font_payload(work, data['wheels']['CinterEnv'])
+    assert set(payload) == {'fonts.conf', 'faces/DejaVuSans.ttf', 'faces/DejaVuSans-Bold.ttf',
+                            'faces/DejaVuSerif.ttf', 'faces/DejaVuSansMono.ttf', 'licenses/LICENSE_DEJAVU'}
+    data['native_fonts'] = receipt
+    d._build_environments(root, 'mac', log)
+    assert log.getvalue().count('Reusing verified installed Python tree and adding Mac fonts') == 2
+    d._stage_environments(root, 'mac', lambda msg: None)
+    for profile in d._ENVIRONMENT_PROFILES:
+        path = d._environment_archive(root, 'mac', 'arm64', profile)
+        manifest = d._verify_environment_archive(path, data, profile)
+        assert manifest['native_fonts'] == receipt
+        for name, entry in before_fonts[profile]['files'].items():
+            if name != d._LINUX_ENV_ENTRYPOINT:
+                assert manifest['files'][name] == entry
+        with zipfile.ZipFile(path) as archive:
+            assert archive.read(d._LINUX_ENV_ENTRYPOINT) == d._MAC_FONT_ENV_LAUNCHER
+            for name, content in payload.items():
+                assert archive.read('python/native/fonts/' + name) == content
+        assert d._runtime_digest(path) == d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile))
+    # The native relocation recipe upgrades an already verified fonts archive
+    # without touching its acquired wheelhouse or reinstalling Python.
+    before_relocation = {profile: d._verify_environment_archive(d._environment_archive(root, 'mac', 'arm64', profile), data, profile)
+                         for profile in d._ENVIRONMENT_PROFILES}
+    data['mac_native_relocation'] = True
+    d._build_environments(root, 'mac', log)
+    assert log.getvalue().count('Reusing verified installed Python tree and adding Mac native path relocation') == 2
+    d._stage_environments(root, 'mac', lambda msg: None)
+    for profile in d._ENVIRONMENT_PROFILES:
+        output = d._environment_archive(root, 'mac', 'arm64', profile)
+        manifest = d._verify_environment_archive(output, data, profile)
+        assert manifest['files'] == before_relocation[profile]['files']
+        assert manifest['mac_native_relocation'] == {'schema': d._MAC_RELOCATION_SCHEMA, 'files': {}}
+        assert d._runtime_digest(output) == d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile))
+    # Extend the already sealed v1 CinterEnv receipt; leave the verified
+    # RuntimeEnv archive byte-identical and avoid installing packages again.
+    old_cinter = d._environment_archive(root, 'mac', 'arm64', 'CinterEnv')
+    old_runtime = d._environment_archive(root, 'mac', 'arm64', 'RuntimeEnv')
+    runtime_sha = d._runtime_digest(old_runtime)
+    data['mac_native_relocation_extended'] = True
+    with pytest.raises(RuntimeError, match='relocation receipt missing'):
+        d._verify_environment_archive(old_cinter, data, 'CinterEnv')
+    d._build_environments(root, 'mac', log)
+    assert 'Reusing verified installed Python tree and adding Mac extended native path relocation' in log.getvalue()
+    assert d._verify_environment_archive(old_cinter, data, 'CinterEnv')['mac_native_relocation']['schema'] == d._MAC_RELOCATION_EXTENDED_SCHEMA
+    assert d._runtime_digest(old_runtime) == runtime_sha
+    d._stage_environments(root, 'mac', lambda msg: None)
+    assert d._runtime_digest(old_cinter) == d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', 'CinterEnv'))
+    with pytest.raises(RuntimeError, match='source wheel SHA-256 mismatch'):
+        d._mac_font_payload(work, {wheel.name: 'a'*64})
+    (ocr / 'tessdata/eng.traineddata').write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError, match='Mac OCR native inventory mismatch'):
+        d._mac_cairo_receipt(ocr, ocr=True)
+
+
+def test_mac_leptonica_missing_notice_recovery(tmp_path, monkeypatch):
+    """Recover only the exact installed formula source; fail on corrupt or wrong-version source."""
+    import io, tarfile
+    keg = tmp_path / 'Cellar/leptonica/1.87.0_1'
+    recipe = keg / '.brew/leptonica.rb'; recipe.parent.mkdir(parents=True)
+    source = tmp_path / 'source.tar.gz'
+    notice = b'fixture upstream license text'
+    member = 'leptonica-1.87.0/leptonica-license.txt'
+    with tarfile.open(source, 'w:gz') as archive:
+        entry = tarfile.TarInfo(member); entry.size = len(notice)
+        archive.addfile(entry, io.BytesIO(notice))
+    url = 'https://github.com/DanBloomberg/leptonica/releases/download/1.87.0/leptonica-1.87.0.tar.gz'
+    digest = d._runtime_digest(source)
+    recipe.write_text(f'class Leptonica < Formula\n  url "{url}"\n  sha256 "{digest}"\nend\n')
+    calls = []
+    def retrieve(actual_url, dest):
+        calls.append(actual_url)
+        d.shutil.copy2(source, dest)
+    monkeypatch.setattr(d.urllib.request, 'urlretrieve', retrieve)
+    destination = tmp_path / 'native-ocr/licenses/leptonica/1.87.0_1'
+    copied = d._recover_mac_leptonica_notice(keg, destination)
+    assert calls == [url] and copied.read_bytes() == notice
+    assert json.loads((destination / 'source.json').read_text()) == {
+        'url': url, 'sha256': digest, 'installed_formula_sha256': d._runtime_digest(recipe), 'member': member}
+    source.write_bytes(b'corrupt source')
+    with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
+        d._recover_mac_leptonica_notice(keg, destination)
+    assert copied.read_bytes() == notice
+    recipe.write_text(recipe.read_text().replace('1.87.0', '1.88.0'))
+    with pytest.raises(RuntimeError, match='URL/SHA-256 mismatch'):
+        d._recover_mac_leptonica_notice(keg, destination)
+    recipe.unlink()
+    with pytest.raises(RuntimeError, match='installed formula provenance'):
+        d._recover_mac_leptonica_notice(keg, destination)
+    assert calls == [url, url]
+
+
+
+def test_mac_native_inventory_arm64_and_universal(tmp_path):
+    """Explicit Mach-O load-command fixtures, not actual Mac execution."""
+    import struct
+    def path_command(kind, name, dylib=True):
+        offset = 24 if dylib else 12
+        raw = name.encode() + b'\0'
+        size = (offset + len(raw) + 7) & ~7
+        return (struct.pack('<III', kind, size, offset) + bytes(offset - 12) + raw).ljust(size, b'\0')
+    def image(*commands, cpu=0x0100000c):
+        body = b''.join(commands)
+        return struct.pack('<8I', 0xfeedfacf, cpu, 0, 6, len(commands), len(body), 0, 0) + body
+    def minimum(major):
+        return struct.pack('<6I', 0x32, 24, 1, major << 16, 0, 0)
+    lib = tmp_path / 'lib'; lib.mkdir()
+    (lib / 'liblocal.dylib').write_bytes(image(minimum(12)))
+    (lib / 'libuse.dylib').write_bytes(image(minimum(27),
+        path_command(0x8000001c, '@loader_path', False),
+        path_command(0xc, '@rpath/liblocal.dylib'),
+        path_command(0xc, '/usr/lib/libSystem.B.dylib'),
+        path_command(0xc, '/opt/homebrew/lib/libmissing.dylib'),
+        path_command(0x80000018, '@rpath/libunresolved.dylib')))
+    arm = image(minimum(15)); intel = image(minimum(10), cpu=0x01000007)
+    fat = (struct.pack('>II', 0xcafebabe, 2) +
+           struct.pack('>IIIII', 0x01000007, 0, 64, len(intel), 0) +
+           struct.pack('>IIIII', 0x0100000c, 0, 128, len(arm), 0)).ljust(64, b'\0')
+    (lib / 'universal.so').write_bytes((fat + intel).ljust(128, b'\0') + arm)
+    (lib / 'intel.so').write_bytes(intel)
+    (lib / 'text.txt').write_text('not Mach-O')
+    audit = d._audit_mac_native_tree(tmp_path)
+    assert audit['maximum_recorded_minimum_os'] == [27, 0, 0]
+    assert audit['images']['lib/universal.so']['minimum_os'] == [15, 0, 0]
+    assert {issue['image'] for issue in audit['issues']} == {'lib/libuse.dylib', 'lib/intel.so'}
+    assert audit['unresolved_runpaths'] == [{'image': 'lib/libuse.dylib', 'path': '@rpath/libunresolved.dylib', 'weak': True}]
+    # A fat binary's non-ARM64 slice and overall extent are unchanged by
+    # the ARM64-only command removal before native re-signing.
+    arm = image(minimum(15), path_command(0x8000001c, '/opt/vendor/lib', False), path_command(0x8000001c, '/opt/vendor/lib', False))
+    fat = (struct.pack('>II', 0xcafebabe, 2) +
+           struct.pack('>IIIII', 0x01000007, 0, 64, len(intel), 0) +
+           struct.pack('>IIIII', 0x0100000c, 0, 128, len(arm), 0)).ljust(64, b'\0')
+    universal = lib / 'universal.so'
+    original = (fat + intel).ljust(128, b'\0') + arm
+    universal.write_bytes(original)
+    d._mac_macho_load_commands(universal, remove_rpaths=['/opt/vendor/lib'])
+    assert universal.read_bytes()[:128] == original[:128]
+    assert universal.stat().st_size == len(original)
+    assert d._mac_macho_load_commands(universal)['rpaths'] == []
+    assert d._mac_macho_load_commands(universal)['minimum_os'] == [15, 0, 0]
+    with pytest.raises(RuntimeError, match='non-external Mach-O runpath'):
+        d._mac_macho_load_commands(universal, remove_rpaths=['@loader_path'])
+    (lib / 'bad.so').write_bytes(image(minimum(12))[:-4])
+    with pytest.raises(RuntimeError, match='Invalid Mach-O load command table'):
+        d._audit_mac_native_tree(tmp_path)
+
+
+
+def test_mac_native_relocation_duplicate_runpaths_and_record(tmp_path, monkeypatch):
+    """Edit real load-command bytes; signing is mocked, not Mac acceptance."""
+    import base64, csv, struct
+    def path_command(kind, value, start):
+        raw = value.encode() + b'\0'
+        size = (start + len(raw) + 7) & ~7
+        return (struct.pack('<III', kind, size, start) + bytes(start - 12) + raw).ljust(size, b'\0')
+    minimum = struct.pack('<6I', 0x32, 24, 1, 12 << 16, 0, 0)
+    external = path_command(0x8000001c, '/opt/upstream/lib', 12)
+    local = path_command(0x8000001c, '@loader_path', 12)
+    load = path_command(0xc, '/usr/lib/libSystem.B.dylib', 24)
+    body = minimum + external + local + external + load
+    original = struct.pack('<8I', 0xfeedfacf, 0x0100000c, 0, 6, 5, len(body), 0, 0) + body + b'unchanged binary payload'
+    site = tmp_path / d._MAC_SITE
+    image = site / 'sample/libsample.dylib'; image.parent.mkdir(parents=True); image.write_bytes(original)
+    def wheel_hash(data):
+        return 'sha256=' + base64.urlsafe_b64encode(bytes.fromhex(data)).decode().rstrip('=')
+    before = d._runtime_digest(image)
+    record = site / 'sample-1.dist-info/RECORD'; record.parent.mkdir(); record.write_text(f'sample/libsample.dylib,{wheel_hash(before)},{len(original)}\n')
+    overlap = site / 'other-1.dist-info/RECORD'; overlap.parent.mkdir(); overlap.write_text('sample/libsample.dylib,sha256=not-the-installed-file,42\n')
+    original_overlap = overlap.read_bytes()
+    ocr = tmp_path / d._MAC_OCR_RELOCATABLE; ocr.parent.mkdir(parents=True); ocr.write_bytes(original)
+    calls = []
+    def run(args, **kwargs):
+        assert args[0] == '/usr/bin/codesign'
+        calls.append(args)
+    monkeypatch.setattr(d.subprocess, 'run', run)
+    result = d._mac_relocate_native_tree(tmp_path, lambda msg: None)
+    relative = image.relative_to(tmp_path).as_posix()
+    assert result['files'][relative]['before'] == before
+    assert result['files'][relative]['after'] == d._runtime_digest(image)
+    assert result['files'][d._MAC_OCR_RELOCATABLE]['before'] == before
+    assert d._mac_macho_load_commands(image)['rpaths'] == ['@loader_path']
+    assert d._mac_macho_load_commands(image)['minimum_os'] == [12, 0, 0]
+    assert image.read_bytes()[-len(b'unchanged binary payload'):] == b'unchanged binary payload'
+    assert len(image.read_bytes()) == len(original)
+    assert list(csv.reader(record.read_text().splitlines())) == [['sample/libsample.dylib', wheel_hash(d._runtime_digest(image)), str(len(original))]]
+    assert overlap.read_bytes() == original_overlap
+    assert len(calls) == 4
+    assert d._audit_mac_native_tree(tmp_path)['issues'] == []
+    # Re-run does not sign or rewrite unchanged binaries.
+    assert d._mac_relocate_native_tree(tmp_path, lambda msg: None)['files'] == {}
+    # Reject an altered or ownerless installed wheel, not silently bless it.
+    image.write_bytes(original)
+    record.unlink()
+    with pytest.raises(RuntimeError, match='missing matching wheel RECORD owners'):
+        d._mac_relocate_native_tree(tmp_path, lambda msg: None)
+
+
+def test_mac_native_plan_uses_owner_specific_libraries(tmp_path):
+    """Use actual audited package layouts; do not resolve by global basename."""
+    site = d._MAC_SITE
+    def add(name, content=b'fixture'):
+        path = tmp_path / (site + name); path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(content)
+        return site + name
+    alias = add('pymeshlab/Frameworks/QtCore.framework/QtCore')
+    canonical = add('pymeshlab/Frameworks/QtCore.framework/Versions/5/QtCore')
+    mesh = add('pymeshlab/Frameworks/libpcre2-16.0.dylib')
+    torch = add('torch/lib/libtorch_cpu.dylib')
+    vision = add('torchvision/_C.so')
+    open3d = add('open3d/cpu/open3d_torch_ops.dylib')
+    omp = add('open3d/libomp.dylib')
+    decoy = add('other/libtensorflow_framework.2.dylib')
+    tf = add('open3d/cpu/open3d_tf_ops.dylib')
+    images = {name: {'arm64': True} for name in (alias, canonical, mesh, torch, vision, open3d, omp, decoy, tf)}
+    audit = {'images': images, 'issues': [
+        {'image': alias, 'reason': 'external or missing direct dependency', 'path': '@loader_path/../../../libpcre2-16.0.dylib'},
+        {'image': open3d, 'reason': 'external or missing direct dependency', 'path': '/opt/homebrew/opt/libomp/lib/libomp.dylib'},
+        {'image': vision, 'reason': 'external LC_RPATH', 'path': '/Users/runner/lib'}],
+        'unresolved_runpaths': [
+            {'image': vision, 'path': '@rpath/libtorch_cpu.dylib'},
+            {'image': tf, 'path': '@rpath/libtensorflow_framework.2.dylib'}]}
+    plan = d._mac_native_relocation_plan(tmp_path, audit)
+    assert plan[alias]['changes'] == {'@loader_path/../../../libpcre2-16.0.dylib': '@loader_path/../libpcre2-16.0.dylib'}
+    assert plan[open3d]['changes'] == {'/opt/homebrew/opt/libomp/lib/libomp.dylib': '@loader_path/../libomp.dylib'}
+    assert plan[vision] == {'remove_rpaths': ['/Users/runner/lib'], 'changes': {'@rpath/libtorch_cpu.dylib': '@loader_path/../torch/lib/libtorch_cpu.dylib'}}
+    assert tf not in plan
+    (tmp_path / alias).write_bytes(b'not the canonical framework image')
+    assert alias not in d._mac_native_relocation_plan(tmp_path, audit)
+
+
+def test_mac_framework_signing_uses_verified_standalone_image(tmp_path, monkeypatch):
+    """codesign bundle discovery must not see flattened framework ancestors."""
+    root = tmp_path / 'assemble' / 'python'
+    path = root / d._MAC_SITE / 'pymeshlab/Frameworks/QtCore.framework/QtCore'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'original image')
+    path.chmod(0o755)
+    calls = []
+    def run(args, **kwargs):
+        image = Path(args[-1])
+        assert image.name == path.name
+        assert image.parent.parent == root.parent
+        assert not any(p.name.endswith('.framework') for p in image.parents)
+        assert path.read_bytes() == b'original image'
+        assert kwargs['check']
+        calls.append(args)
+        if '--sign' in args:
+            image.write_bytes(b'signed image')
+        else:
+            assert '--verify' in args and '--strict' in args
+            assert image.read_bytes() == b'signed image'
+    monkeypatch.setattr(d.subprocess, 'run', run)
+    d._mac_sign_relocated_image(path, root, lambda msg: None)
+    assert len(calls) == 2
+    assert path.read_bytes() == b'signed image'
+    assert path.stat().st_mode & 0o777 == 0o755
+    assert list(root.parent.glob('sign-image-*')) == []
+    # Failed verification must not copy the unverified signature back.
+    path.write_bytes(b'original image')
+    def fail_verify(args, **kwargs):
+        run(args, **kwargs)
+        if '--verify' in args:
+            raise d.subprocess.CalledProcessError(1, args, stderr='invalid signature')
+    monkeypatch.setattr(d.subprocess, 'run', fail_verify)
+    with pytest.raises(d.subprocess.CalledProcessError, match='returned non-zero'):
+        d._mac_sign_relocated_image(path, root, lambda msg: None)
+    assert path.read_bytes() == b'original image'
+    assert list(root.parent.glob('sign-image-*')) == []
+
+
+def test_mac_extended_relocation_exact_owners_and_receipt_chain(tmp_path):
+    site = d._MAC_SITE
+    pool = site + 'numba/np/ufunc/omppool.cpython-311-darwin.so'
+    omp = site + 'torch/lib/libomp.dylib'
+    sharp = site + 'PIL/.dylibs/libsharpyuv.0.dylib'
+    webps = [site + 'pymeshlab/Frameworks/' + x for x in
+             ('libwebp.7.dylib', 'libwebpdemux.2.dylib', 'libwebpmux.3.dylib')]
+    tf = site + 'open3d/cpu/open3d_tf_ops.dylib'
+    decoy = site + 'other/libomp.dylib'
+    audit = {'images': {n: {'arm64': True} for n in (pool, omp, sharp, *webps, tf, decoy)},
+             'issues': [], 'unresolved_runpaths': [
+                 {'image': pool, 'path': '@rpath/libomp.dylib'},
+                 *[{'image': n, 'path': '@rpath/libsharpyuv.0.dylib'} for n in webps],
+                 {'image': tf, 'path': '@rpath/libtensorflow_framework.2.dylib'}]}
+    assert not d._mac_native_relocation_plan(tmp_path, audit)
+    plan = d._mac_native_relocation_plan(tmp_path, audit, extended=True)
+    assert set(plan) == {pool, *webps}
+    assert plan[pool]['changes'] == {'@rpath/libomp.dylib': '@loader_path/../../../torch/lib/libomp.dylib'}
+    assert all(plan[n]['changes'] == {'@rpath/libsharpyuv.0.dylib': '@loader_path/../../PIL/.dylibs/libsharpyuv.0.dylib'} for n in webps)
+    audit['images'].pop(omp)
+    assert pool not in d._mac_native_relocation_plan(tmp_path, audit, extended=True)
+    audit['images'][sharp]['arm64'] = False
+    assert not d._mac_native_relocation_plan(tmp_path, audit, extended=True)
+    # Earlier receipt entries are carried through even if their binaries or
+    # their wheel RECORD rows receive another transformation.
+    rec = site + 'numba-0.59.1.dist-info/RECORD'
+    old = {'schema': d._MAC_RELOCATION_SCHEMA, 'files': {
+        pool: {'before': 'a'*64, 'after': 'b'*64, 'old_size': 100,
+               'changes': {'@rpath/libc++.1.dylib': '/usr/lib/libc++.1.dylib'}, 'remove_rpaths': ['/tmp/old']},
+        rec: {'before': 'c'*64, 'after': 'd'*64, 'record': True},
+        d._MAC_OCR_RELOCATABLE: {'before': 'e'*64, 'after': 'f'*64}}}
+    delta = {pool: dict(plan[pool], before='b'*64, after='1'*64, old_size=110),
+             rec: {'before': 'd'*64, 'after': '2'*64, 'record': True}}
+    merged = d._merge_mac_relocation(old, delta, extended=True)
+    assert merged['schema'] == d._MAC_RELOCATION_EXTENDED_SCHEMA
+    assert merged['files'][pool] == {'before': 'a'*64, 'after': '1'*64, 'old_size': 100,
+                                    'changes': {'@rpath/libc++.1.dylib': '/usr/lib/libc++.1.dylib', **plan[pool]['changes']},
+                                    'remove_rpaths': ['/tmp/old']}
+    assert merged['files'][rec] == {'before': 'c'*64, 'after': '2'*64, 'record': True}
+    assert merged['files'][d._MAC_OCR_RELOCATABLE] == old['files'][d._MAC_OCR_RELOCATABLE]
+    delta[pool]['before'] = '0'*64
+    with pytest.raises(RuntimeError, match='receipt chain mismatch'):
+        d._merge_mac_relocation(old, delta, extended=True)
+    compile(d._MAC_NUMBA_OMP_PROBE, '<numba probe>', 'exec')
+    compile(d._MAC_MESHLAB_PROBE, '<meshlab probe>', 'exec')
+
+
+def test_environment_beta_optional_edges_are_exact_and_not_runtime_exemptions():
+    edges = d._mac_optional_backend_edges()
+    assert len(edges) == 33
+    audit = {'issues': [], 'unresolved_runpaths': [{'image': i, 'path': p, 'weak': False} for i,p in sorted(edges)],
+             'maximum_recorded_minimum_os': [27, 2, 0]}
+    status = d._environment_native_status('mac', 'CinterEnv', audit)
+    assert status['static_native_audit'] == 'known-optional-backends-only'
+    assert len(status['unavailable_optional_backend_edges']) == 33
+    assert status['maximum_recorded_minimum_os'] == [27, 2, 0]
+    with pytest.raises(RuntimeError, match='unexpected'):
+        d._environment_native_status('mac', 'RuntimeEnv', audit)
+    with pytest.raises(RuntimeError, match='unexpected'):
+        d._environment_native_status('mac', 'CinterEnv', dict(audit, issues=[{'reason': 'external LC_RPATH'}]))
+    with pytest.raises(RuntimeError, match='unexpected'):
+        d._environment_native_status('mac', 'CinterEnv', dict(audit, unresolved_runpaths=[{'image': d._MAC_SITE+'other.so', 'path': '@rpath/libsox.dylib'}]))
+    assert d._environment_native_status('mac', 'RuntimeEnv', dict(audit, unresolved_runpaths=[]))['static_native_audit'] == 'clean'
+    assert d._environment_native_status('linux', 'RuntimeEnv')['static_native_audit'] == 'not-run'
+
+
+def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path):
+    import zipfile
+    profile, system, arch = 'RuntimeEnv', 'linux', 'x64'
+    data = {'inputs': {'platform': system, 'arch': arch}, 'wheels': {profile: {}}}
+    exe = tmp_path / 'exe'; exe.write_bytes(b'fixture'); exe.chmod(0o755)
+    manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
+                'inputs': data['inputs'], 'wheels': {}, 'producer_sha256': '69ce4c722993a9b6f09d3f48fa7b1b1cf6ae77b2bfedc811b10a370ed19f953a',
+                'complete_environment': False, 'files': {'python/bin/python': {'mode': 0o755, 'size': exe.stat().st_size, 'sha256': d._runtime_digest(exe)}}}
+    built = d._environment_archive(tmp_path, system, arch, profile)
+    staged = d._environment_archive(tmp_path/'Staged'/d.RUNTIME_VERSION, system, arch, profile)
+    built.parent.mkdir(parents=True); staged.parent.mkdir(parents=True)
+    with zipfile.ZipFile(built, 'w') as z:
+        z.write(exe, 'python/bin/python'); z.writestr('manifest.json', json.dumps(manifest))
+    d.shutil.copy2(built, staged)
+    with pytest.raises(RuntimeError, match='Missing environment Test receipt'):
+        d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+    # Scope/identity fixture only: actual receipts are emitted by target Test.
+    receipt = d._environment_acceptance(tmp_path, system, arch, profile, staged, d._runtime_digest(staged), d._environment_native_status(system, profile))
+    path = d._environment_test_receipt(tmp_path, system, arch, profile)
+    d._write_environment_json(path, receipt)
+    assert d._verified_environment_acceptance(tmp_path, system, arch, profile, data) == (staged, receipt)
+    d._write_environment_json(path, dict(receipt, archive_sha256='0'*64))
+    with pytest.raises(RuntimeError, match='Stale environment Test receipt'):
+        d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+
+
+def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_publish(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, '_environment_bases', lambda target, log: calls.append('setup') or {})
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log: [{'inputs': {'platform': 'mac'}}])
+    monkeypatch.setattr(d, '_build_environments', lambda *args: calls.append('build'))
+    monkeypatch.setattr(d, '_stage_environments', lambda *args: calls.append('stage'))
+    monkeypatch.setattr(d, '_test_environments', lambda *args: calls.append('test'))
+    monkeypatch.setattr(d, '_publish_environments', lambda root, target, channel, report: calls.append(('publish',target,channel)))
+    def fail(*args):
+        raise RuntimeError('standalone candidate unavailable')
+    monkeypatch.setattr(d, '_build_runtime_candidate', fail)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
+    assert d.server_lifecycle(['all','mac','publish','beta']) == 0
+    assert calls == ['setup','build','stage','test',('publish','mac','beta')]
+    calls.clear()
+    monkeypatch.setattr(d, '_test_environments', fail)
+    assert d.server_lifecycle(['all','mac','publish','beta']) == 1
+    assert calls == ['setup','build','stage']
+
+
+def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeypatch):
+    import sys, types, io
+    artifacts = []
+    for profile in d._ENVIRONMENT_PROFILES:
+        path = tmp_path / (profile+'.zip'); path.write_bytes(profile.encode())
+        receipt = d._environment_acceptance(tmp_path,'mac','arm64',profile,path,d._runtime_digest(path),d._environment_native_status('mac',profile,{'issues':[],'unresolved_runpaths':[],'maximum_recorded_minimum_os':[27,2,0]}))
+        artifacts.append((path,receipt))
+    monkeypatch.setattr(d,'_environment_wheel_inputs',lambda *args: (None,None,None,{}))
+    monkeypatch.setattr(d,'_verified_environment_acceptance',lambda root,system,arch,profile,data: artifacts[d._ENVIRONMENT_PROFILES.index(profile)])
+    remote={}; uploaded=[]; buckets=[]
+    def put(cfg,key,path):
+        uploaded.append(key); remote[key]=path.read_bytes()
+    def get(cfg,key,path,expected_size):
+        assert len(remote[key])==expected_size; path.write_bytes(remote[key])
+    r2=types.SimpleNamespace(_load_config=lambda path,provider,required_bucket: buckets.append(required_bucket) or {'bucket':required_bucket},
+        _list_remote=lambda *args: {}, _cache_purge_settings=lambda *args: None, _put_file=put, _get_file=get,
+        _request=lambda cfg,method,key: (200,{},remote[key]), purge_bucket_cache=lambda *args: None)
+    host=types.ModuleType('host'); host.__path__=[]
+    publishing=types.ModuleType('host.publishing'); publishing.cloudflare_r2_sync=r2
+    monkeypatch.setitem(sys.modules,'host',host); monkeypatch.setitem(sys.modules,'host.publishing',publishing)
+    monkeypatch.setattr(d,'cinterforgeSiblingRepoPath',lambda name: tmp_path)
+    monkeypatch.delenv('CINTERFORGE_SETUP_DISABLE_UPLOADS',raising=False)
+    monkeypatch.setattr(d.urllib.request,'urlopen',lambda url,timeout: io.BytesIO(remote[url.removeprefix('https://cinterforge.ucreg.io/')]))
+    d._publish_environments(tmp_path,'mac','dryrun',lambda msg: None)
+    assert not uploaded and buckets==['cdn-assets-dev','cinterforge']
+    with pytest.raises(RuntimeError,match='Production environment release'):
+        d._publish_environments(tmp_path,'mac','release',lambda msg: None)
+    d._publish_environments(tmp_path,'mac','beta',lambda msg: None)
+    prefix='CinterForgeServer/Distribution/beta/Environments/mac/arm64/'
+    assert len(uploaded)==3 and all(k.startswith(prefix) for k in uploaded)
+    assert uploaded[-1]==prefix+'manifest.json'
+    manifest=json.loads(remote[uploaded[-1]])
+    assert set(manifest['artifacts'])==set(d._ENVIRONMENT_PROFILES)
+    assert all(not item['test']['standalone_endstone_accepted'] for item in manifest['artifacts'].values())
+
+
+def test_retained_successful_phase_reuses_bytes_and_preserves_failed_work(tmp_path):
+    messages, calls = [], []
+    identity = {'input_sha256': 'a' * 64}
+    expected = {'member': {'sha256': hashlib.sha256(b'installed wheel').hexdigest(),
+                           'size': len(b'installed wheel'), 'mode': 0o644}}
+    first = tmp_path / 'first'
+    def produce():
+        calls.append('install'); first.mkdir()
+        (first / 'member').write_bytes(b'installed wheel')
+        (first / 'member').chmod(0o644)
+    d._retained_tree(tmp_path, 'installed', identity, first, messages.append, produce=produce, expected_files=expected)
+    next_tree = tmp_path / 'second'
+    d._retained_tree(tmp_path, 'installed', identity, next_tree, messages.append,
+                     produce=lambda: pytest.fail('must not reinstall'), expected_files=expected)
+    assert calls == ['install'] and (next_tree / 'member').read_bytes() == b'installed wheel'
+    (next_tree / 'member').write_bytes(b'changed by packaging')
+    cache = next((tmp_path / 'Retained/installed').iterdir())
+    assert (cache / 'payload/member').read_bytes() == b'installed wheel'
+    (cache / 'payload/member').write_bytes(b'corrupt')
+    third = tmp_path / 'third'
+    def repair():
+        third.mkdir(); (third / 'member').write_bytes(b'installed wheel'); (third / 'member').chmod(0o644)
+    d._retained_tree(tmp_path, 'installed', identity, third, messages.append, produce=repair, expected_files=expected)
+    assert (third / 'member').read_bytes() == b'installed wheel'
+    assert len(list((tmp_path / 'Retained/installed').glob('*-rejected-*'))) == 1
+    with pytest.raises(RuntimeError, match='packaging failure'):
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build', retain_on_failure=True) as scratch:
+            (scratch / 'work').write_text('retained')
+            raise RuntimeError('packaging failure')
+    assert (scratch / 'work').read_text() == 'retained'
+
+
+def test_foreign_python_scratch_is_mounted_builds(tmp_path):
+    class Cross:
+        def path(self, path):
+            return '/builds/' + path.relative_to(tmp_path).as_posix()
+    scratch = tmp_path / 'work'; scratch.mkdir()
+    linux = d._target_scratch_command(['python', '-B'], Cross(), scratch, 'linux')
+    assert linux == ['env', 'TMPDIR=/builds/work/tmp', 'TMP=/builds/work/tmp', 'TEMP=/builds/work/tmp', 'python', '-B']
+    win = d._target_scratch_command(['wine', 'python.exe'], Cross(), scratch, 'win')
+    assert win == ['env', 'TMPDIR=/builds/work/tmp', 'TMP=Z:\\builds\\work\\tmp', 'TEMP=Z:\\builds\\work\\tmp', 'wine', 'python.exe']
+    assert (scratch / 'tmp').is_dir()
+
+
+def test_windows_prebuilt_llama_acquisition_and_cache(tmp_path, monkeypatch):
+    import io
+    req = 'llama-cpp-python==0.3.19\n'
+    release = d._windows_llama_release(req, {'arch': 'x64', 'python': '3.11.18'})
+    assert release['filename'] == 'llama_cpp_python-0.3.19-cp311-cp311-win_amd64.whl'
+    assert release['sha256'] == '6ac5093812742a5b7c6836a7507404be6c143b60aa1281644039256abbbfd12a'
+    with pytest.raises(RuntimeError, match='No verified Windows'):
+        d._windows_llama_release(req, {'arch': 'arm64', 'python': '3.11.18'})
+    with pytest.raises(RuntimeError, match='No verified Windows'):
+        d._windows_llama_release(req, {'arch': 'x64', 'python': '3.12.1'})
+    payload = b'fixture release wheel'
+    release = dict(release, sha256=hashlib.sha256(payload).hexdigest())
+    calls = []
+    def fetch(url, timeout):
+        calls.append(url)
+        return io.BytesIO(payload)
+    monkeypatch.setattr(d.urllib.request, 'urlopen', fetch)
+    wheel = d._acquire_windows_llama(tmp_path, release, lambda msg: None)
+    assert wheel.read_bytes() == payload
+    assert d._acquire_windows_llama(tmp_path, release, lambda msg: None) == wheel
+    assert calls == [release['url']]
+    wheel.write_bytes(b'corrupt cached wheel')
+    monkeypatch.setattr(d.urllib.request, 'urlopen', lambda *a, **k: io.BytesIO(b'wrong download'))
+    with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
+        d._acquire_windows_llama(tmp_path, release, lambda msg: None)
+    assert not wheel.exists()
+    assert list(wheel.parent.glob('*-rejected-*'))
+    assert list(wheel.parent.glob('*-download-*'))
+
+
+def test_windows_recovery_links_match_previous_requirements(tmp_path):
+    req = 'llama-cpp-python==0.3.19\n'
+    good = tmp_path / 'resolve-good'; bad = tmp_path / 'resolve-bad'; current = tmp_path / 'resolve-current'
+    for path, text in ((good, req), (bad, 'different'), (current, req)):
+        (path / 'CinterEnv').mkdir(parents=True)
+        (path / 'requirements.txt').write_text(text)
+        (path / 'CinterEnv/example-1-py3-none-any.whl').write_bytes(b'fixture')
+    cached = tmp_path / 'pip-cache/wheels/aa/bb'; cached.mkdir(parents=True)
+    (cached / 'example-1-py3-none-any.whl').write_bytes(b'fixture')
+    assert set(d._windows_recovery_links(tmp_path, current, req)) == {good / 'CinterEnv', cached}
+
+
+def test_all_platforms_finish_independently(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    def setup(target, log):
+        calls.append((target, 'setup'))
+        if target == 'win':
+            raise RuntimeError('Windows acquisition failed')
+        return {'target': target}
+    monkeypatch.setattr(d, '_environment_bases', setup)
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log: [{'inputs': {'platform': bases['target']}}])
+    for phase, name in (('build','_build_environments'), ('stage','_stage_environments'), ('test','_test_environments')):
+        monkeypatch.setattr(d, name, lambda root, target, *args, phase=phase: calls.append((target, phase)))
+    monkeypatch.setattr(d, '_publish_environments', lambda root, target, *args: calls.append((target, 'publish')))
+    def fail(*args):
+        raise RuntimeError('separate Endstone candidate unavailable')
+    monkeypatch.setattr(d, '_build_runtime_candidate', fail)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
+    assert d.server_lifecycle(['all','all','publish','beta']) == 1
+    assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
