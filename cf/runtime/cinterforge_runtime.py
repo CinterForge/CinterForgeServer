@@ -1,6 +1,6 @@
 """Standalone Endstone entry point; existing display remains the rendering adapter.
 
-This initial deployment slice handles local commands only. Never forward a
+Hosted display commands use the existing local display queue. Never forward a
 player's request to a shell, desktop WebView, or a remote Terminal instance.
 """
 from __future__ import annotations
@@ -43,11 +43,15 @@ class CinterForgeRuntime(CinterForgeDisplay):
         if not (folder / 'probe.mcstructure').is_file():
             raise RuntimeError('Prepare the stopped BDS world with the Runtime deployment package before startup.')
         super().on_enable()
-        self.logger.info('CINTERFORGE_RUNTIME_STANDALONE_READY: local commands only')
+        self.hosted = (self.io / 'host-runtime.json').is_file()
+        self.logger.info('CINTERFORGE_RUNTIME_STANDALONE_READY: ' + ('host runtime' if self.hosted else 'local commands only'))
 
     def poll(self):
         # Process only requests this plugin instance created. The original
         # display owns the form and main-thread rendering lifecycle.
+        if self.hosted and (self.io / 'host-runtime.json').is_file():
+            super().poll()
+            return
         for request, (screen, _command, _started) in list(self.pending.items()):
             if not re.fullmatch(r'[0-9a-f]{32}', request):
                 continue

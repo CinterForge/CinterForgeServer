@@ -454,6 +454,18 @@ def _build_runtime_candidate(root, log):
             add(RUNTIME_SOURCE / name, package / name)
         for name in ('cinterforge_display.py', 'terminal_mount.py'):
             add(terminal / 'bedrock_display' / name, package / name)
+        # The host runtime is a separate RuntimeEnv process, not imported by Endstone's Python.
+        host = deploy / 'host-runtime'
+        add(RUNTIME_SOURCE / 'display_host.py', host / 'display_host.py')
+        add(RUNTIME_SOURCE / 'if_runtime.py', host / 'if_runtime.py')
+        add(terminal / 'runtime/CinterForgeBedrockMap.py', host / 'CinterForgeBedrockMap.py')
+        add(terminal / 'data/if_titles.json', host / 'if_titles.json')
+        zmachine = cinterforgeSiblingRepoPath('CinterForgeWebApp') / 'static/Code/IFPlayer/Runtime/Libs/ZMachine'
+        script, sources = runpy.run_path(str(RUNTIME_SOURCE / 'if_runtime.py'))['bundle_zmachine'](zmachine)
+        (host / 'zmachine.js').write_text(script, encoding='utf-8')
+        for source in sources:
+            inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else str(source)] = _runtime_digest(source)
+        add(zmachine / 'LICENSE', host / 'ZMachine-LICENSE')
         add(RUNTIME_SOURCE / 'prepare.py', deploy / 'prepare.py')
         add(terminal / 'bedrock_display/terminal_mount.py', deploy / 'terminal_mount.py')
         add(cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py',
@@ -870,6 +882,225 @@ def _provision_linux_cairo(work, log, cross=None):
         message = '[Cinter setup] Linux native Cairo acquired and verified'
     print(message, flush=True); log.write(message + '\n'); log.flush()
     return data
+
+
+_WINDOWS_CAIRO_PACKAGE = 'mingw-w64-ucrt-x86_64-cairo'
+_WINDOWS_CAIRO_RECEIPT = 'native/cairo/receipt.json'
+
+
+def _windows_cairo_receipt(root):
+    """Validate the acquired redistributable UCRT64 package closure."""
+    import re, struct
+    receipt = root / 'receipt.json'
+    if root.is_symlink() or receipt.is_symlink() or not receipt.is_file():
+        raise RuntimeError('Missing Windows Cairo acquisition; run ./Cinter setup win')
+    data = json.loads(receipt.read_text(encoding='utf-8'))
+    if (data.get('schema'), data.get('platform'), data.get('arch')) != ('cinterforge.windows-cairo.v1', 'win', 'x64'):
+        raise RuntimeError('Invalid Windows Cairo receipt')
+    packages = data['packages']
+    if _WINDOWS_CAIRO_PACKAGE not in packages or not re.fullmatch(r'[0-9a-f]{64}', data['repository_sha256']):
+        raise RuntimeError('Missing Windows Cairo package provenance')
+    for name, item in packages.items():
+        if (not name.startswith('mingw-w64-ucrt-x86_64-') or not item['version'] or
+                not re.fullmatch(r'[0-9a-f]{64}', item['sha256']) or
+                not re.fullmatch(r'[A-Za-z0-9._+~@%-]+\.pkg\.tar\.(?:zst|xz|gz)', item['filename'])):
+            raise RuntimeError('Invalid Windows Cairo package provenance: ' + name)
+    files = {}
+    for path in sorted(root.rglob('*')):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise RuntimeError('Unsafe Windows Cairo member: ' + str(path))
+        if not path.is_file() or path == receipt:
+            continue
+        rel = path.relative_to(root).as_posix()
+        if path.name == '.DS_Store' and rel not in data['files']:
+            continue
+        if re.fullmatch(r'[A-Za-z0-9_.+-]+\.dll', rel, re.I):
+            with path.open('rb') as f:
+                header = f.read(64)
+                if len(header) != 64 or header[:2] != b'MZ':
+                    raise RuntimeError('Windows Cairo dependency is not PE: ' + rel)
+                f.seek(struct.unpack_from('<I', header, 60)[0])
+                if f.read(6) != b'PE\0\0\x64\x86':
+                    raise RuntimeError('Windows Cairo dependency is not AMD64: ' + rel)
+        elif not rel.startswith('native/cairo/licenses/'):
+            raise RuntimeError('Unexpected Windows Cairo member: ' + rel)
+        files[rel] = _runtime_digest(path)
+    if (files != data['files'] or 'libcairo-2.dll' not in files or
+            not any(name.startswith('native/cairo/licenses/cairo/') for name in files) or
+            len({name.casefold() for name in files}) != len(files)):
+        raise RuntimeError('Windows Cairo native inventory mismatch; rerun Setup')
+    return data
+
+
+def _provision_windows_cairo(work, log, cross=None):
+    """Acquire official prebuilt UCRT64 packages using Terminal's existing MSYS2 resolver.
+
+    Only the DLLs and upstream notices are installed; never install a second
+    Python or mutate the shared compiler installation. Retain exact packages.
+    """
+    builds = cinterforgeBuildsRootPath()
+    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    destination = work / 'native-windows-cairo'
+    try:
+        data = _windows_cairo_receipt(destination)
+    except (OSError, ValueError, KeyError, RuntimeError):
+        sys.path.insert(0, str(terminal))
+        try:
+            from host.windows import windows_msys2_cross as msys
+            cache = work / 'native-windows-cairo-downloads'
+            with _environment_scratch(work, print, prefix='win-cairo-', label='Windows Cairo acquisition', retain_on_failure=True) as temporary:
+                # First use an already retained official UCRT64 catalog only if
+                # all of its required exact package archives are locally present.
+                shared = builds / 'Toolchains/Windows/Downloads/UCRT64'
+                database = shared / 'ucrt64.db.tar.zst'
+                def catalog(path):
+                    if cross:
+                        return msys._repo_packages(path, cross=cross, builds=builds)
+                    # Native Windows ships libarchive tar.exe with zstd support.
+                    tree = temporary / ('catalog-' + str(time.time_ns())); tree.mkdir()
+                    subprocess.run(['tar.exe', '-xf', str(path), '-C', str(tree)], check=True, timeout=120)
+                    tar = tree.with_suffix('.tar')
+                    with tarfile.open(tar, 'w') as archive:
+                        for desc in sorted(tree.glob('*/desc')):
+                            if desc.is_file() and not desc.is_symlink():
+                                archive.add(desc, arcname=desc.relative_to(tree).as_posix())
+                    return msys._read_repository_tar(tar)
+                def resolve(path):
+                    packages = catalog(path)
+                    names = msys._resolve(packages, roots=(_WINDOWS_CAIRO_PACKAGE,))
+                    return {name: packages[name] for name in names}
+                selected = None
+                if database.is_file() and database.with_name(database.name + '.json').is_file():
+                    try:
+                        msys._fetch(msys.UCRT_URL + 'ucrt64.db.tar.zst', database)
+                        options = resolve(database)
+                        if all((shared / item['filename']).is_file() and
+                               _runtime_digest(shared / item['filename']) == item['sha256'] for item in options.values()):
+                            selected = options
+                    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, tarfile.TarError):
+                        pass
+                if selected is None:
+                    # Retain a dated snapshot per acquisition attempt. A stale
+                    # repository index must not permanently pin vanished URLs.
+                    snapshot = cache / ('catalog-' + str(time.time_ns()))
+                    database = msys._fetch(msys.UCRT_URL + 'ucrt64.db.tar.zst', snapshot / 'ucrt64.db.tar.zst')
+                    selected = resolve(database)
+                archives = []
+                for name, item in selected.items():
+                    existing = shared / item['filename']
+                    if existing.is_file() and _runtime_digest(existing) == item['sha256']:
+                        archives.append(existing)
+                    else:
+                        archives.append(msys._fetch(msys.UCRT_URL + item['filename'], cache / item['filename'], sha256=item['sha256']))
+                unpacked = temporary / 'packages'; unpacked.mkdir()
+                if cross:
+                    msys._unpack_ucrt(cross, builds, unpacked, archives)
+                else:
+                    for archive in archives:
+                        subprocess.run(['tar.exe', '-xf', str(archive), '-C', str(unpacked)], check=True, timeout=300)
+                candidate = temporary / 'native-windows-cairo'; candidate.mkdir()
+                # Keep the dependency closure from the official package index,
+                # not a guessed list of individual DLLs. Python's executable
+                # directory is an ordinary Windows DLL search location.
+                for dll in sorted((unpacked / 'ucrt64/bin').glob('*.dll')):
+                    if dll.is_symlink() or not dll.is_file():
+                        raise RuntimeError('Unsafe Windows Cairo package DLL: ' + str(dll))
+                    shutil.copy2(dll, candidate / dll.name)
+                notices = unpacked / 'ucrt64/share/licenses'
+                for notice in sorted(notices.rglob('*')):
+                    if notice.is_symlink() or not (notice.is_dir() or notice.is_file()):
+                        raise RuntimeError('Unsafe Windows Cairo package notice: ' + str(notice))
+                    if notice.is_file() and notice.name != '.DS_Store':
+                        dest = candidate / 'native/cairo/licenses' / notice.relative_to(notices)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(notice, dest)
+                data = {'schema': 'cinterforge.windows-cairo.v1', 'platform': 'win', 'arch': 'x64',
+                        'repository_sha256': _runtime_digest(database),
+                        'packages': {name: {key: item[key] for key in ('filename', 'version', 'sha256')}
+                                     for name, item in selected.items()},
+                        'files': {path.relative_to(candidate).as_posix(): _runtime_digest(path)
+                                  for path in candidate.rglob('*') if path.is_file()}}
+                (candidate / 'receipt.json').write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+                data = _windows_cairo_receipt(candidate)
+                if destination.is_symlink():
+                    raise RuntimeError('Unsafe Windows Cairo destination')
+                if destination.exists():
+                    destination.replace(destination.with_name(destination.name + '-rejected-' + str(time.time_ns())))
+                candidate.replace(destination)
+        finally:
+            sys.path.remove(str(terminal))
+    message = '[Cinter setup] Windows native Cairo package closure verified'
+    print(message, flush=True); log.write(message + '\n'); log.flush()
+    return data
+
+
+def _install_windows_cairo(source, python, data):
+    """Add only verified package members beside the portable CPython executable."""
+    members = dict(data['files'])
+    # The Mac filesystem may be case-sensitive while the target is not.
+    existing = {path.name.casefold(): path.name for path in python.iterdir()}
+    for name, digest in members.items():
+        if '/' not in name and existing.get(name.casefold(), name) != name:
+            raise RuntimeError('Windows Cairo case-insensitive member collision: ' + name)
+        src = source / name
+        dest = python / name
+        if src.is_symlink() or _runtime_digest(src) != digest:
+            raise RuntimeError('Windows Cairo source changed: ' + name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_symlink() or (dest.exists() and (not dest.is_file() or _runtime_digest(dest) != digest)):
+            raise RuntimeError('Windows Cairo member collides with installed Python: ' + name)
+        if not dest.exists():
+            shutil.copy2(src, dest)
+    dest = python / 'native/cairo/receipt.json'
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() or dest.is_symlink():
+        raise RuntimeError('Windows Cairo receipt collides with installed Python')
+    dest.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _exercise_windows_cairo(python_root, bundled_libffi_sha256=None):
+    """Run real CairoSVG before inspecting where Windows actually loaded Cairo."""
+    import ctypes, hashlib, io, json
+    from pathlib import Path
+    import cairosvg
+    from PIL import Image
+    root = Path(python_root).resolve()
+    receipt = json.loads((root / 'native/cairo/receipt.json').read_text(encoding='utf-8'))
+    png = cairosvg.svg2png(bytestring=b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#123456"/></svg>')
+    with Image.open(io.BytesIO(png)) as image:
+        if image.size != (8, 8) or image.convert('RGB').getpixel((4, 4)) != (18, 52, 86):
+            raise RuntimeError('Bundled Windows Cairo rendered incorrect output')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+    kernel.GetModuleHandleW.restype = ctypes.c_void_p
+    kernel.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    kernel.GetModuleFileNameW.restype = ctypes.c_uint32
+    for name in receipt['files']:
+        if '/' in name or not name.lower().endswith('.dll'):
+            continue
+        handle = kernel.GetModuleHandleW(name)
+        if not handle:
+            if name == 'libcairo-2.dll':
+                raise RuntimeError('Bundled Windows Cairo DLL was not loaded')
+            continue
+        buffer = ctypes.create_unicode_buffer(32768)
+        count = kernel.GetModuleFileNameW(handle, buffer, len(buffer))
+        if not count or count >= len(buffer):
+            raise RuntimeError('Cannot resolve loaded Windows Cairo DLL: ' + name)
+        loaded = Path(buffer.value).resolve()
+        if loaded == (root / name).resolve():
+            continue
+        # CPython's _ctypes can load its own bundled libffi before Cairo.
+        # Windows reuses the loaded module by basename. Accept only this
+        # exact second path, bound to the already verified staged manifest.
+        if (name == 'libffi-8.dll' and bundled_libffi_sha256 and
+                loaded == (root / 'DLLs/libffi-8.dll').resolve()):
+            with loaded.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() == bundled_libffi_sha256:
+                    print('Windows Cairo shares verified CPython DLLs/libffi-8.dll', flush=True)
+                    continue
+        raise RuntimeError('Windows Cairo DLL escaped bundled libraries: ' + name + ': ' + buffer.value)
+    print('Bundled Windows Cairo: real SVG raster and relocated DLL resolution PASS', flush=True)
 
 
 def _exercise_linux_cairo(python_root):
@@ -1300,7 +1531,7 @@ def _environment_scratch(work, report, *, prefix, label, completed_cleanup_warni
                 raise
 
 
-def _retained_inventory(root):
+def _retained_inventory(root, *, ignore_finder_metadata=False):
     """Exact regular-file inventory; no links or implicit cache trust."""
     result = {}
     if root.is_symlink() or not root.is_dir():
@@ -1309,6 +1540,8 @@ def _retained_inventory(root):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise RuntimeError('Unsafe retained member: ' + str(path))
         if path.is_file():
+            if ignore_finder_metadata and path.name == '.DS_Store':
+                continue
             result[path.relative_to(root).as_posix()] = {
                 'sha256': _runtime_digest(path), 'size': path.stat().st_size,
                 'mode': path.stat().st_mode & 0o777}
@@ -1317,19 +1550,55 @@ def _retained_inventory(root):
     return result
 
 
-def _retained_matches(actual, expected):
-    if set(actual) != set(expected):
-        return False
+def _retained_difference(actual, expected, *, windows_paths=False):
+    # A Windows target uses case-insensitive paths even when sealed on a
+    # Linux guest. A Mac extraction can preserve a different directory case.
+    # Permit that spelling difference only for a one-to-one inventory with
+    # identical bytes, sizes and (where supported) modes. Never collapse two
+    # file members into one or accept extra, missing or changed data.
+    def indexed(files):
+        result = {}
+        for name, entry in files.items():
+            key = name.casefold() if windows_paths else name
+            if key in result:
+                raise RuntimeError('Ambiguous retained file names: ' + result[key][0] + ' and ' + name)
+            result[key] = (name, entry)
+        return result
+    actual, expected = indexed(actual), indexed(expected)
+    missing = sorted(expected.keys() - actual.keys())
+    extra = sorted(actual.keys() - expected.keys())
     fields = ('sha256', 'size') if os.name == 'nt' else ('sha256', 'size', 'mode')
-    return all(actual[name][key] == expected[name][key] for name in expected for key in fields)
+    different = []
+    for key in sorted(actual.keys() & expected.keys()):
+        name, entry = actual[key]
+        wanted = expected[key][1]
+        for field in fields:
+            if entry[field] != wanted[field]:
+                different.append(f'{name} {field}: expected {wanted[field]}, got {entry[field]}')
+    if not (missing or extra or different):
+        return ''
+    return (f'missing={len(missing)} {[expected[k][0] for k in missing[:8]]}; '
+            f'extra={len(extra)} {[actual[k][0] for k in extra[:8]]}; '
+            f'changed fields={len(different)} {different[:8]}')
 
 
-def _retained_tree(work, label, identity, destination, report, *, produce=None, expected_files=None):
+def _retained_matches(actual, expected, *, windows_paths=False):
+    return not _retained_difference(actual, expected, windows_paths=windows_paths)
+
+
+def _retained_tree(work, label, identity, destination, report, *, produce=None, expected_files=None, windows_paths=False):
     """Checkpoint successful expensive phases, with exact input and byte checks.
 
     Never reuse a partial tree. Preserve invalid and failed attempts for diagnosis;
     only an atomically sealed checkpoint can be restored into a fresh work tree.
     """
+    # Finder may create metadata on host-mounted extraction trees at any time.
+    # Exclude only ordinary .DS_Store files outside the verified payload; all
+    # archived members, links and unrelated extras remain subject to checks.
+    clean_archive = expected_files is not None and not any(
+        PurePosixPath(name).name == '.DS_Store' for name in expected_files)
+    def inventory(root):
+        return _retained_inventory(root, ignore_finder_metadata=clean_archive)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     parent = work / 'Retained' / label
     parent.mkdir(parents=True, exist_ok=True)
@@ -1339,8 +1608,8 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
             if cache.is_symlink() or (cache / 'receipt.json').is_symlink():
                 raise RuntimeError('Linked retained checkpoint')
             saved = json.loads((cache / 'receipt.json').read_text(encoding='utf-8'))
-            if (saved['identity'] != identity or saved['files'] != _retained_inventory(cache / 'payload') or
-                    (expected_files is not None and not _retained_matches(saved['files'], expected_files))):
+            if (saved['identity'] != identity or saved['files'] != inventory(cache / 'payload') or
+                    (expected_files is not None and not _retained_matches(saved['files'], expected_files, windows_paths=windows_paths))):
                 raise RuntimeError('Retained checkpoint differs from receipt')
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             rejected = parent / (key + '-rejected-' + str(time.time_ns()))
@@ -1353,13 +1622,15 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
     if produce is None:
         return False
     produce()
-    inventory = _retained_inventory(destination)
-    if expected_files is not None and not _retained_matches(inventory, expected_files):
-        raise RuntimeError('Retained extracted bytes differ from verified archive manifest')
+    actual = inventory(destination)
+    if expected_files is not None:
+        difference = _retained_difference(actual, expected_files, windows_paths=windows_paths)
+        if difference:
+            raise RuntimeError('Retained extracted bytes differ from verified archive manifest: ' + difference)
     attempt = Path(tempfile.mkdtemp(prefix=key + '-pending-', dir=parent))
     shutil.copytree(destination, attempt / 'payload')
     _write_environment_json(attempt / 'receipt.json', {'identity': identity,
-                           'files': _retained_inventory(attempt / 'payload')})
+                           'files': inventory(attempt / 'payload')})
     attempt.replace(cache)
     report(f'Retained verified {label}: {cache}')
     return True
@@ -1405,6 +1676,8 @@ def _provision_python_wheels(base_report, log):
         work.mkdir(parents=True, exist_ok=True)
         if system == 'linux':
             _provision_linux_cairo(work, log, cross)
+        elif system == 'win':
+            _provision_windows_cairo(work, log, cross)
         elif system == 'mac':
             _provision_mac_cairo(work, log)
             _provision_mac_cairo(work, log, ocr=True)
@@ -1576,8 +1849,9 @@ def _provision_python_wheels(base_report, log):
             from host.windows.windows_environment import WindowsCrossEnvironment
             with managed_amd64_backend(builds, setup=True):
                 cross = WindowsCrossEnvironment(builds).ensure_portable_image()
-                if any(t['platform'] == 'win' for t in foreign):
-                    cross.prepare_wine_runtime()
+                # The existing managed native volume also hosts Server's Linux
+                # environment assembly; Linux does not initialize or run Wine.
+                cross.prepare_wine_runtime()
                 for target in foreign:
                     results.append(provision_target(target, cross))
         finally:
@@ -2062,6 +2336,8 @@ def _environment_wheel_inputs(system, arch):
         raise RuntimeError(f'{system}/{arch}: shared dependency closure differs between profiles')
     if system == 'linux':
         data['native_cairo'] = _linux_cairo_receipt(work / 'native-cairo')
+    elif system == 'win':
+        data['native_windows_cairo'] = _windows_cairo_receipt(work / 'native-windows-cairo')
     elif system == 'mac':
         data['native_cairo'] = _mac_cairo_receipt(work / 'native-cairo')
         data['native_ocr'] = _mac_cairo_receipt(work / 'native-ocr', ocr=True)
@@ -2190,7 +2466,7 @@ def _verify_environment_archive(path, data, profile):
                                 '53aed8cabcb63c2a1dc9e0d57736fcf609637e90621650c5c0a0b5b3e317ee00',
                                 '69ce4c722993a9b6f09d3f48fa7b1b1cf6ae77b2bfedc811b10a370ed19f953a',
                                 '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c',
-                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757')
+                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3')
         if manifest.get('producer_sha256') not in compatible_producers:
             mismatches.append('producer_sha256')
         if manifest.get('complete_environment') is not False:
@@ -2231,6 +2507,27 @@ def _verify_environment_archive(path, data, profile):
         names = archive.namelist()
         if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
             raise RuntimeError('Environment candidate archive inventory mismatch: ' + str(path))
+        if data['inputs']['platform'] == 'win':
+            # Reject aliases that cannot coexist on a native Windows volume
+            # before any extraction, rather than silently overwriting members.
+            folded = {}
+            for name in names:
+                key = name.casefold()
+                if key in folded:
+                    raise RuntimeError('Windows archive case-insensitive file collision: ' + folded[key] + ' and ' + name)
+                folded[key] = name
+            for key, name in folded.items():
+                if any(str(parent) in folded for parent in PurePosixPath(key).parents):
+                    raise RuntimeError('Windows archive file/directory collision: ' + name)
+        if manifest.get('native_windows_cairo') != data.get('native_windows_cairo'):
+            raise RuntimeError('Environment Windows native Cairo receipt mismatch: ' + str(path))
+        if data.get('native_windows_cairo'):
+            for name, digest in data['native_windows_cairo']['files'].items():
+                if files.get('python/' + name, {}).get('sha256') != digest:
+                    raise RuntimeError('Environment Windows Cairo file missing or modified: ' + name)
+            receipt_member = 'python/' + _WINDOWS_CAIRO_RECEIPT
+            if receipt_member not in files or json.loads(archive.read(receipt_member)) != data['native_windows_cairo']:
+                raise RuntimeError('Environment Windows Cairo receipt missing or modified')
         if manifest.get('native_cairo') != data.get('native_cairo'):
             raise RuntimeError('Environment native Cairo receipt mismatch: ' + str(path))
         if manifest.get('native_ocr') != data.get('native_ocr'):
@@ -2284,6 +2581,207 @@ def _verify_environment_archive(path, data, profile):
     return manifest
 
 
+def _environment_candidate_manifest(data, profile):
+    manifest = {'schema': _ENVIRONMENT_SCHEMA, 'version': RUNTIME_VERSION, 'profile': profile,
+                'inputs': data['inputs'], 'wheels': data['wheels'][profile],
+                'producer_sha256': _runtime_digest(Path(__file__)), 'complete_environment': False,
+                'scope': 'portable interpreter and installed Python wheels',
+                'outstanding': ['native library closure', 'relocated entry point execution',
+                                'complete application/runtime capabilities and native acceptance'], 'files': {}}
+    return manifest
+
+
+def _seal_environment_archive(scratch, candidate, manifest):
+    python = scratch / 'python'
+    with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as archive:
+        for path in sorted(python.rglob('*')):
+            if path.is_symlink():
+                raise RuntimeError('Linked environment member: ' + str(path))
+            if not path.is_file() or path.name == '.DS_Store' or '__pycache__' in path.parts or path.suffix == '.pyc':
+                continue
+            relative = path.relative_to(scratch).as_posix()
+            manifest['files'][relative] = {'sha256': _runtime_digest(path), 'size': path.stat().st_size,
+                                           'mode': path.stat().st_mode & 0o777}
+            archive.write(path, relative)
+        archive.writestr('manifest.json', json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+
+
+
+def _reseal_environment_without_finder_metadata(source, data, profile, manifest, report):
+    """Repair an already verified archive without reinstalling its dependencies."""
+    removed = {name for name in manifest['files'] if PurePosixPath(name).name == '.DS_Store'}
+    if not removed:
+        return False
+    original = _runtime_digest(source)
+    with _environment_scratch(source.parent, report, prefix='reseal-',
+                              label='Environment Finder metadata repair',
+                              completed_cleanup_warning=True, retain_on_failure=True) as scratch:
+        candidate = scratch / source.name
+        manifest['files'] = {name: entry for name, entry in manifest['files'].items() if name not in removed}
+        manifest['producer_sha256'] = _runtime_digest(Path(__file__))
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(candidate, 'w', allowZip64=True) as clean:
+            for name in sorted(manifest['files']):
+                info = old.getinfo(name)
+                with old.open(info) as incoming, clean.open(info, 'w', force_zip64=True) as outgoing:
+                    shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+            clean.writestr('manifest.json', json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        _verify_environment_archive(candidate, data, profile)
+        if _runtime_digest(source) != original:
+            raise RuntimeError('Environment archive changed during Finder metadata repair')
+        # Retain the previous verified archive under Builds for diagnosis.
+        backup = source.with_name(source.name + '-finder-metadata-' + original)
+        if not backup.exists() and not backup.is_symlink():
+            try:
+                os.link(source, backup)
+            except OSError:
+                retained = scratch / 'original.zip'
+                shutil.copy2(source, retained)
+                if _runtime_digest(retained) != original:
+                    raise RuntimeError('Environment repair backup differs from original')
+                retained.replace(backup)
+        elif backup.is_symlink() or _runtime_digest(backup) != original:
+            raise RuntimeError('Existing environment repair backup differs from original')
+        candidate.replace(source)
+        report(f'[Cinter build] Removed {len(removed)} Finder metadata members from verified archive: {source}')
+    return True
+
+
+def _assemble_environment_in_guest(job, native_root, producer):
+    """Run under the managed guest's Python, not on the macOS bind mount.
+
+    The only large transfer out is the ZIP. A completed candidate is retained
+    for a retry of the host transfer; failed attempts remain on the VM disk.
+    The host independently verifies the candidate before committing it.
+    """
+    system = job['system']
+    manifest = job['manifest']
+    key = job['key']
+    cache = native_root / key
+    cache.mkdir(parents=True, exist_ok=True)
+    sealed = cache / 'candidate.zip'
+    if sealed.is_symlink():
+        raise RuntimeError('Linked guest candidate')
+    if sealed.is_file() and job.get('reuse', True):
+        print('Reusing guest-native sealed candidate: ' + str(sealed), flush=True)
+    else:
+        if sealed.exists():
+            sealed.replace(cache / ('rejected-' + str(time.time_ns()) + '.zip'))
+        scratch = Path(tempfile.mkdtemp(prefix='a-', dir=cache))
+        print('Guest-native environment assembly: ' + str(scratch), flush=True)
+        python = scratch / 'python'
+        api = runpy.run_path(str(producer))
+        source = Path(job['interpreter'])
+        if _runtime_digest(source) != manifest['inputs']['source_sha256']:
+            raise RuntimeError('Guest interpreter input SHA mismatch')
+        api['_extract_portable'](source, python)
+        exe = api['_binary'](python, system)
+        if system != 'win' and not exe.is_file():
+            shutil.copy2(python / 'bin/python3', exe)
+        if not exe.is_file():
+            raise RuntimeError('Target Python executable missing: ' + str(exe))
+        # Copy each verified wheel once rather than allowing pip/Wine random
+        # reads and metadata lookups across VirtioFS for every installed file.
+        wheels = scratch / 'wheels'
+        wheels.mkdir()
+        for name, digest in manifest['wheels'].items():
+            if Path(name).name != name or not name.endswith('.whl'):
+                raise RuntimeError('Unsafe wheel name: ' + name)
+            shutil.copy2(Path(job['wheelhouse']) / name, wheels / name)
+            if _runtime_digest(wheels / name) != digest:
+                raise RuntimeError('Guest wheel SHA mismatch: ' + name)
+        lock = scratch / 'wheels.txt'
+        lock.write_text(job['lock'], encoding='utf-8')
+        temporary = scratch / 'tmp'; temporary.mkdir()
+        def target_path(path):
+            value = str(path)
+            return 'Z:' + value.replace('/', '\\') if system == 'win' else value
+        prefix = ['wine', str(exe)] if system == 'win' else [str(exe)]
+        env = dict(os.environ, TMPDIR=str(temporary), TMP=target_path(temporary),
+                   TEMP=target_path(temporary), PYTHONDONTWRITEBYTECODE='1',
+                   PYTHONNOUSERSITE='1', PIP_NO_CACHE_DIR='1', PIP_NO_INDEX='1')
+        for args in (['ensurepip', '--upgrade'],
+                     ['pip', '--isolated', '--disable-pip-version-check', '--no-input', 'install',
+                      '--no-index', '--no-deps', '--no-compile', '--no-cache-dir', '--require-hashes',
+                      '--find-links', target_path(wheels), '-r', target_path(lock)]):
+            command = prefix + ['-B', '-I', '-m', *args]
+            print('Guest install: ' + ' '.join(command), flush=True)
+            subprocess.run(command, cwd=scratch, env=env, check=True)
+        if job.get('windows_cairo'):
+            _install_windows_cairo(Path(job['windows_cairo']), python, manifest['native_windows_cairo'])
+        if job.get('cairo'):
+            shutil.copytree(Path(job['cairo']), python / 'native/cairo')
+            launcher = scratch / job['entrypoint']
+            if launcher.exists() or launcher.is_symlink():
+                raise RuntimeError('Linux environment launcher collides with interpreter input')
+            launcher.write_bytes(bytes.fromhex(job['launcher_hex']))
+            launcher.chmod(0o755)
+        pending = scratch / 'candidate.zip'
+        print('Sealing guest-native environment: ' + str(pending), flush=True)
+        _seal_environment_archive(scratch, pending, manifest)
+        pending.replace(sealed)
+    destination = Path(job['destination'])
+    # A failed copy never becomes the canonical output. Host verifies every
+    # member against the manifest before replacing the existing Build ZIP.
+    shutil.copyfile(sealed, destination)
+    print('Transferred sealed guest-native archive: ' + str(destination), flush=True)
+
+
+def _build_foreign_environment(cross, target, work, data, profile, scratch, output, report):
+    import inspect
+    system = data['inputs']['platform']
+    manifest = _environment_candidate_manifest(data, profile)
+    job = {'system': system, 'manifest': manifest, 'interpreter': cross.path(Path(target['path'])),
+           'wheelhouse': cross.path(work / profile), 'lock': _environment_lock(data['wheels'][profile]),
+           'destination': cross.path(scratch / output.name)}
+    if data.get('native_windows_cairo'):
+        manifest['native_windows_cairo'] = data['native_windows_cairo']
+        manifest['scope'] += ', Windows native Cairo DLL package closure'
+        job['windows_cairo'] = cross.path(work / 'native-windows-cairo')
+    if data.get('native_cairo'):
+        manifest['native_cairo'] = data['native_cairo']
+        manifest['entrypoint'] = _LINUX_ENV_ENTRYPOINT
+        manifest['scope'] += ', Linux native Cairo closure and portable Python entrypoint'
+        manifest['outstanding'].remove('relocated entry point execution')
+        manifest['outstanding'].append('native target entrypoint acceptance and console-script relocation')
+        job.update(cairo=cross.path(work / 'native-cairo'), entrypoint=_LINUX_ENV_ENTRYPOINT,
+                   launcher_hex=_LINUX_ENV_LAUNCHER.hex())
+    # Key only exact assembly inputs/recipe, not the transient host output path.
+    job['key'] = hashlib.sha256(json.dumps({'manifest': manifest, 'recipe': 'guest-native-v1'},
+                                         sort_keys=True).encode()).hexdigest()[:32]
+    code = ('import hashlib,json,os,runpy,shutil,subprocess,sys,tempfile,time,zipfile\n'
+            'from pathlib import Path\n' + '\n'.join(inspect.getsource(fn) for fn in
+            (_runtime_digest, _seal_environment_archive, _install_windows_cairo, _assemble_environment_in_guest)) +
+            '\n_assemble_environment_in_guest(json.loads(Path(sys.argv[1]).read_text()), '
+            'Path("/cinterwine/home/ServerEnvironments"), Path("/source/host/python/portable_python.py"))\n')
+    config = scratch / 'native-assembly.json'
+    script = scratch / 'native-assembly.py'
+    script.write_text(code, encoding='utf-8')
+    candidate = scratch / output.name
+    for reuse in (True, False):
+        job['reuse'] = reuse
+        config.write_text(json.dumps(job), encoding='utf-8')
+        # The explicit wine argument lets the existing runner mount and set
+        # up Wine's prefix even though the outer process is Linux Python.
+        command = ['python3', '-B', '-u', cross.path(script), cross.path(config), 'wine' if system == 'win' else 'linux']
+        report(f'[Cinter build] {system}/{profile}: installing and sealing on the guest-native filesystem')
+        result = cross.execute(command, cwd=scratch, timeout=14400, network=False, native_workspace=True,
+                               stream_output=True, diagnostic_log=work / (profile + '-install.log'))
+        if result.returncode:
+            raise RuntimeError(f'{profile} guest assembly failed ({result.returncode}): {result.stdout[-2000:]}')
+        try:
+            _verify_environment_archive(candidate, data, profile)
+        except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
+            if not reuse or 'Reusing guest-native sealed candidate:' not in (result.stdout or ''):
+                raise
+            if candidate.exists():
+                candidate.replace(scratch / (output.name + '-rejected'))
+            report(f'[Cinter build] Guest candidate rejected ({exc}); rebuilding once, preserving rejected bytes')
+            continue
+        candidate.replace(output)
+        report(f'[Cinter build] Python environment candidate: {output} ({output.stat().st_size:,} bytes)')
+        return
+
+
 def _build_environments(root, selection, log):
     """Assemble the two Python environment candidates from Setup's offline wheels."""
     builds = cinterforgeBuildsRootPath()
@@ -2307,13 +2805,13 @@ def _build_environments(root, selection, log):
             previous = None
             if output.is_file():
                 try:
-                    _verify_environment_archive(output, data, profile)
-                    say(f'[Cinter build] Reusing verified Python environment candidate: {output}')
-                    continue
+                    verified = _verify_environment_archive(output, data, profile)
                 except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
                     # Upgrade only from a fully verified earlier payload. Never
                     # strip a changed receipt or bless a corrupt existing member.
                     alternatives = []
+                    if system == 'win' and data.get('native_windows_cairo'):
+                        alternatives.append(({k: v for k, v in data.items() if k != 'native_windows_cairo'}, 'Windows native Cairo DLLs'))
                     if profile == 'CinterEnv' and data.get('mac_native_relocation_extended'):
                         alternatives.append(({k: v for k, v in data.items() if k != 'mac_native_relocation_extended'},
                                              'Mac extended native path relocation'))
@@ -2333,14 +2831,24 @@ def _build_environments(root, selection, log):
                             pass
                     if previous is None:
                         say(f'[Cinter build] Cannot reuse {output}: {exc}; rebuilding from verified Setup inputs')
+                else:
+                    if not _reseal_environment_without_finder_metadata(output, data, profile, verified, say):
+                        say(f'[Cinter build] Reusing verified Python environment candidate: {output}')
+                    continue
             with _environment_scratch(work, say, prefix='assemble-',
                                       label=f'[Cinter build] {system}/{arch} {profile}',
                                       completed_cleanup_warning=True, retain_on_failure=True) as scratch:
                 python = scratch / 'python'
                 if previous is not None:
                     _safe_extract(output, scratch)
-                    (scratch / _LINUX_ENV_ENTRYPOINT).unlink()
+                    if system != 'win':
+                        (scratch / _LINUX_ENV_ENTRYPOINT).unlink()
                 else:
+                    identity = {'inputs': data['inputs'], 'wheels': data['wheels'][profile],
+                                'install_recipe': 'isolated-offline-ensurepip-no-compile-v1'}
+                    if cross and not _retained_tree(work, profile + '-installed-python', identity, python, say):
+                        _build_foreign_environment(cross, target, work, data, profile, scratch, output, say)
+                        continue
                     def install_python():
                         api['_extract_portable'](target['path'], python)
                         exe = api['_binary'](python, system)
@@ -2350,45 +2858,30 @@ def _build_environments(root, selection, log):
                             raise RuntimeError('Target Python executable missing: ' + str(exe))
                         lock = scratch / 'wheels.txt'
                         lock.write_text(_environment_lock(data['wheels'][profile]), encoding='utf-8')
-                        if cross:
-                            def target_path(path):
-                                value = cross.path(path)
-                                return 'Z:' + value.replace('/', '\\') if system == 'win' else value
-                            prefix = ['wine', cross.path(exe)] if system == 'win' else [cross.path(exe)]
-                        else:
-                            target_path = str
-                            prefix = [str(exe)]
+                        target_path = str
+                        prefix = [str(exe)]
                         def execute(args):
                             command = prefix + ['-B', '-I', '-m', *args]
                             say('[Cinter build] ' + system + '/' + profile + ': ' + ' '.join(command))
-                            if cross:
-                                result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=14400, network=False,
-                                                       stream_output=True, diagnostic_log=work / (profile + '-install.log'))
-                                if result.returncode:
-                                    raise RuntimeError(f'{profile} install failed ({result.returncode}): {result.stdout[-2000:]}')
-                            else:
-                                env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch),
-                                           PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1', PIP_NO_CACHE_DIR='1')
-                                with subprocess.Popen(command, cwd=scratch, env=env, stdout=subprocess.PIPE,
-                                                      stderr=subprocess.STDOUT, text=True, errors='replace') as process:
-                                    for line in process.stdout:
-                                        print(line, end='', flush=True); log.write(line); log.flush()
-                                    if process.wait():
-                                        raise RuntimeError(f'{profile} install failed ({process.returncode})')
+                            env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch),
+                                       PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1', PIP_NO_CACHE_DIR='1')
+                            with subprocess.Popen(command, cwd=scratch, env=env, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.STDOUT, text=True, errors='replace') as process:
+                                for line in process.stdout:
+                                    print(line, end='', flush=True); log.write(line); log.flush()
+                                if process.wait():
+                                    raise RuntimeError(f'{profile} install failed ({process.returncode})')
                         execute(['ensurepip', '--upgrade'])
                         execute(['pip', '--isolated', '--disable-pip-version-check', '--no-input', 'install',
                                  '--no-index', '--no-deps', '--no-compile', '--no-cache-dir', '--require-hashes',
                                  '--find-links', target_path(work / profile), '-r', target_path(lock)])
-                    _retained_tree(work, profile + '-installed-python',
-                                   {'inputs': data['inputs'], 'wheels': data['wheels'][profile],
-                                    'install_recipe': 'isolated-offline-ensurepip-no-compile-v1'},
-                                   python, say, produce=install_python)
-                manifest = {'schema': _ENVIRONMENT_SCHEMA, 'version': RUNTIME_VERSION, 'profile': profile,
-                            'inputs': data['inputs'], 'wheels': data['wheels'][profile],
-                            'producer_sha256': _runtime_digest(Path(__file__)), 'complete_environment': False,
-                            'scope': 'portable interpreter and installed Python wheels',
-                            'outstanding': ['native library closure', 'relocated entry point execution',
-                                            'complete application/runtime capabilities and native acceptance'], 'files': {}}
+                    if not cross:
+                        _retained_tree(work, profile + '-installed-python', identity, python, say, produce=install_python)
+                manifest = _environment_candidate_manifest(data, profile)
+                if data.get('native_windows_cairo'):
+                    _install_windows_cairo(work / 'native-windows-cairo', python, data['native_windows_cairo'])
+                    manifest['native_windows_cairo'] = data['native_windows_cairo']
+                    manifest['scope'] += ', Windows native Cairo DLL package closure'
                 if data.get('native_cairo'):
                     if previous is None:
                         shutil.copytree(work / 'native-cairo', python / 'native/cairo')
@@ -2423,17 +2916,7 @@ def _build_environments(root, selection, log):
                     manifest['scope'] += ', receipted Mac native path relocation'
                 candidate = scratch / output.name
                 say(f'[Cinter build] Sealing {system}/{arch} {profile}')
-                with zipfile.ZipFile(candidate, 'w', zipfile.ZIP_DEFLATED, compresslevel=1, allowZip64=True) as archive:
-                    for path in sorted(python.rglob('*')):
-                        if path.is_symlink():
-                            raise RuntimeError('Linked environment member: ' + str(path))
-                        if not path.is_file() or '__pycache__' in path.parts or path.suffix == '.pyc':
-                            continue
-                        relative = path.relative_to(scratch).as_posix()
-                        manifest['files'][relative] = {'sha256': _runtime_digest(path), 'size': path.stat().st_size,
-                                                       'mode': path.stat().st_mode & 0o777}
-                        archive.write(path, relative)
-                    archive.writestr('manifest.json', json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+                _seal_environment_archive(scratch, candidate, manifest)
                 _verify_environment_archive(candidate, data, profile)
                 candidate.replace(output)
                 say(f'[Cinter build] Python environment candidate: {output} ({output.stat().st_size:,} bytes)')
@@ -2580,7 +3063,7 @@ def _environment_acceptance(root, system, arch, profile, staged, digest, status)
     if _runtime_digest(staged) != digest:
         raise RuntimeError('Staged environment changed during Test')
     probes = ['relocated Python', 'pip check', 'runtime imports', 'native V8']
-    if system in ('mac', 'linux'):
+    if system in ('mac', 'linux', 'win'):
         probes.append('bundled Cairo SVG')
     if system == 'mac':
         probes.extend(['bundled Tesseract English OCR/TSV', 'bundled fonts', 'NumPy/SciPy'])
@@ -2613,7 +3096,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data):
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757')):
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
     status = receipt['native_status']
     if not isinstance(status, dict) or not status.get('limitations'):
@@ -2940,6 +3423,7 @@ def _test_environments(root, selection, log):
                     _retained_tree(scratch_root, f'{system}-{arch}-{profile}-extracted',
                                    {'archive_sha256': digest}, python, say,
                                    produce=lambda: _safe_extract(staged, scratch),
+                                   windows_paths=system == 'win',
                                    expected_files={name.removeprefix('python/'): entry
                                                    for name, entry in staged_manifest['files'].items()})
                     exe = (scratch / _LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
@@ -2989,6 +3473,11 @@ def _test_environments(root, selection, log):
                         exercise = _exercise_mac_cairo if system == 'mac' else _exercise_linux_cairo
                         code = inspect.getsource(exercise) + '\nimport sys\n' + exercise.__name__ + '(sys.argv[1])'
                         execute(['-c', code, expected])
+                    if data.get('native_windows_cairo'):
+                        import inspect
+                        code = inspect.getsource(_exercise_windows_cairo) + '\nimport sys\n_exercise_windows_cairo(sys.argv[1], sys.argv[2])'
+                        libffi = staged_manifest['files'].get('python/DLLs/libffi-8.dll', {}).get('sha256', '')
+                        execute(['-c', code, expected, libffi])
                     if data.get('native_ocr'):
                         import inspect
                         code = inspect.getsource(_exercise_mac_ocr) + '\nimport sys\n_exercise_mac_ocr(sys.argv[1])'

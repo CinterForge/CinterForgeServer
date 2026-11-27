@@ -1347,3 +1347,514 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
     assert len(uploaded)==3 and uploaded[-1].endswith('/manifest.json')
     with pytest.raises(RuntimeError,match='Build and Stage differ'):
         built.write_bytes(b'changed'); d._assemble_hosting_bundle(root,'linux','x64',local.parent,lambda msg:None)
+
+
+@pytest.mark.parametrize('system', ['linux', 'win'])
+def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monkeypatch, system):
+    """Real safe extraction/sealing and offline job contract; interpreter/pip fixture."""
+    import io
+    import contextlib
+    from types import SimpleNamespace
+    producer = d._SERVER_ROOT.parent / 'CinterForgeTerminal/host/python/portable_python.py'
+    source = tmp_path / 'interpreter.tar.gz'
+    name = 'python/python.exe' if system == 'win' else 'python/bin/python'
+    payload = b'fixture interpreter bytes'
+    with tarfile.open(source, 'w:gz') as archive:
+        info = tarfile.TarInfo(name); info.size = len(payload); info.mode = 0o755
+        archive.addfile(info, io.BytesIO(payload))
+    work = tmp_path / 'shared'; work.mkdir()
+    wheelhouse = work / 'RuntimeEnv'; wheelhouse.mkdir()
+    wheel = wheelhouse / 'example-1.0-py3-none-any.whl'; wheel.write_bytes(b'fixture wheel')
+    data = {'inputs': {'platform': system, 'arch': 'x64', 'source_sha256': d._runtime_digest(source)},
+            'wheels': {'RuntimeEnv': {wheel.name: d._runtime_digest(wheel)}}}
+    if system == 'linux':
+        cairo = work / 'native-cairo'; cairo.mkdir()
+        (cairo / 'fixture.so').write_bytes(b'fixture Cairo')
+        data['native_cairo'] = {'files': {'fixture.so': d._runtime_digest(cairo / 'fixture.so')}}
+        (cairo / 'receipt.json').write_text(json.dumps(data['native_cairo']))
+    else:
+        data['native_windows_cairo'] = _windows_cairo_fixture(work)
+    native_root = tmp_path / 'vm'; native_root.mkdir()
+    installs = []
+    def process(command, *, cwd, env, check):
+        assert cwd.is_relative_to(native_root)
+        assert env['TMPDIR'] == str(cwd / 'tmp')
+        assert env['PIP_NO_INDEX'] == '1' and check
+        if system == 'win':
+            assert command[0] == 'wine' and env['TMP'].startswith('Z:')
+        else:
+            assert command[0].startswith(str(native_root))
+        if 'pip' in command:
+            assert '--require-hashes' in command and '--no-index' in command
+            assert (cwd / 'wheels' / wheel.name).read_bytes() == wheel.read_bytes()
+            assert d._runtime_digest(wheel) in (cwd / 'wheels.txt').read_text()
+            (cwd / 'python' / 'installed').write_bytes(b'installed wheel fixture')
+        installs.append(command)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(d.subprocess, 'run', process)
+    executions = []
+    class Cross:
+        def path(self, p): return str(p)
+        def execute(self, command, **kwargs):
+            assert kwargs['native_workspace'] and not kwargs['network']
+            assert command[-1] == ('wine' if system == 'win' else 'linux')
+            compile(Path(command[-3]).read_text(), command[-3], 'exec')
+            job = json.loads(Path(command[-2]).read_text())
+            executions.append(job['reuse'])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                d._assemble_environment_in_guest(job, native_root, producer)
+            return SimpleNamespace(returncode=0, stdout=out.getvalue())
+    messages = []
+    output = tmp_path / 'RuntimeEnv.zip'
+    for run in range(2):
+        scratch = work / f'assemble-{run}'; scratch.mkdir()
+        d._build_foreign_environment(Cross(), {'path': source}, work, data, 'RuntimeEnv', scratch, output, messages.append)
+        result = d._verify_environment_archive(output, data, 'RuntimeEnv')
+        assert result['files'][name]['mode'] == 0o755
+        assert 'python/installed' in result['files']
+        if system == 'linux':
+            assert result['entrypoint'] == d._LINUX_ENV_ENTRYPOINT
+        else:
+            assert result['native_windows_cairo'] == data['native_windows_cairo']
+            assert 'python/libcairo-2.dll' in result['files']
+        assert not (scratch / 'python').exists()
+    assert len(installs) == 2 and executions == [True, True]
+    sealed = next(native_root.glob('*/candidate.zip'))
+    sealed.write_bytes(b'corrupt retained candidate')
+    scratch = work / 'assemble-repair'; scratch.mkdir()
+    d._build_foreign_environment(Cross(), {'path': source}, work, data, 'RuntimeEnv', scratch, output, messages.append)
+    assert len(installs) == 4 and executions[-2:] == [True, False]
+    assert (scratch / 'RuntimeEnv.zip-rejected').read_bytes() == b'corrupt retained candidate'
+    assert next(native_root.glob('*/rejected-*.zip')).read_bytes() == b'corrupt retained candidate'
+    d._verify_environment_archive(output, data, 'RuntimeEnv')
+
+
+def test_cross_runner_mounts_existing_native_volume_without_wine_for_linux(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    terminal = d._SERVER_ROOT.parent / 'CinterForgeTerminal'
+    monkeypatch.syspath_prepend(str(terminal))
+    from host.windows import windows_environment as w
+    from host.lifecycle import amd64_backend
+    builds = tmp_path / 'Builds'; builds.mkdir()
+    cross = w.WindowsCrossEnvironment(builds, repository=terminal)
+    cross.provider = 'docker-linux-amd64-wine'; cross.docker = 'docker'; cross.image = 'image:test'
+    monkeypatch.setattr(cross, '_require_wine_volume', lambda: 'verified-volume')
+    monkeypatch.setattr(amd64_backend, 'docker_bind_source', str)
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout='')
+    monkeypatch.setattr(w, '_run', run)
+    cross.execute(['python3', 'job.py', 'linux'], cwd=builds, native_workspace=True)
+    assert 'type=volume,src=verified-volume,dst=/cinterwine' in calls[-1]
+    assert 'HOME=/cinterwine/home' in calls[-1]
+    assert not any('WINEPREFIX=' in token for token in calls[-1])
+    cross.execute(['python3', 'job.py', 'wine'], cwd=builds, native_workspace=True)
+    assert 'WINEPREFIX=/cinterwine/prefix' in calls[-1]
+    cross.execute(['python3', 'job.py'], cwd=builds)
+    assert not any('type=volume' in token for token in calls[-1])
+
+
+def _windows_cairo_fixture(work):
+    """PE header fixture only; actual Windows raster probe is in lifecycle Test."""
+    import struct
+    source = work / 'native-windows-cairo'; source.mkdir(parents=True)
+    header = bytearray(64); header[:2] = b'MZ'; struct.pack_into('<I', header, 60, 64)
+    for name in ('libcairo-2.dll', 'libpixman-1-0.dll'):
+        (source / name).write_bytes(header + b'PE\0\0\x64\x86' + name.encode())
+    notice = source / 'native/cairo/licenses/cairo/COPYING'; notice.parent.mkdir(parents=True)
+    notice.write_text('test license fixture')
+    data = {'schema': 'cinterforge.windows-cairo.v1', 'platform': 'win', 'arch': 'x64',
+            'repository_sha256': '1'*64, 'packages': {d._WINDOWS_CAIRO_PACKAGE: {
+                'filename': 'mingw-w64-ucrt-x86_64-cairo-test-any.pkg.tar.zst', 'version': 'test', 'sha256': '2'*64}},
+            'files': {p.relative_to(source).as_posix(): d._runtime_digest(p) for p in source.rglob('*') if p.is_file()}}
+    (source / 'receipt.json').write_text(json.dumps(data))
+    assert d._windows_cairo_receipt(source) == data
+    return data
+
+
+def test_windows_cairo_upgrade_preserves_both_completed_environment_payloads(tmp_path, monkeypatch):
+    import io
+    work = tmp_path / 'work'; work.mkdir()
+    native = _windows_cairo_fixture(work)
+    old = {'inputs': {'platform': 'win', 'arch': 'x64'}, 'wheels': {'CinterEnv': {}, 'RuntimeEnv': {}}}
+    data = dict(old, native_windows_cairo=native)
+    root = tmp_path / 'output'
+    before = {}
+    for profile in d._ENVIRONMENT_PROFILES:
+        scratch = work / profile; python = scratch / 'python'; python.mkdir(parents=True)
+        (python / 'python.exe').write_bytes(b'previous installed interpreter')
+        (python / 'installed-wheel').write_bytes(profile.encode())
+        manifest = d._environment_candidate_manifest(old, profile)
+        # Actual immediately preceding Drop47 producer.
+        manifest['producer_sha256'] = '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3'
+        out = d._environment_archive(root, 'win', 'x64', profile); out.parent.mkdir(parents=True, exist_ok=True)
+        d._seal_environment_archive(scratch, out, manifest)
+        before[profile] = d._verify_environment_archive(out, old, profile)['files']
+        with pytest.raises(RuntimeError, match='Windows native Cairo receipt mismatch'):
+            d._verify_environment_archive(out, data, profile)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path / name)
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *args: ({}, {}, work, data))
+    def fail(*args, **kwargs):
+        pytest.fail('Do not install Python again')
+    monkeypatch.setattr(d, '_retained_tree', fail)
+    monkeypatch.setattr(d.subprocess, 'Popen', fail)
+    log = io.StringIO()
+    d._build_environments(root, 'win', log)
+    assert log.getvalue().count('Reusing verified installed Python tree and adding Windows native Cairo DLLs') == 2
+    d._stage_environments(root, 'win', lambda msg: None)
+    for profile in d._ENVIRONMENT_PROFILES:
+        out = d._environment_archive(root, 'win', 'x64', profile)
+        new = d._verify_environment_archive(out, data, profile)
+        assert new['native_windows_cairo'] == native
+        assert all(new['files'][k] == v for k,v in before[profile].items())
+        assert set(new['files']) == set(before[profile]) | {'python/' + n for n in native['files']} | {'python/native/cairo/receipt.json'}
+        assert d._runtime_digest(out) == d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'win', 'x64', profile))
+    # Exact current receipt and retained verified archive are reused, not resealed.
+    log = io.StringIO(); d._build_environments(root, 'win', log)
+    assert log.getvalue().count('Reusing verified Python environment candidate') == 2
+
+
+def test_windows_cairo_receipt_rejects_corruption_wrong_arch_and_collisions(tmp_path):
+    source = tmp_path / 'native-windows-cairo'; native = _windows_cairo_fixture(tmp_path)
+    (source / '.DS_Store').write_bytes(b'Finder metadata')
+    assert d._windows_cairo_receipt(source) == native
+    python = tmp_path / 'python'; python.mkdir()
+    (python / 'libcairo-2.dll').write_bytes(b'other owner')
+    with pytest.raises(RuntimeError, match='collides'):
+        d._install_windows_cairo(source, python, native)
+    dll = source / 'libcairo-2.dll'; original = dll.read_bytes()
+    dll.write_bytes(original + b'changed')
+    with pytest.raises(RuntimeError, match='inventory mismatch'):
+        d._windows_cairo_receipt(source)
+    dll.write_bytes(original[:68] + b'\x4c\x01' + original[70:])
+    with pytest.raises(RuntimeError, match='not AMD64'):
+        d._windows_cairo_receipt(source)
+
+
+def test_windows_cairo_setup_reuses_verified_msys2_package_catalog(tmp_path, monkeypatch):
+    """Use the real existing MSYS2 catalog resolver and exact package hashes."""
+    import io, struct, sys
+    from types import SimpleNamespace
+    terminal = d._SERVER_ROOT.parent / 'CinterForgeTerminal'
+    monkeypatch.syspath_prepend(str(terminal))
+    from host.windows import windows_msys2_cross as msys
+    builds = tmp_path / 'Builds'; shared = builds / 'Toolchains/Windows/Downloads/UCRT64'; shared.mkdir(parents=True)
+    work = builds / 'CinterForgeServer/Intermediates/Environments/win/x64'; work.mkdir(parents=True)
+    package_names = [d._WINDOWS_CAIRO_PACKAGE, 'mingw-w64-ucrt-x86_64-pixman']
+    def add(archive, name, payload):
+        info = tarfile.TarInfo(name); info.size = len(payload); info.mode = 0o644
+        archive.addfile(info, io.BytesIO(payload))
+    header = bytearray(64); header[:2] = b'MZ'; struct.pack_into('<I', header, 60, 64)
+    database = shared / 'ucrt64.db.tar.zst'
+    with tarfile.open(database, 'w:gz') as index:
+        for name, dll in zip(package_names, ('libcairo-2.dll', 'libpixman-1-0.dll')):
+            file = shared / (name + '-1-any.pkg.tar.gz')
+            with tarfile.open(file, 'w:gz') as package:
+                add(package, 'ucrt64/bin/' + dll, header + b'PE\0\0\x64\x86' + dll.encode())
+                add(package, 'ucrt64/share/licenses/' + name.split('-')[-1] + '/COPYING', b'fixture notice')
+                add(package, 'ucrt64/include/header.h', b'not a runtime member')
+            record = {'NAME': name, 'FILENAME': file.name, 'VERSION': '1', 'SHA256SUM': d._runtime_digest(file)}
+            if name == package_names[0]: record['DEPENDS'] = package_names[1]
+            add(index, name + '-1/desc', ''.join('%' + k + '%\n' + v + '\n\n' for k,v in record.items()).encode())
+    database.with_name(database.name + '.json').write_text(json.dumps({'url': msys.UCRT_URL + database.name, 'sha256': d._runtime_digest(database)}))
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: builds)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: terminal)
+    monkeypatch.setattr(msys.urllib.request, 'urlopen', lambda *a, **k: pytest.fail('Verified cache must not access network'))
+    calls = []
+    class Cross:
+        def path(self, p): return str(p)
+        def execute(self, command, **kwargs):
+            assert command[:4] == ['bash', '-o', 'pipefail', '-c']
+            calls.append(command)
+            # Existing MSYS2 runner contract; use real archive extraction for
+            # these tiny trusted fixtures, not actual AMD64 guest execution.
+            root = Path(command[6])
+            for filename in command[7:]:
+                with tarfile.open(filename, 'r:*') as package:
+                    package.extractall(root, filter='data')
+            return SimpleNamespace(returncode=0, stdout='')
+    cross = Cross(); log = io.StringIO()
+    receipt = d._provision_windows_cairo(work, log, cross)
+    assert set(receipt['packages']) == set(package_names)
+    assert set(receipt['files']) == {'libcairo-2.dll', 'libpixman-1-0.dll', 'native/cairo/licenses/cairo/COPYING', 'native/cairo/licenses/pixman/COPYING'}
+    assert d._provision_windows_cairo(work, log, cross) == receipt and len(calls) == 1
+
+
+def test_windows_extracted_inventory_case_spelling_and_exact_bytes():
+    info = {'sha256': 'a'*64, 'size': 4, 'mode': 0o644}
+    actual = {'Lib/site-packages/Package/data': info}
+    expected = {'Lib/site-packages/package/data': info}
+    assert not d._retained_matches(actual, expected)
+    assert d._retained_matches(actual, expected, windows_paths=True)
+    assert 'sha256' in d._retained_difference(actual, {next(iter(expected)): dict(info, sha256='b'*64)}, windows_paths=True)
+    assert 'extra=1' in d._retained_difference(dict(actual, unrelated=info), expected, windows_paths=True)
+    with pytest.raises(RuntimeError, match='Ambiguous retained file names'):
+        d._retained_matches(actual, dict(expected, **actual), windows_paths=True)
+
+def test_environment_reseals_only_finder_metadata_from_verified_archive(tmp_path, monkeypatch):
+    import io, zipfile, stat
+    work = tmp_path / 'work'; work.mkdir()
+    root = tmp_path / 'server-builds'
+    data = {'inputs': {'platform': 'win', 'arch': 'x64'},
+            'wheels': {profile: {} for profile in d._ENVIRONMENT_PROFILES}}
+    for profile in d._ENVIRONMENT_PROFILES:
+        output = d._environment_archive(root, 'win', 'x64', profile)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        scratch = tmp_path / profile
+        (scratch / 'python/Lib').mkdir(parents=True)
+        (scratch / 'python/python.exe').write_bytes(b'interpreter')
+        (scratch / 'python/Lib/module.py').write_bytes(b'unchanged payload')
+        (scratch / 'python/Lib/.DS_Store').write_bytes(b'Finder metadata')
+        manifest = d._environment_candidate_manifest(data, profile)
+        d._seal_environment_archive(scratch, output, manifest)
+        assert 'python/Lib/.DS_Store' not in manifest['files']
+        if profile == 'CinterEnv':
+            # Reproduce the legacy archive using an actual regular ZIP member.
+            info = zipfile.ZipInfo('python/Lib/.DS_Store')
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            payload = b'old Finder data'
+            manifest['files'][info.filename] = {'sha256': hashlib.sha256(payload).hexdigest(),
+                                                'size': len(payload), 'mode': 0o644}
+            old = output.with_suffix('.old')
+            with zipfile.ZipFile(output) as source, zipfile.ZipFile(old, 'w') as target:
+                for member in source.infolist():
+                    if member.filename != 'manifest.json':
+                        target.writestr(member, source.read(member))
+                target.writestr(info, payload)
+                target.writestr('manifest.json', json.dumps(manifest))
+            old.replace(output)
+        assert d._verify_environment_archive(output, data, profile) == manifest
+    original = {}
+    for profile in d._ENVIRONMENT_PROFILES:
+        path = d._environment_archive(root, 'win', 'x64', profile)
+        original[profile] = (d._runtime_digest(path), d._verify_environment_archive(path, data, profile))
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path / name)
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *args: ({}, {}, work, data))
+    monkeypatch.setattr(d, '_retained_tree', lambda *a, **k: pytest.fail('No reinstall'))
+    monkeypatch.setattr(d.subprocess, 'Popen', lambda *a, **k: pytest.fail('No reinstall'))
+    log = io.StringIO()
+    d._build_environments(root, 'win', log)
+    assert 'Removed 1 Finder metadata members' in log.getvalue()
+    for profile in d._ENVIRONMENT_PROFILES:
+        path = d._environment_archive(root, 'win', 'x64', profile)
+        current = d._verify_environment_archive(path, data, profile)
+        prior_digest, prior = original[profile]
+        assert current['files'] == {k:v for k,v in prior['files'].items() if not k.endswith('/.DS_Store')}
+        if profile == 'CinterEnv':
+            backup = path.with_name(path.name + '-finder-metadata-' + prior_digest)
+            assert d._runtime_digest(backup) == prior_digest
+        else:
+            assert d._runtime_digest(path) == prior_digest
+
+
+def test_clean_environment_extraction_ignores_only_finder_metadata(tmp_path):
+    payload = b'code'
+    expected = {'module.py': {'sha256': hashlib.sha256(payload).hexdigest(), 'size': len(payload), 'mode': 0o644}}
+    work = tmp_path / 'work'; work.mkdir()
+    destination = tmp_path / 'first'
+    def produce():
+        destination.mkdir()
+        (destination / 'module.py').write_bytes(payload)
+        (destination / 'module.py').chmod(0o644)
+        (destination / '.DS_Store').write_bytes(b'Finder metadata')
+    identity = {'archive_sha256': 'a'*64}
+    assert d._retained_tree(work, 'test', identity, destination, lambda _: None,
+                            produce=produce, expected_files=expected)
+    cache = next((work / 'Retained/test').iterdir()) / 'payload'
+    (cache / '.DS_Store').write_bytes(b'changed by Finder')
+    assert d._retained_tree(work, 'test', identity, tmp_path / 'second', lambda _: None,
+                            expected_files=expected)
+    (cache / 'module.py').write_bytes(b'bad!')
+    assert not d._retained_tree(work, 'test', identity, tmp_path / 'third', lambda _: None,
+                                expected_files=expected)
+    # Unrelated extras still fail, even when Finder metadata is ignored.
+    destination = tmp_path / 'extra'
+    def produce_extra():
+        produce()
+        (destination / 'unexpected').write_bytes(b'not metadata')
+    with pytest.raises(RuntimeError, match='extra=1'):
+        d._retained_tree(work, 'extra', identity, destination, lambda _: None,
+                         produce=produce_extra, expected_files=expected)
+
+
+def test_lockard_headless_real_bytecode_and_quetzal(tmp_path):
+    """Supporting fixture: execute actual compiled 0.3.2 core, not a mock VM."""
+    import base64, runpy, shutil, struct, subprocess
+    source = d.cinterforgeSiblingRepoPath('CinterForgeWebApp')/'static/Code/IFPlayer/Runtime/Libs/ZMachine'
+    adapter = runpy.run_path(str(d.RUNTIME_SOURCE/'if_runtime.py'))
+    bundle, inputs = adapter['bundle_zmachine'](source)
+    assert source/'LICENSE' in inputs and 'globalThis.CinterZMachine' in bundle
+    data = bytearray(2048); data[0] = 3
+    for offset,value in ((4,1024),(6,1024),(8,128),(10,160),(12,384),(14,1024),(24,896),(26,1024)):
+        struct.pack_into('>H',data,offset,value)
+    data[129]=4; data[64]=32
+    # print_char '>', sread, print_char '!', quit.
+    code=bytes([0xe5,0x7f,62,0xe4,0x5f,64,0,0xe5,0x7f,33,0xba]);data[1024:1024+len(code)]=code
+    encoded=base64.b64encode(data).decode('ascii')
+    node=shutil.which('node')
+    if not node: pytest.skip('Node is only a regression test runner; native RuntimeEnv acceptance is separate')
+    script=tmp_path/'fixture.cjs'
+    script.write_text(bundle+'\n'+adapter['HOST_JS']+'\n'+'''
+const assert=require('node:assert/strict');
+(async()=>{
+  const story=STORY_BYTES;
+  cinterStart(story,null); await new Promise(r=>setImmediate(r));
+  assert(JSON.parse(cinterState()).ready); assert.equal(JSON.parse(cinterState()).output,'>');
+  const snap=JSON.parse(cinterSnapshot()); assert.equal(snap.schema,'cinterforge.if.quetzal.v1');
+  cinterStart(story,snap); await new Promise(r=>setImmediate(r));
+  assert(JSON.parse(cinterState()).ready); assert.equal(JSON.parse(cinterState()).output,'>');
+  cinterSubmit('look'); await new Promise(r=>setImmediate(r));
+  const state=JSON.parse(cinterState()); assert(state.finished); assert(state.output.endsWith('look\\n!'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''.replace('STORY_BYTES',json.dumps(encoded)),encoding='utf-8')
+    subprocess.run([node,str(script)],check=True,timeout=15)
+
+
+def test_in_world_atlas_pff_overlays_zoom_and_exit(tmp_path):
+    import io, runpy, struct, uuid
+    from PIL import Image
+    terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    mod=runpy.run_path(str(terminal/'webapp/runtime/CinterForgeBedrockMap.py'))
+    world=tmp_path/'World'; root=world/'CinterForge/Maps/World'; dim=root/'Overworld';dim.mkdir(parents=True)
+    folder=tmp_path/'display-io';folder.mkdir()
+    (dim/'LiveMap POIs.json').write_text(json.dumps({'originX':0,'originZ':0}))
+    (dim/'World POIs.json').write_text(json.dumps({'villages':[
+        {'bellX':20,'bellZ':20,'minX':20,'minZ':20,'maxX':30,'maxZ':30},
+        {'bellX':90,'bellZ':90,'minX':80,'minZ':80,'maxX':99,'maxZ':99}]}))
+    (root/'MapAnnotations.json').write_text(json.dumps({'village:overworld:20:20':{
+        'name':'Saved Town','color':'#123456','bounds':{'minX':10,'minZ':12,'maxX':50,'maxZ':60}},
+        'village:overworld:90:90':{'hidden':True}}))
+    (root/'MapPlayers.json').write_text(json.dumps({'players':[{'uuid':'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        'playerName':'Player','dimension':'overworld','hasPosition':True,'posX':20,'posZ':20}]}))
+    raw=io.BytesIO();Image.new('RGB',(128,128),'green').save(raw,format='PNG');tile=raw.getvalue()
+    header=bytearray(1064)
+    for at,val in ((4,106),(108,512),(124,1),(1052,128),(1056,128)):struct.pack_into('>I',header,at,val)
+    (dim/'World Zoomify.pff').write_bytes(header+struct.pack('>Q',1072+len(tile))+tile)
+    class Manager:
+        def find_java_world(self,name):return {'id':'fixture','name':'World','path':str(world)}
+        def craftmaster_output_root(self,row):return world/'CinterForge'
+    maps=mod['DisplayMaps'](Manager(),folder);maps.start('screen','World',256,256,generate_missing=False)
+    frame=maps.turn('screen',uuid.uuid4().hex)['map'];assert frame['tiles'];assert len(frame['overlays'])==2
+    village,player=frame['overlays'];assert village['name']=='Saved Town' and village['color']=='#123456'
+    assert player['name']=='Player'
+    frame=maps.turn('screen',uuid.uuid4().hex,'zoom+')['map'];assert frame['overlays'][0]['box']!=village['box']
+    assert maps.turn('screen',uuid.uuid4().hex,'exit')['mode']=='terminal'
+
+
+def test_standalone_display_modes_survive_worker_restart(tmp_path, monkeypatch):
+    import io, runpy, shutil, struct, sys, uuid
+    from PIL import Image
+    terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    payload=tmp_path/'host';payload.mkdir()
+    for name in ('display_host.py','if_runtime.py'):shutil.copyfile(d.RUNTIME_SOURCE/name,payload/name)
+    shutil.copyfile(terminal/'webapp/runtime/CinterForgeBedrockMap.py',payload/'CinterForgeBedrockMap.py')
+    shutil.copyfile(terminal/'webapp/data/if_titles.json',payload/'if_titles.json')
+    monkeypatch.setattr(sys,'path',list(sys.path));monkeypatch.delitem(sys.modules,'CinterForgeBedrockMap',raising=False)
+    monkeypatch.delitem(sys.modules,'if_runtime',raising=False)
+    mod=runpy.run_path(str(payload/'display_host.py'))
+    world=tmp_path/'World';root=world/'CinterForge/Maps/World';dim=root/'Overworld';dim.mkdir(parents=True)
+    (world/'level.dat').write_bytes(b'fixture')
+    (dim/'LiveMap POIs.json').write_text(json.dumps({'originX':0,'originZ':0}))
+    raw=io.BytesIO();Image.new('RGB',(128,128),'green').save(raw,format='PNG');tile=raw.getvalue()
+    header=bytearray(1064)
+    for at,val in ((4,106),(108,512),(124,1),(1052,128),(1056,128)):struct.pack_into('>I',header,at,val)
+    (dim/'World Zoomify.pff').write_bytes(header+struct.pack('>Q',1072+len(tile))+tile)
+    queue=tmp_path/'display-io';queue.mkdir();stories=tmp_path/'IF/Titles';stories.mkdir(parents=True)
+    inventory={'worlds':[{'id':'fixture','name':'World','path':str(world),'edition':'java'}]}
+    def host():return mod['DisplayHost'](queue,inventory,'fixture',stories)
+    h=host();screen='cinter_'+uuid.uuid4().hex;other='cinter_'+uuid.uuid4().hex
+    def turn(h,command='',action=None,screen=screen):
+        return h.command(uuid.uuid4().hex,{'screen':screen,'command':command,'action':action,'width':256,'height':256,'operator':True})
+    frame=turn(h,'craftmaster')['map'];assert frame['view_height']==256 and not frame['buttons'] and frame['tiles']
+    turn(h,action='zoom+');turn(h,action='right');saved=h.read_state(screen);assert saved['mode']=='map'
+    h.close();h=host();frame=turn(h,action='resume')['map'];assert frame['view_height']==256 and not frame['buttons'];assert h.read_state(screen)==saved
+    assert turn(h,action='resume',screen=other)['mode']=='terminal'
+    assert turn(h,action='nether')['map']['dimension']=='Nether';h.close();h=host()
+    assert turn(h,action='resume')['map']['dimension']=='Nether'
+    assert turn(h,action='overworld')['map']['dimension']=='Overworld'
+    assert turn(h,action='exit')['mode']=='terminal';h.close();h=host();assert turn(h,action='resume')['mode']=='terminal'
+    # Exercise dispatch/active story selection independently of native V8 (the
+    # actual Lockard bytecode + snapshot test above exercises the VM itself).
+    class Story:
+        finished=False;startup_output='Existing story prompt'
+        def __init__(self,story,root,save):self.save=save
+        def wait(self):return {'output':self.startup_output}
+        def submit(self,command,**kw):return {'output':command,'finished':command=='quit'}
+        def close(self):pass
+    g=mod['DisplayHost'].start_story.__globals__
+    monkeypatch.setitem(g,'ZMachineHeadless',Story)
+    monkeypatch.setitem(g,'acquire_story',lambda cache,item:cache/item['file'])
+    assert turn(h,'play zork1')['mode']=='if'; assert h.read_state(screen)=={'mode':'if','story':'zork1'}
+    h.close();h=host();assert turn(h,action='resume')['output']=='Existing story prompt'
+    assert turn(h,'look')['mode']=='if';assert turn(h,'quit')['mode']=='terminal'
+    h.close();h=host();assert turn(h,action='resume')['mode']=='terminal'
+    h.close()
+    sys.modules.pop('CinterForgeBedrockMap',None);sys.modules.pop('if_runtime',None)
+
+
+def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypatch):
+    """Exercise real plugin callbacks with an isolated form/SDK adapter fixture."""
+    import runpy, sys, types
+    from PIL import Image
+    from types import SimpleNamespace as NS
+    class Form:
+        def __init__(self,**kwargs):self.__dict__.update(kwargs);self.buttons=[]
+        def add_button(self,label):self.buttons.append(label);return self
+    class ActionForm(Form):pass
+    class ModalForm(Form):pass
+    for name,attributes in {
+        'endstone':{'Player':object}, 'endstone.event':{'event_handler':lambda f:f,'ScriptMessageEvent':object,'PlayerQuitEvent':object},
+        'endstone.form':{'ActionForm':ActionForm,'ModalForm':ModalForm,'TextInput':lambda *a,**k:None},
+        'endstone.plugin':{'Plugin':object},'endstone_mediaplayer':{'mediaplayer':lambda:None},
+        'terminal_mount':{k:None for k in ('SLOTS','blank','filled_panel','panel_geometry','tile_label','write_slot','remember_map_ids','repair_map_ids')},
+    }.items():
+        module=types.ModuleType(name);module.__dict__.update(attributes);monkeypatch.setitem(sys.modules,name,module)
+    source=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')/'webapp/bedrock_display/cinterforge_display.py'
+    mod=runpy.run_path(str(source));plugin=mod['CinterForgeDisplay']()
+    name='cinter_'+'1'*32
+    class Screen:
+        def info(self):return NS(pixel_width=128,pixel_height=128)
+        def update_region(self,x,y,w,h,raw,**kwargs):self.frame=Image.frombytes('RGBA',(w,h),raw)
+    screen=Screen();plugin.mp=NS(screen=lambda _:screen);plugin.hosted=True;plugin.io=tmp_path
+    for key,value in {'pending':{},'transcripts':{},'story_modes':set(),'map_modes':{},'dialog_maps':set(),'restored':{name},'resume_requests':set(),'map_refresh':{},'map_clicks':{},'focus':{},'mount_ready':True,'mounts':{}}.items():setattr(plugin,key,value)
+    callbacks=[];events=[]
+    class Player:
+        name='Test';unique_id='test';is_op=True;form=None
+        def send_form(self,form):self.form=form
+        def close_form(self):
+            if self.form:
+                form,self.form=self.form,None;form.on_close(self)
+        def send_message(self,message):pass
+    player=Player();plugin.server=NS(get_player=lambda _:player,scheduler=NS(run_task=lambda p,cb,**kw:callbacks.append(cb)))
+    plugin.emit_mount=lambda event,data:events.append((event,data));plugin.end_focus=lambda _:None
+    plugin.logger=NS(info=lambda _:None,warning=lambda _:None,error=lambda _:None)
+    def deliver(result,tile=False):
+        request=next(iter(plugin.pending));(tmp_path/(request+'.response.json')).write_text(json.dumps(result))
+        if tile:
+            bundle=tmp_path/(request+'.tiles');bundle.mkdir();Image.new('RGBA',(128,128),(0,100,0,255)).save(bundle/'0-0-0.png')
+        plugin.poll()
+        while callbacks:callbacks.pop(0)()
+    frame={'title':'World','dimension':'Overworld','width':128,'height':128,'view_height':128,'buttons':[],
+           'tiles':[['0-0-0.png',0,0,128,128]],'status':'Overworld','overlays':[]}
+    plugin.open_form(player,name);assert isinstance(player.form,ModalForm)
+    player.form.on_submit(player,['craftmaster']);deliver({'mode':'map','map':frame},tile=True)
+    assert isinstance(player.form,ActionForm) and len(player.form.buttons)==11
+    assert screen.frame.getpixel((0,0))==(0,100,0,255) and screen.frame.getpixel((127,127))==(0,100,0,255)
+    assert ('map_mode',{'screen':name,'active':False}) in events
+    player.close_form();assert name in plugin.map_modes and not plugin.focus
+    plugin.open_form(player,name);assert isinstance(player.form,ActionForm)
+    player.form.on_submit(player,5)
+    request=next(iter(plugin.pending));assert json.loads((tmp_path/(request+'.request.json')).read_text())['action']=='zoom+'
+    deliver({'mode':'map','map':frame},tile=True);assert isinstance(player.form,ActionForm)
+    player.form.on_submit(player,10);deliver({'mode':'terminal','output':'CraftMaster map closed.'})
+    assert isinstance(player.form,ModalForm) and name not in plugin.map_modes
+    player.close_form();plugin.transcripts.clear();assert 'CraftMaster map closed.' in plugin.saved_transcript(name)
