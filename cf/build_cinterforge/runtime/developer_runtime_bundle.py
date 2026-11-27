@@ -482,6 +482,8 @@ def _build_runtime_candidate(root, log):
         provider = runpy.run_path(str(provider_source))
         bds_source = cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py'
         bds = runpy.run_path(str(bds_source))
+        # Validate the exact copied pack set before candidate reuse or sealing.
+        bds['validate_essentials_dependencies'](deploy)
         for source in (provider_source, bds_source):
             inputs[source.relative_to(root.parent.parent).as_posix()] = _runtime_digest(source)
         output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
@@ -1597,8 +1599,13 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
     # archived members, links and unrelated extras remain subject to checks.
     clean_archive = expected_files is not None and not any(
         PurePosixPath(name).name == '.DS_Store' for name in expected_files)
+    # Installed Python work trees, like the sealed ZIP, exclude ordinary
+    # Finder metadata. Old installed-Python receipts may list those files.
+    # The inventory still rejects links and other nonregular members.
+    installed_python = expected_files is None and label in (
+        'CinterEnv-installed-python', 'RuntimeEnv-installed-python')
     def inventory(root):
-        return _retained_inventory(root, ignore_finder_metadata=clean_archive)
+        return _retained_inventory(root, ignore_finder_metadata=clean_archive or installed_python)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     parent = work / 'Retained' / label
     parent.mkdir(parents=True, exist_ok=True)
@@ -1608,9 +1615,20 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
             if cache.is_symlink() or (cache / 'receipt.json').is_symlink():
                 raise RuntimeError('Linked retained checkpoint')
             saved = json.loads((cache / 'receipt.json').read_text(encoding='utf-8'))
-            if (saved['identity'] != identity or saved['files'] != inventory(cache / 'payload') or
-                    (expected_files is not None and not _retained_matches(saved['files'], expected_files, windows_paths=windows_paths))):
-                raise RuntimeError('Retained checkpoint differs from receipt')
+            if saved['identity'] != identity:
+                raise RuntimeError('Retained checkpoint input identity differs from receipt')
+            saved_files = saved['files']
+            if installed_python:
+                saved_files = {name: entry for name, entry in saved_files.items()
+                               if PurePosixPath(name).name != '.DS_Store'}
+            actual = inventory(cache / 'payload')
+            if actual != saved_files:
+                difference = _retained_difference(actual, saved_files)
+                raise RuntimeError('Retained checkpoint differs from receipt: ' + (difference or 'record metadata changed'))
+            if expected_files is not None:
+                difference = _retained_difference(saved_files, expected_files, windows_paths=windows_paths)
+                if difference:
+                    raise RuntimeError('Retained checkpoint differs from expected files: ' + difference)
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             rejected = parent / (key + '-rejected-' + str(time.time_ns()))
             cache.replace(rejected)
@@ -2455,6 +2473,8 @@ def _verify_environment_archive(path, data, profile):
         # before Build can reuse their installed tree. Drop 28 changes only notice
         # acquisition; Drop 27 archives still require exact current receipts.
         # No member checks skipped.
+        # The user-supplied pre-119 producer and Drop 119 differ only in
+        # standalone pack dependency validation, not the environment recipe.
         compatible_producers = (_runtime_digest(Path(__file__)),
                                 'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
                                 'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
@@ -2466,7 +2486,9 @@ def _verify_environment_archive(path, data, profile):
                                 '53aed8cabcb63c2a1dc9e0d57736fcf609637e90621650c5c0a0b5b3e317ee00',
                                 '69ce4c722993a9b6f09d3f48fa7b1b1cf6ae77b2bfedc811b10a370ed19f953a',
                                 '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c',
-                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3')
+                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+                                '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
+                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302')
         if manifest.get('producer_sha256') not in compatible_producers:
             mismatches.append('producer_sha256')
         if manifest.get('complete_environment') is not False:
@@ -2782,6 +2804,28 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
         return
 
 
+def _extract_environment_python(api, archive, destination, report):
+    """Retry transient filesystem errors from the existing verified extractor.
+
+    The nested portable-Python unpack scratch can race host metadata writers.
+    Never interpret a failed extraction/cleanup as successful extraction;
+    retry the same producer in an empty destination and keep failed attempts
+    inside the owning Build scratch until assembly succeeds.
+    """
+    for attempt in range(3):
+        try:
+            api['_extract_portable'](archive, destination)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTEMPTY, errno.EBUSY) or attempt == 2:
+                raise
+            if destination.exists() or destination.is_symlink():
+                rejected = destination.with_name(destination.name + '-extract-rejected-' + str(attempt + 1))
+                destination.replace(rejected)
+            report(f'[Cinter build] Portable Python extraction attempt {attempt + 1} failed ({exc}); retrying verified archive in a fresh tree')
+            time.sleep(0.25 * (attempt + 1))
+
+
 def _build_environments(root, selection, log):
     """Assemble the two Python environment candidates from Setup's offline wheels."""
     builds = cinterforgeBuildsRootPath()
@@ -2850,7 +2894,7 @@ def _build_environments(root, selection, log):
                         _build_foreign_environment(cross, target, work, data, profile, scratch, output, say)
                         continue
                     def install_python():
-                        api['_extract_portable'](target['path'], python)
+                        _extract_environment_python(api, target['path'], python, say)
                         exe = api['_binary'](python, system)
                         if system != 'win' and not exe.is_file():
                             shutil.copy2(python / 'bin/python3', exe)
@@ -3096,7 +3140,9 @@ def _verified_environment_acceptance(root, system, arch, profile, data):
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3')):
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+                                '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
+                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
     status = receipt['native_status']
     if not isinstance(status, dict) or not status.get('limitations'):
@@ -3636,6 +3682,9 @@ def server_lifecycle(arguments):
                     except Exception as exc:
                         report(f'[Cinter publish] Separate Bedrock hosting candidate NOT published: {exc}')
         except Exception as exc:
+            import traceback
+            log.write(traceback.format_exc())
+            log.flush()
             report(f'[Cinter] FAILED: {exc}')
             return 1
     return 0

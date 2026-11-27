@@ -582,6 +582,8 @@ def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeyp
 @pytest.mark.parametrize('previous_producer', [
     'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
     'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
+    '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
+    '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
 ])
 def test_build_reuses_verified_prior_candidate_and_assembles_remaining_profile(tmp_path, monkeypatch, previous_producer):
     import io
@@ -1858,3 +1860,98 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
     player.form.on_submit(player,10);deliver({'mode':'terminal','output':'CraftMaster map closed.'})
     assert isinstance(player.form,ModalForm) and name not in plugin.map_modes
     player.close_form();plugin.transcripts.clear();assert 'CraftMaster map closed.' in plugin.saved_transcript(name)
+
+
+@pytest.mark.parametrize('profile', ['CinterEnv', 'RuntimeEnv'])
+def test_installed_python_checkpoint_ignores_finder_only(tmp_path, profile):
+    label = profile + '-installed-python'
+    identity = {'install_recipe': 'isolated-offline-ensurepip-no-compile-v1'}
+    messages = []
+    first = tmp_path / 'first'
+    def produce():
+        (first / 'lib').mkdir(parents=True)
+        (first / 'lib/module.py').write_bytes(b'verified module')
+        (first / 'lib/.DS_Store').write_bytes(b'Finder metadata')
+    assert d._retained_tree(tmp_path, label, identity, first, messages.append, produce=produce)
+    cache = next((tmp_path / 'Retained' / label).iterdir())
+    receipt_path = cache / 'receipt.json'
+    receipt = json.loads(receipt_path.read_text())
+    assert 'lib/.DS_Store' not in receipt['files']
+    # Reproduce a prior receipt that included Finder metadata, then Finder
+    # changing the file after the checkpoint was sealed.
+    receipt['files'] = d._retained_inventory(cache / 'payload')
+    receipt_path.write_text(json.dumps(receipt))
+    (cache / 'payload/lib/.DS_Store').write_bytes(b'new Finder bytes')
+    second = tmp_path / 'second'
+    assert d._retained_tree(tmp_path, label, identity, second, messages.append,
+                            produce=lambda: pytest.fail('No reinstall'))
+    assert (second / 'lib/module.py').read_bytes() == b'verified module'
+    (cache / 'payload/lib/module.py').write_bytes(b'changed module')
+    assert not d._retained_tree(tmp_path, label, identity, tmp_path / 'third', messages.append)
+    assert 'lib/module.py sha256' in messages[-1]
+    assert len(list((tmp_path / 'Retained' / label).glob('*-rejected-*'))) == 1
+
+
+def test_verified_extractor_retries_only_transient_error_in_fresh_tree(tmp_path, monkeypatch):
+    import errno
+    source = tmp_path / 'input.tar.gz'
+    destination = tmp_path / 'python'
+    calls, messages = [], []
+    def extract(archive, target):
+        assert archive == source and not target.exists()
+        calls.append(target)
+        target.mkdir()
+        if len(calls) == 1:
+            (target / 'partial').write_bytes(b'not reusable')
+            raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'lib')
+        (target / 'verified').write_bytes(b'complete')
+    monkeypatch.setattr(d.time, 'sleep', lambda _: None)
+    d._extract_environment_python({'_extract_portable': extract}, source, destination, messages.append)
+    assert len(calls) == 2
+    assert (destination / 'verified').read_bytes() == b'complete'
+    assert not (destination / 'partial').exists()
+    assert (tmp_path / 'python-extract-rejected-1/partial').read_bytes() == b'not reusable'
+    assert 'retrying verified archive' in messages[0]
+    failures = []
+    def bad(archive, target):
+        failures.append(archive)
+        raise OSError(errno.EACCES, 'permission denied')
+    with pytest.raises(OSError, match='permission denied'):
+        d._extract_environment_python({'_extract_portable': bad}, source, tmp_path / 'denied', messages.append)
+    assert len(failures) == 1
+
+
+def test_pack_only_update_reuses_both_mac_environment_archives(tmp_path, monkeypatch):
+    import io
+    work = tmp_path / 'work'; work.mkdir()
+    root = tmp_path / 'output'
+    data = {'inputs': {'platform': 'mac', 'arch': 'arm64'},
+            'wheels': {'CinterEnv': {}, 'RuntimeEnv': {}}}
+    prior = {'CinterEnv': '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
+             'RuntimeEnv': '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d'}
+    original = {}
+    for profile, producer in prior.items():
+        scratch = work / profile
+        executable = scratch / 'python/bin/python'
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(profile.encode()); executable.chmod(0o755)
+        manifest = d._environment_candidate_manifest(data, profile)
+        manifest['producer_sha256'] = producer
+        out = d._environment_archive(root, 'mac', 'arm64', profile)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        d._seal_environment_archive(scratch, out, manifest)
+        original[profile] = d._runtime_digest(out)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path / name)
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *args: ({}, {}, work, data))
+    monkeypatch.setattr(d, '_retained_tree', lambda *a, **k: pytest.fail('No reinstall'))
+    monkeypatch.setattr(d.subprocess, 'Popen', lambda *a, **k: pytest.fail('No pip'))
+    log = io.StringIO()
+    d._build_environments(root, 'mac', log)
+    assert log.getvalue().count('Reusing verified Python environment candidate') == 2
+    d._stage_environments(root, 'mac', lambda _: None)
+    for profile, checksum in original.items():
+        assert d._runtime_digest(d._environment_archive(root, 'mac', 'arm64', profile)) == checksum
+        assert d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile)) == checksum
