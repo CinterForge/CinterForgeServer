@@ -1149,24 +1149,35 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
         artifacts.append((path,receipt))
     monkeypatch.setattr(d,'_environment_wheel_inputs',lambda *args: (None,None,None,{}))
     monkeypatch.setattr(d,'_verified_environment_acceptance',lambda root,system,arch,profile,data: artifacts[d._ENVIRONMENT_PROFILES.index(profile)])
-    remote={}; uploaded=[]; buckets=[]
+    remote={}; uploaded=[]; buckets=[]; purges=[]
     def put(cfg,key,path):
         uploaded.append(key); remote[key]=path.read_bytes()
     def get(cfg,key,path,expected_size):
         assert len(remote[key])==expected_size; path.write_bytes(remote[key])
     r2=types.SimpleNamespace(_load_config=lambda path,provider,required_bucket: buckets.append(required_bucket) or {'bucket':required_bucket},
-        _list_remote=lambda *args: {}, _cache_purge_settings=lambda *args: None, _put_file=put, _get_file=get,
-        _request=lambda cfg,method,key: (200,{},remote[key]), purge_bucket_cache=lambda *args: None)
+        _list_remote=lambda cfg,prefix: {key[len(prefix)+1:]: {'size':len(value)} for key,value in remote.items() if key.startswith(prefix+'/')}, _cache_purge_settings=lambda *args: None, _put_file=put, _get_file=get,
+        _request=lambda cfg,method,key: (200,{},remote[key]), purge_bucket_cache=lambda *args: purges.append('purged'))
     host=types.ModuleType('host'); host.__path__=[]
     publishing=types.ModuleType('host.publishing'); publishing.cloudflare_r2_sync=r2
     monkeypatch.setitem(sys.modules,'host',host); monkeypatch.setitem(sys.modules,'host.publishing',publishing)
     monkeypatch.setattr(d,'cinterforgeSiblingRepoPath',lambda name: tmp_path)
     monkeypatch.delenv('CINTERFORGE_SETUP_DISABLE_UPLOADS',raising=False)
-    monkeypatch.setattr(d.urllib.request,'urlopen',lambda url,timeout: io.BytesIO(remote[url.removeprefix('https://cinterforge.ucreg.io/')]))
+    from urllib.error import HTTPError
+    def public(request, timeout):
+        assert request.get_header('User-agent').startswith('CinterForgeServer/')
+        assert purges
+        return io.BytesIO(remote[request.full_url.removeprefix('https://cinterforge.ucreg.io/')])
+    def blocked(request, timeout):
+        raise HTTPError(request.full_url, 403, 'Forbidden', {'CF-Ray':'fixture-ray','CF-Mitigated':'challenge'}, None)
+    monkeypatch.setattr(d.urllib.request,'urlopen',blocked)
     d._publish_environments(tmp_path,'mac','dryrun',lambda msg: None)
     assert not uploaded and buckets==['cdn-assets-dev','cinterforge']
     with pytest.raises(RuntimeError,match='Production environment release'):
         d._publish_environments(tmp_path,'mac','release',lambda msg: None)
+    with pytest.raises(RuntimeError,match=r'Public CDN GET failed HTTP 403: .*CF-Ray=fixture-ray'):
+        d._publish_environments(tmp_path,'mac','beta',lambda msg: None)
+    assert len(uploaded)==1 and not any(k.endswith('manifest.json') for k in remote)
+    monkeypatch.setattr(d.urllib.request,'urlopen',public)
     d._publish_environments(tmp_path,'mac','beta',lambda msg: None)
     prefix='CinterForgeServer/Distribution/beta/Environments/mac/arm64/'
     assert len(uploaded)==3 and all(k.startswith(prefix) for k in uploaded)
@@ -1281,3 +1292,58 @@ def test_all_platforms_finish_independently(tmp_path, monkeypatch):
     monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
     assert d.server_lifecycle(['all','all','publish','beta']) == 1
     assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
+
+
+def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, monkeypatch):
+    import sys, types, io
+    from zipfile import ZipFile
+    terminal=tmp_path/'CinterForgeTerminal'
+    launcher=terminal/'webapp/bedrock_display/launch.py'; launcher.parent.mkdir(parents=True); launcher.write_text('launcher')
+    root=tmp_path/'Builds/CinterForgeServer'; root.mkdir(parents=True)
+    provider=tmp_path/'Builds/CinterForgeTerminal/Dependencies/BedrockDisplay/linux'; provider.mkdir(parents=True)
+    names=['endstone_mediaplayer.so','python/bin/python3','site/endstone.py']
+    for name in names:
+        p=provider/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(name.encode()); p.chmod(0o755)
+    pins={'endstone_and_mediaplayer':{'linux':['platform','a'*64,'release','b'*64,'plugin']},'sdk_archive':['sdk','c'*64],'bds_archive_sha256':{'linux':'d'*64}}
+    receipt={'schema':'cinterforge.terminal.bedrock-display.v1','target':'linux','endstone':'0.11.16','mediaplayer':'2.3.1',
+             'wheel_sha256':'a'*64,'provider_sha256':'b'*64,'sdk_sha256':'c'*64,'files':{name:d._runtime_digest(provider/name) for name in names}}
+    (provider/'receipt.json').write_text(json.dumps(receipt))
+    built=root/'CinterForgeRuntime-0.1.0.zip'; staged=root/'Staged/0.1.0'/built.name; staged.parent.mkdir(parents=True)
+    payload={name:name.encode() for name in (d.RUNTIME_WHEEL,'prepare.py','terminal_mount.py','CinterForgeBedrockAccess.py','bedrock_status_bridge/manifest.json',
+                                           'bedrock_terminal_resources/manifest.json','bedrock_testgrounds/manifest.json')}
+    with ZipFile(built,'w') as z:
+        for name,data in payload.items(): z.writestr(name,data)
+        z.writestr('manifest.json',json.dumps({'schema':'cinterforge.runtime.deployment.v1','version':'0.1.0','endstone':'0.11.16','mediaplayer':'2.3.1','sdk':'0.1.0','bds':'1.26.65.1',
+            'files':{name:hashlib.sha256(data).hexdigest() for name,data in payload.items()},'provider_pins':pins}))
+    staged.write_bytes(built.read_bytes())
+    monkeypatch.setattr(d,'cinterforgeBuildsRootPath',lambda:tmp_path/'Builds')
+    monkeypatch.setattr(d,'cinterforgeSiblingRepoPath',lambda name:tmp_path/name)
+    def check_provider(path,meta,target):
+        assert target=='linux' and all(d._runtime_digest(path/name)==sha for name,sha in meta['files'].items())
+    monkeypatch.setattr(d.runpy,'run_path',lambda *a,**k:{'_display_provider_members':check_provider,'compatible_bds_entry':lambda target:{'sha256':'d'*64}})
+    remote={}; uploaded=[]
+    def put(cfg,key,path): uploaded.append(key); remote[key]=path.read_bytes()
+    def get(cfg,key,path,expected_size):
+        assert len(remote[key])==expected_size; path.write_bytes(remote[key])
+    r2=types.SimpleNamespace(_load_config=lambda *a,**k:{},_cache_purge_settings=lambda *a:None,
+        _list_remote=lambda cfg,prefix:{key[len(prefix)+1:]:{'size':len(data)} for key,data in remote.items() if key.startswith(prefix+'/')},
+        _put_file=put,_get_file=get,_request=lambda cfg,method,key:(200,{},remote[key]),purge_bucket_cache=lambda *a:None)
+    host=types.ModuleType('host'); host.__path__=[]
+    publishing=types.ModuleType('host.publishing'); publishing.cloudflare_r2_sync=r2
+    monkeypatch.setitem(sys.modules,'host',host); monkeypatch.setitem(sys.modules,'host.publishing',publishing)
+    monkeypatch.setattr(d.urllib.request,'urlopen',lambda request,timeout:io.BytesIO(remote[request.full_url.removeprefix('https://cinterforge.ucreg.io/')]))
+    d._publish_hosting_candidates(root,'linux','release',lambda msg:None)
+    assert not uploaded
+    d._publish_hosting_candidates(root,'linux','beta',lambda msg:None)
+    assert len(uploaded)==2 and uploaded[-1].endswith('/manifest.json')
+    doc=json.loads(remote[uploaded[-1]]); assert doc['standalone_endstone_accepted'] is False
+    local=root/'Distribution/beta/Bedrock/linux/x64'/d._HOSTING_NAME
+    assert doc['artifact']['sha256']==d._runtime_digest(local)
+    manifest=d._hosting_bundle_manifest(local,'linux','x64')
+    assert 'provider/python/bin/python3' in manifest['files'] and 'launch.py' in manifest['files']
+    assert not any('bedrock_server' in name for name in manifest['files'])
+    assert manifest['files']['provider/python/bin/python3']['mode']==0o755
+    d._publish_hosting_candidates(root,'linux','beta',lambda msg:None)
+    assert len(uploaded)==3 and uploaded[-1].endswith('/manifest.json')
+    with pytest.raises(RuntimeError,match='Build and Stage differ'):
+        built.write_bytes(b'changed'); d._assemble_hosting_bundle(root,'linux','x64',local.parent,lambda msg:None)

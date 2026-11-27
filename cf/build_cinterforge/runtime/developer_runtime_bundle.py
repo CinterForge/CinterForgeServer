@@ -2190,7 +2190,7 @@ def _verify_environment_archive(path, data, profile):
                                 '53aed8cabcb63c2a1dc9e0d57736fcf609637e90621650c5c0a0b5b3e317ee00',
                                 '69ce4c722993a9b6f09d3f48fa7b1b1cf6ae77b2bfedc811b10a370ed19f953a',
                                 '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c',
-                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861')
+                                'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757')
         if manifest.get('producer_sha256') not in compatible_producers:
             mismatches.append('producer_sha256')
         if manifest.get('complete_environment') is not False:
@@ -2613,7 +2613,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data):
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861')):
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
     status = receipt['native_status']
     if not isinstance(status, dict) or not status.get('limitations'):
@@ -2729,6 +2729,170 @@ def _publish_environments(root, selection, channel, report):
     finally:
         sys.path.remove(str(terminal))
 
+
+
+_HOSTING_SCHEMA = 'cinterforge.bedrock-hosting.distribution.v1'
+_HOSTING_NAME = 'BedrockHosting.zip'
+_HOSTING_SCOPE = 'standalone Bedrock deployment candidate; native client acceptance pending'
+
+
+def _hosting_bundle_manifest(path, system, arch, *, expected=None):
+    """Verify every packaged byte, mode and explicit platform scope."""
+    import stat
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        if len(names) != len(set(n.casefold() for n in names)):
+            raise RuntimeError('Duplicate hosting bundle member')
+        doc = json.loads(z.read('manifest.json'))
+        fields = {'schema': _HOSTING_SCHEMA, 'version': RUNTIME_VERSION, 'platform': system,
+                  'arch': arch, 'scope': _HOSTING_SCOPE, 'standalone_endstone_accepted': False}
+        files = doc.get('files')
+        if (any(doc.get(k) != v for k, v in fields.items()) or not isinstance(files, dict) or
+                set(names) != set(files) | {'manifest.json'} or
+                (expected is not None and doc != expected)):
+            raise RuntimeError('Hosting bundle manifest mismatch')
+        provider_target = 'win' if system == 'win' else 'linux'
+        required = {'deployment.zip', 'launch.py', 'provider/receipt.json',
+                    'provider/' + ('endstone_mediaplayer.dll' if provider_target == 'win' else 'endstone_mediaplayer.so'),
+                    'provider/' + ('python/python.exe' if provider_target == 'win' else 'python/bin/python3')}
+        if system == 'mac':
+            required |= {'guest/' + name for name in ('run-mac-bds.sh', 'CinterBDSVM', 'CinterBDSNetRelay',
+                'cinter-bds-kernel', 'cinter-bds-initrd.img', 'cinter-bds-cmdline',
+                'GuestRuntime/glibc-x86_64/ld-linux-x86-64.so.2', 'GuestRuntime/cinter-nethernet-probe')}
+        if not required <= set(files) or sum(z.getinfo(n).file_size for n in names) > 8*1024**3:
+            raise RuntimeError('Incomplete or oversized hosting bundle')
+        for name, entry in files.items():
+            rel = PurePosixPath(name)
+            info = z.getinfo(name); mode = info.external_attr >> 16
+            if (name != rel.as_posix() or rel.is_absolute() or '..' in rel.parts or '\\' in name or ':' in name or
+                    not stat.S_ISREG(mode) or info.file_size != entry['size'] or mode & 0o777 != entry['mode'] or
+                    rel.name.lower() in ('bedrock_server', 'bedrock_server.exe') or
+                    rel.name.lower().startswith('bedrock-server-') or
+                    not (name in ('deployment.zip', 'launch.py') or name.startswith('provider/') or
+                         (system == 'mac' and name.startswith('guest/')))):
+                raise RuntimeError('Unsafe hosting bundle member: ' + name)
+            with z.open(info) as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != entry['sha256']:
+                    raise RuntimeError('Hosting member SHA mismatch: ' + name)
+    return doc
+
+
+def _assemble_hosting_bundle(root, system, arch, local, report):
+    """Compose existing owner outputs only; never download BDS or build Terminal."""
+    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    builds = cinterforgeBuildsRootPath()
+    built = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
+    staged = root / 'Staged' / RUNTIME_VERSION / built.name
+    for source in (built, staged):
+        if not source.is_file() or any(part.is_symlink() for part in (source, *source.parents)):
+            raise RuntimeError('Missing or linked Server deployment candidate: ' + str(source))
+    manifest = _verify_runtime_candidate(staged)
+    pins = manifest['provider_pins']
+    if (any(manifest.get(k) != v for k,v in {'endstone':'0.11.16','mediaplayer':'2.3.1','sdk':'0.1.0','bds':'1.26.65.1'}.items()) or
+            not {'terminal_mount.py','CinterForgeBedrockAccess.py'} <= manifest['files'].keys()):
+        raise RuntimeError('Incompatible standalone deployment inputs')
+    if _runtime_digest(built) != _runtime_digest(staged):
+        raise RuntimeError('Server deployment Build and Stage differ')
+    target = 'win' if system == 'win' else 'linux'
+    provider = builds / 'CinterForgeTerminal/Dependencies/BedrockDisplay' / target
+    receipt = provider / 'receipt.json'
+    if not receipt.is_file() or any(part.is_symlink() for part in (receipt, *receipt.parents)):
+        raise RuntimeError('Missing or linked Terminal display provider receipt: ' + str(receipt))
+    meta = json.loads(receipt.read_text('utf-8'))
+    pin = pins['endstone_and_mediaplayer'][target]
+    expected = {'schema': 'cinterforge.terminal.bedrock-display.v1', 'target': target,
+                'endstone': '0.11.16', 'mediaplayer': '2.3.1', 'wheel_sha256': pin[1],
+                'provider_sha256': pin[3], 'sdk_sha256': pins['sdk_archive'][1]}
+    if any(meta.get(k) != v for k,v in expected.items()):
+        raise RuntimeError('Terminal provider receipt differs from Server deployment pins')
+    access = runpy.run_path(str(cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py'))
+    if pins['bds_archive_sha256'][target] != access['compatible_bds_entry'](target)['sha256']:
+        raise RuntimeError('Standalone deployment official Bedrock pin mismatch')
+    access['_display_provider_members'](provider, meta, target)
+    sources = {'deployment.zip': staged, 'launch.py': terminal / 'webapp/bedrock_display/launch.py',
+               'provider/receipt.json': provider / 'receipt.json'}
+    sources.update({'provider/' + n: provider / n for n in meta['files']})
+    if system == 'mac':
+        sys.path.insert(0, str(terminal)); sys.path.insert(0, str(terminal / 'host/linux'))
+        try:
+            from host.linux.lifecycle import verify_guest
+            from host.lifecycle.universal_package import _files_under
+            guest = verify_guest()
+            if guest.resolve() != (builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64').resolve():
+                raise RuntimeError('Unexpected Terminal LinuxKit owner path')
+            sources.update(_files_under(guest, 'guest'))
+        finally:
+            sys.path.remove(str(terminal / 'host/linux')); sys.path.remove(str(terminal))
+    files = {}
+    for name, source in sources.items():
+        if (not source.is_file() or source.is_symlink() or PurePosixPath(name).name.lower() in ('bedrock_server', 'bedrock_server.exe')
+                or PurePosixPath(name).name.lower().startswith('bedrock-server-')):
+            raise RuntimeError('Missing, linked or prohibited hosting input: ' + str(source))
+        files[name] = {'sha256': _runtime_digest(source), 'size': source.stat().st_size, 'mode': source.stat().st_mode & 0o777}
+    doc = {'schema': _HOSTING_SCHEMA, 'version': RUNTIME_VERSION, 'platform': system, 'arch': arch,
+           'scope': _HOSTING_SCOPE, 'standalone_endstone_accepted': False, 'files': files}
+    local.mkdir(parents=True, exist_ok=True)
+    archive = local / _HOSTING_NAME
+    if archive.is_file() and not archive.is_symlink():
+        try:
+            _hosting_bundle_manifest(archive, system, arch, expected=doc)
+            report('[Cinter publish] Reusing verified Bedrock hosting bundle: ' + str(archive))
+            return archive
+        except (OSError, RuntimeError, ValueError, KeyError, zipfile.BadZipFile):
+            pass
+    pending = Path(tempfile.mkdtemp(prefix='hosting-', dir=local)) / _HOSTING_NAME
+    with zipfile.ZipFile(pending, 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, source in sorted(sources.items()):
+            z.write(source, name)
+        z.writestr('manifest.json', json.dumps(doc, indent=2, sort_keys=True) + '\n')
+    _hosting_bundle_manifest(pending, system, arch, expected=doc)
+    if archive.exists():
+        archive.replace(local / (_HOSTING_NAME + '-previous-' + str(time.time_ns())))
+    pending.replace(archive)
+    return archive
+
+
+def _publish_hosting_candidates(root, selection, channel, report):
+    """Independent beta-only hosting distribution; never claim Endstone Test."""
+    if channel != 'beta':
+        return
+    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    sys.path.insert(0, str(terminal))
+    try:
+        from host.publishing import cloudflare_r2_sync as r2
+        config = Path(os.environ.get('CINTERFORGE_CLOUDFLARE_CONFIG') or
+                      os.environ.get('CINTER_CLOUDFLARE_CONFIG') or str(Path.home() / 'cfdev/config.json')).expanduser()
+        cfg = r2._load_config(config, 'auto', required_bucket='cinterforge')
+        r2._cache_purge_settings(cfg)
+        for system, arch in _selected_environment_targets(selection):
+            prefix = f'CinterForgeServer/Distribution/beta/Bedrock/{system}/{arch}'
+            local = root / 'Distribution/beta/Bedrock' / system / arch
+            source = _assemble_hosting_bundle(root, system, arch, local, report)
+            digest = _runtime_digest(source); size = source.stat().st_size
+            key = f'{prefix}/{digest}/{source.name}'
+            existing = r2._list_remote(cfg, prefix).get(f'{digest}/{source.name}')
+            if not existing or existing.get('size') != size:
+                r2._put_file(cfg, key, source)
+            checked = local / (digest + '-remote.zip')
+            if not checked.is_file() or checked.stat().st_size != size or _runtime_digest(checked) != digest:
+                r2._get_file(cfg, key, checked, expected_size=size)
+            if _runtime_digest(checked) != digest:
+                raise RuntimeError('R2 hosting bundle SHA mismatch: ' + key)
+            r2.purge_bucket_cache(cfg)
+            _verify_public_environment(key, size, digest, report)
+            manifest = local / 'manifest.json'
+            _write_environment_json(manifest, {'schema': _HOSTING_SCHEMA, 'version': RUNTIME_VERSION,
+                'platform': system, 'arch': arch, 'scope': _HOSTING_SCOPE, 'standalone_endstone_accepted': False,
+                'artifact': {'key': key, 'sha256': digest, 'bytes': size}})
+            r2._put_file(cfg, prefix + '/manifest.json', manifest)
+            _, _, payload = r2._request(cfg, 'GET', key=prefix + '/manifest.json')
+            if hashlib.sha256(payload).hexdigest() != _runtime_digest(manifest):
+                raise RuntimeError('R2 hosting manifest mismatch')
+            r2.purge_bucket_cache(cfg)
+            _verify_public_environment(prefix + '/manifest.json', manifest.stat().st_size, _runtime_digest(manifest), report)
+            report(f'[Cinter publish] PASS beta {system}/{arch} standalone Bedrock hosting candidate (not native accepted)')
+    finally:
+        sys.path.remove(str(terminal))
 
 def _test_environments(root, selection, log):
     """Run the real staged interpreters from a relocated extraction.
@@ -2978,6 +3142,10 @@ def server_lifecycle(arguments):
                     _test_environments(root, args.platform, log)
                 elif phase == 'publish':
                     _publish_environments(root, args.platform, args.tail[-1], report)
+                    try:
+                        _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
+                    except Exception as exc:
+                        report(f'[Cinter publish] Separate Bedrock hosting candidate NOT published: {exc}')
         except Exception as exc:
             report(f'[Cinter] FAILED: {exc}')
             return 1
