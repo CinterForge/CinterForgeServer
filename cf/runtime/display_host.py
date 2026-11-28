@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 # sibling payload, not an ambient checkout or site customization.
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from CinterForgeBedrockMap import DisplayMaps
+from CinterForgeBedrockMap import DisplayMaps, MAP_ACTIONS, LAYERS, DEFAULT_LAYERS
 from if_runtime import ZMachineHeadless
 
 SIZES = {(w*128,h*128) for w in range(1,8) for h in range(1,5)}
@@ -140,7 +140,7 @@ class DisplayHost:
         if screen in self.maps.active:
             state = self.maps.active[screen]
             record = {'mode':'map','world':state['world']['id'],'size':list(state['size']),
-                      'dimension':state['dimension'],'view':state['view']}
+                      'dimension':state['dimension'],'view':state['view'],'layers':state['layers'],'list_pages':state['list_pages']}
         elif screen in self.fiction:
             record = {'mode':'if','story':self.story_keys[screen]}
         path = self.state_path(screen)
@@ -178,7 +178,10 @@ class DisplayHost:
                 raise ValueError('Invalid saved map viewport')
             if len(self.maps.active)>=16:raise RuntimeError('Maximum active map displays reached')
             self.maps.start(screen,saved['world'],*size,generate_missing=False)
-            self.maps.active[screen].update(dimension=dimension,view=tuple(view) if view else None)
+            layers=saved.get('layers',list(DEFAULT_LAYERS));pages=saved.get('list_pages',{'players':0,'places':0})
+            if not isinstance(layers,list) or any(not isinstance(k,str) or k not in LAYERS for k in layers) or len(set(layers))!=len(layers):raise ValueError('Invalid saved map layers')
+            if not isinstance(pages,dict) or set(pages)!={'players','places'} or any(type(v) is not int or not 0<=v<=2**31 for v in pages.values()):raise ValueError('Invalid saved map directory pages')
+            self.maps.active[screen].update(dimension=dimension,view=tuple(view) if view else None,layers=layers,list_pages=pages)
             return self.maps.turn(screen,request)
         if saved['mode']=='if':
             return self.start_story(screen,saved['story'])
@@ -200,7 +203,7 @@ class DisplayHost:
             raise ValueError('Invalid display input')
         if action=='resume': return self.resume(screen,request,data)
         if action is not None:
-            if screen not in self.maps.active or action not in ('refresh','zoom+','zoom-','left','right','up','down','fit','home','overworld','nether','end','exit'):
+            if screen not in self.maps.active or action not in MAP_ACTIONS:
                 raise ValueError('No active CraftMaster map')
             return self.maps.turn(screen,request,action)
         if screen in self.maps.active:
@@ -223,7 +226,7 @@ class DisplayHost:
         parts = shlex.split(command)
         name = parts[0].casefold() if parts else ''
         if name == 'help' and len(parts)==1:
-            return {'mode':'terminal','output':'help  Show available commands\ngames  Show available stories\nplay <title>  Play a story\ncraftmaster [world]  Open Atlas\nexit  Close the command form'}
+            return {'mode':'terminal','output':'help  Show available commands\ngames  Show available stories\nplay <title>  Play a story\ncraftmaster [world]  Open Atlas\nEnter submits text. Done leaves the display without closing its session.'}
         if name == 'games' and len(parts)==1:
             return {'mode':'terminal','output':'\n'.join(key+'  '+item['title'] for key,item in self.titles.items())}
         if name == 'craftmaster':

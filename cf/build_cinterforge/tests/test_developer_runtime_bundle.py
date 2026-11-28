@@ -1751,6 +1751,53 @@ def test_in_world_atlas_pff_overlays_zoom_and_exit(tmp_path):
     frame=maps.turn('screen',uuid.uuid4().hex,'zoom+')['map'];assert frame['overlays'][0]['box']!=village['box']
     assert maps.turn('screen',uuid.uuid4().hex,'exit')['mode']=='terminal'
 
+    # Every Bedrock size uses the same native controls, but only 5x4 gives
+    # terrain space to the directory. Include offscreen and no-position entries.
+    record=json.loads((dim/'World POIs.json').read_text())
+    for key in mod['CONTENT_LAYERS']:
+        record[key]=[{'x':40,'y':64,'z':40},{'x':90,'y':64,'z':90}]
+    for i in range(20):
+        record['villages'].append({'bellX':200+i*10,'bellZ':200,'minX':200+i*10,'minZ':200,
+            'maxX':205+i*10,'maxZ':205,'name':f'Town {i:02d}'})
+    (dim/'World POIs.json').write_text(json.dumps(record))
+    roster=json.loads((root/'MapPlayers.json').read_text())
+    roster['players'] += [{'uuid':str(uuid.UUID(int=i+1)),'playerName':f'Visitor {i:02d}',
+                           'hasPosition':False} for i in range(20)]
+    (root/'MapPlayers.json').write_text(json.dumps(roster))
+    maps=mod['DisplayMaps'](Manager(),folder,dialog_controls=True)
+    for size in ((128,128),(256,256),(384,384),(512,512),(256,128),(384,256),(512,384),(640,512)):
+        maps.start('screen','World',*size,generate_missing=False)
+        def turn(action='refresh'):return maps.turn('screen',uuid.uuid4().hex,action)['map']
+        frame=turn();assert not frame['buttons'] and frame['view_height']==size[1]
+        assert len(frame['layers'])==13
+        assert {x['key'] for x in frame['layers'] if x['visible']}=={'players','places','spawn'}
+        assert ('directory' in frame)==(size==(640,512))
+        if size!=(640,512):
+            assert frame['map_width']==size[0]
+            with pytest.raises(ValueError,match='5×4'):turn('list:players:next')
+        else:
+            assert frame['map_width']==432
+            assert frame['directory']['players']['total']==21
+            assert frame['directory']['places']['total']==21 # excludes hidden place
+            assert frame['directory']['players']['rows'][0]['name']=='1. Player'
+            assert frame['directory']['places']['rows'][0]['name']=='Saved Town'
+            second=turn('list:players:next')['directory']['players']
+            assert second['page']==1 and len(second['rows'])==7
+            assert second['rows'][-1]['name']=='21. Visitor 19'
+            assert turn('list:players:next')['directory']['players']==second
+            assert turn('list:places:next')['directory']['places']['rows'][-1]['name']=='Town 19'
+            # Lists do not depend on which markers are visible.
+            assert turn('layer:players')['directory']['players']==second
+        frame=turn('layer:all')
+        assert all(x['visible'] for x in frame['layers'])
+        content=[x for x in frame['overlays'] if x['kind']=='content']
+        assert len(content)==1 and set(content[0]['colors'])=={v[1] for v in mod['CONTENT_LAYERS'].values()}
+        assert turn('layer:all')['overlays']==[]
+        frame=turn('layer:chests')
+        assert all(x['kind']=='content' for x in frame['overlays'])
+        assert set(frame['overlays'][0]['colors'])=={'#ffd24a'}
+        assert maps.turn('screen',uuid.uuid4().hex,'exit')['mode']=='terminal'
+
 
 def test_standalone_display_modes_survive_worker_restart(tmp_path, monkeypatch):
     import io, runpy, shutil, struct, sys, uuid
@@ -1777,8 +1824,12 @@ def test_standalone_display_modes_survive_worker_restart(tmp_path, monkeypatch):
     def turn(h,command='',action=None,screen=screen):
         return h.command(uuid.uuid4().hex,{'screen':screen,'command':command,'action':action,'width':256,'height':256,'operator':True})
     frame=turn(h,'craftmaster')['map'];assert frame['view_height']==256 and not frame['buttons'] and frame['tiles']
-    turn(h,action='zoom+');turn(h,action='right');saved=h.read_state(screen);assert saved['mode']=='map'
+    turn(h,action='zoom+');turn(h,action='right');turn(h,action='layer:chests');turn(h,action='layer:players');saved=h.read_state(screen);assert saved['mode']=='map' and 'chests' in saved['layers'] and 'players' not in saved['layers']
     h.close();h=host();frame=turn(h,action='resume')['map'];assert frame['view_height']==256 and not frame['buttons'];assert h.read_state(screen)==saved
+    # Pre-layer saved sessions remain resumable with the original default layers.
+    previous={k:v for k,v in saved.items() if k not in ('layers','list_pages')}
+    h.close();h=host();h.state_path(screen).write_text(json.dumps(previous))
+    assert {x['key'] for x in turn(h,action='resume')['map']['layers'] if x['visible']}=={'players','places','spawn'}
     assert turn(h,action='resume',screen=other)['mode']=='terminal'
     assert turn(h,action='nether')['map']['dimension']=='Nether';h.close();h=host()
     assert turn(h,action='resume')['map']['dimension']=='Nether'
@@ -1848,18 +1899,83 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
     frame={'title':'World','dimension':'Overworld','width':128,'height':128,'view_height':128,'buttons':[],
            'tiles':[['0-0-0.png',0,0,128,128]],'status':'Overworld','overlays':[]}
     plugin.open_form(player,name);assert isinstance(player.form,ModalForm)
+    frame['layers']=[{'key':'players','label':'Players','visible':True},{'key':'chests','label':'Chests','visible':False}]
     player.form.on_submit(player,['craftmaster']);deliver({'mode':'map','map':frame},tile=True)
-    assert isinstance(player.form,ActionForm) and len(player.form.buttons)==11
+    assert isinstance(player.form,ActionForm) and player.form.buttons[0]=='Done'
+    assert 'Hide Players' in player.form.buttons and 'Show Chests' in player.form.buttons
+    assert not any('Places (' in b for b in player.form.buttons)
     assert screen.frame.getpixel((0,0))==(0,100,0,255) and screen.frame.getpixel((127,127))==(0,100,0,255)
     assert ('map_mode',{'screen':name,'active':False}) in events
-    player.close_form();assert name in plugin.map_modes and not plugin.focus
+    # Native Done response consumes only the form, never sends an exit command.
+    map_frame=screen.frame.tobytes();old_form=player.form
+    old_form.on_submit(player,0);assert name in plugin.map_modes and not plugin.focus and not plugin.pending
     plugin.open_form(player,name);assert isinstance(player.form,ActionForm)
-    player.form.on_submit(player,5)
+    old_form.on_close(player);assert plugin.focus # late close cannot dismiss new form
+    assert screen.frame.tobytes()==map_frame
+    player.form.on_submit(player,player.form.buttons.index('+ Zoom in'))
     request=next(iter(plugin.pending));assert json.loads((tmp_path/(request+'.request.json')).read_text())['action']=='zoom+'
     deliver({'mode':'map','map':frame},tile=True);assert isinstance(player.form,ActionForm)
-    player.form.on_submit(player,10);deliver({'mode':'terminal','output':'CraftMaster map closed.'})
+    player.form.on_submit(player,player.form.buttons.index('Show Chests'))
+    request=next(iter(plugin.pending));assert json.loads((tmp_path/(request+'.request.json')).read_text())['action']=='layer:chests'
+    frame['layers'][1]['visible']=True
+    deliver({'mode':'map','map':frame},tile=True);assert 'Hide Chests' in player.form.buttons
+    player.close_form();assert name in plugin.map_modes and not plugin.focus
+    plugin.open_form(player,name);assert 'Hide Chests' in player.form.buttons
+    player.form.on_submit(player,player.form.buttons.index('Return to Terminal'));deliver({'mode':'terminal','output':'CraftMaster map closed.'})
     assert isinstance(player.form,ModalForm) and name not in plugin.map_modes
-    player.close_form();plugin.transcripts.clear();assert 'CraftMaster map closed.' in plugin.saved_transcript(name)
+    # The command modal Done uses native cancellation; no request is queued.
+    player.close_form();assert not plugin.focus and not plugin.pending
+    plugin.transcripts.clear();assert 'CraftMaster map closed.' in plugin.saved_transcript(name)
+    plugin.open_form(player,name);player.form.on_submit(player,['play zork1'])
+    deliver({'mode':'if','replace':True,'output':'Story prompt'});assert name in plugin.story_modes
+    assert isinstance(player.form,ModalForm)
+    player.form.on_submit(player,['look']);old_form=player.form
+    while callbacks:callbacks.pop(0)()
+    assert isinstance(player.form,ModalForm) and old_form is not player.form
+    player.close_form();assert not plugin.focus and name in plugin.story_modes
+    deliver({'mode':'if','replace':True,'output':'You see a lamp.'})
+    assert not plugin.focus and player.form is None and name in plugin.story_modes
+    plugin.open_form(player,name);assert isinstance(player.form,ModalForm)
+    assert 'You see a lamp.' in plugin.saved_transcript(name)
+    player.close_form()
+    # 5x4 sidebar is rendered by the same native map renderer; smaller screens
+    # retain their complete terrain area. List paging is a native action.
+    screen.info=lambda:NS(pixel_width=640,pixel_height=512)
+    big={'title':'World','dimension':'Overworld','width':640,'height':512,'view_height':512,
+         'map_width':432,'buttons':[],'tiles':[['0-0-0.png',0,0,432,512]],'status':'Overworld',
+         'overlays':[{'kind':'content','point':[20,20],'name':'','color':'#ffd24a','colors':['#ffd24a']},
+                     {'kind':'village','box':[50,50,100,100],'color':'#f97316','name':'Saved Town'}],
+         'layers':frame['layers'],'directory':{
+             'players':{'rows':[{'name':'1. Player','color':'#38bdf8'}],'total':15,'page':0,'pages':2},
+             'places':{'rows':[{'name':'Saved Town','color':'#f97316'}],'total':1,'page':0,'pages':1}}}
+    bundle=tmp_path/'sidebar';bundle.mkdir();Image.new('RGBA',(128,128),(0,100,0,255)).save(bundle/'0-0-0.png')
+    plugin.render_map(name,big,bundle)
+    assert set(plugin.map_modes)=={name} and plugin.dialog_maps=={name}
+    assert screen.frame.size==(640,512)
+    assert screen.frame.getpixel((431,511))==(0,100,0,255)
+    assert screen.frame.getpixel((639,511))!=(0,100,0,255)
+    assert screen.frame.getpixel((20,20))!=(0,100,0,255)
+    plugin.open_form(player,name)
+    assert 'Players (1/2) →' in player.form.buttons and not any('Places (' in b for b in player.form.buttons)
+    player.form.on_submit(player,player.form.buttons.index('Players (1/2) →'))
+    request=next(iter(plugin.pending));assert json.loads((tmp_path/(request+'.request.json')).read_text())['action']=='list:players:next'
+    big['directory']['players'].update(page=1,rows=[{'name':'15. Last Player','color':'#38bdf8'}])
+    deliver({'mode':'map','map':big},tile=True)
+    assert '← Players (2/2)' in player.form.buttons
+    player.form.on_submit(player,0);assert not plugin.focus and not plugin.pending
+    plugin.open_form(player,name);assert '← Players (2/2)' in player.form.buttons
+    player.close_form()
+    # Check the real, title-scoped client JSON UI routes Done to cancellation
+    # and Enter to submission. This is not a live Bedrock keystroke test.
+    craftmaster=d.cinterforgeSiblingRepoPath('cinterforge-craftmaster')
+    ui=json.loads((craftmaster/'data/bedrock_terminal_resources/ui/server_form.json').read_text())
+    bar=ui['cinter_command']['controls'][0]['bar']['controls']
+    done=bar[1]['done@common_buttons.light_text_button']
+    assert done['$button_text']=='Done' and done['$pressed_button_name']=='button.menu_exit'
+    assert done['button_mappings'][0]['to_button_id']=='button.menu_exit'
+    assert any(x['from_button_id']=='button.menu_ok' and x['to_button_id']=='button.submit_custom_form'
+               for x in ui['cinter_input@common.text_edit_box']['button_mappings'])
+    assert 'CinterForge Terminal' in ui['long_form']['modifications'][0]['value'][1]['source_property_name']
 
 
 @pytest.mark.parametrize('profile', ['CinterEnv', 'RuntimeEnv'])
