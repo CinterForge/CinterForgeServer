@@ -2601,7 +2601,13 @@ def _verify_environment_archive(path, data, profile):
         # No member checks skipped.
         # The user-supplied pre-119 producer and Drop 119 differ only in
         # standalone pack dependency validation, not the environment recipe.
+        # The two immediately preceding IF lifecycle producers used the
+        # same Python assembly recipe; retain full byte/receipt verification.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',
+                                '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
+                                'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a',
+                                'b114fac5f8197d973e2005d29d8b41d93c9ce456eaad4c01064f6eb846e169ef',
                                 '5c8968521860be2582459a574ead46b4ed88520b7dad676efb0a309b5c41c05f',
                                 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899',
                                 'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
@@ -2616,7 +2622,8 @@ def _verify_environment_archive(path, data, profile):
                                 '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c',
                                 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
-                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302')
+                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
+                                '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')
         if manifest.get('producer_sha256') not in compatible_producers:
             mismatches.append('producer_sha256')
         if manifest.get('complete_environment') is not False:
@@ -3254,10 +3261,10 @@ def _environment_acceptance(root, system, arch, profile, staged, digest, status)
             'native_status': status, 'passed_probes': probes, 'standalone_endstone_accepted': False}
 
 
-def _verified_environment_acceptance(root, system, arch, profile, data):
+def _verified_environment_acceptance(root, system, arch, profile, data, *, require_current_craftu=False):
     staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
     built = _environment_archive(root, system, arch, profile)
-    _verify_environment_archive(staged, data, profile)
+    staged_manifest = _verify_environment_archive(staged, data, profile)
     _verify_environment_archive(built, data, profile)
     digest = _runtime_digest(staged)
     if _runtime_digest(built) != digest:
@@ -3266,16 +3273,32 @@ def _verified_environment_acceptance(root, system, arch, profile, data):
     if not receipt_path.is_file():
         raise RuntimeError(f'Missing environment Test receipt; run ./Cinter test {system}')
     receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    if not isinstance(receipt, dict):
+        raise RuntimeError('Invalid environment Test receipt')
     fields = {'schema': _ENV_TEST_SCHEMA, 'version': RUNTIME_VERSION,
               'platform': system, 'arch': arch, 'profile': profile,
               'archive_sha256': digest, 'bytes': staged.stat().st_size,
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
-                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302')):
+                                '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
+                                '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
+    if system in ('win', 'linux') and profile == 'RuntimeEnv':
+        if _CRAFTU_SMOKE_PROBE not in receipt.get('passed_probes', []):
+            raise RuntimeError(f'Missing CraftU compile/play Test receipt; run ./Cinter test {system}')
+        from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+        story_pipeline.validate_environment(staged_manifest, system, arch)
+        # Legacy receipts prove execution but did not bind the external story.
+        # Keep their previous publication contract; incremental Test requires
+        # the source identity. New receipts always bind it for both operations.
+        if require_current_craftu or 'craftu_sha256' in receipt:
+            source = _craftu_source(cinterforgeBuildsRootPath())
+            if (not source.is_file() or source.is_symlink() or
+                    receipt.get('craftu_sha256') != _runtime_digest(source)):
+                raise RuntimeError(f'Stale or missing CraftU source identity; run ./Cinter test {system}')
     status = receipt['native_status']
     if not isinstance(status, dict) or not status.get('limitations'):
         raise RuntimeError('Missing scoped environment limitations')
@@ -3565,6 +3588,115 @@ def _publish_hosting_candidates(root, selection, channel, report):
     finally:
         sys.path.remove(str(terminal))
 
+_CRAFTU_SMOKE_PROBE = 'CraftU release compile and JavaScript north command'
+
+
+def _craftu_source(builds):
+    return (builds / 'InteractiveFiction/Projects/STORY-CraftMaster-University/Source'
+            / 'CraftMaster University.inform/Source/story.ni')
+
+
+def _foreign_if_smoke(python_root):
+    """One real offline compile/play of the current CraftU source in RuntimeEnv."""
+    import os, sys, re, runpy
+    from pathlib import Path
+    p = Path(python_root)
+    bundle = p / 'iftoolchain'
+    server = bundle / 'CinterForgeServer'
+    work = p.parent / 'IFAcceptance'
+    source = work / 'story.ni'
+    output = work / 'craftu.z8'
+    for key in ('CINTERFORGE_INFORM7_COMPILE', 'CINTERFORGE_INF7', 'CINTERFORGE_IF_TOOL_BIN'):
+        os.environ.pop(key, None)
+    os.environ.update(CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle),
+                      CINTERFORGE_STORAGE_ROOT=str(work),
+                      CINTERFORGE_IF_RUNTIME_ROOT=str(bundle / 'Tools'),
+                      CINTERFORGE_INFORM_HOME=str(bundle / 'Tools/Inform7'),
+                      CINTERFORGE_IF_BROWSER_CODE_ROOT=str(server / 'cf/ifserver/resources/Code'))
+    sys.path.insert(0, str(server))
+    from cf.ifserver.maintenance.update_data import compile_inform7, validate_zmachine
+    compile_inform7(work, source, output, release=True)
+    validate_zmachine(output)
+    host = runpy.run_path(str(server / 'cf/runtime/if_runtime.py'))
+    js, _ = host['bundle_zmachine'](server / 'cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine')
+    (work / 'zmachine.js').write_text(js, encoding='utf-8')
+    machine = host['ZMachineHeadless'](output, work)
+    try:
+        if machine.finished or not re.search(r'(?im)^\s*Front Gate\s*$', machine.startup_output):
+            raise RuntimeError('CraftU did not start at Front Gate: ' + machine.startup_output[-2000:])
+        result = machine.submit('north')
+        if not result['ready'] or result['finished'] or not re.search(r'(?im)^\s*Moat Bridge\s*$', result['output']):
+            raise RuntimeError('CraftU north command did not reach Moat Bridge: ' + result['output'][-2000:])
+    finally:
+        machine.close()
+    print('CraftU compile and play PASS: Front Gate -> Moat Bridge', flush=True)
+
+
+def _linux_acceptance_native(job, native_parent='/tmp'):
+    """Use one disposable, case-sensitive Linux workspace for all acceptance probes.
+
+    The only shared files are the already verified ZIP, job, optional authored
+    CraftU source and diagnostics. Never extract or execute Linux on the bind mount.
+    """
+    import os, shutil, subprocess, tarfile, tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory(prefix='cinter-linux-acceptance-', dir=native_parent) as native:
+        scratch = Path(native)
+        archive = scratch / 'environment.zip'
+        shutil.copyfile(job['archive'], archive)
+        if _runtime_digest(archive) != job['archive_sha256']:
+            raise RuntimeError('Linux acceptance archive changed while copying to native storage')
+        _safe_extract(archive, scratch)
+        archive.unlink()
+        python = scratch / 'python'
+        difference = _retained_difference(_retained_inventory(python), job['files'])
+        if difference:
+            raise RuntimeError('Native Linux extracted bytes differ from verified archive manifest: ' + difference)
+        print('[Cinter test] Native Linux case-sensitive extraction and exact manifest PASS', flush=True)
+        work = scratch / 'IFAcceptance'
+        if job.get('craftu_source'):
+            work.mkdir()
+            shutil.copyfile(job['craftu_source'], work / 'story.ni')
+            if _runtime_digest(work / 'story.ni') != job['craftu_sha256']:
+                raise RuntimeError('CraftU acceptance source changed while copying to native storage')
+        tmp = scratch / 'tmp'; tmp.mkdir()
+        home = scratch / 'home'; home.mkdir()
+        env = dict(os.environ, HOME=str(home), XDG_CACHE_HOME=str(home / 'cache'),
+                   TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp),
+                   PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1', PIP_NO_INDEX='1')
+        for key in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'LD_LIBRARY_PATH',
+                    'LD_PRELOAD', 'LD_AUDIT', 'DYLD_LIBRARY_PATH',
+                    'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
+            env.pop(key, None)
+        try:
+            for args in job['probes']:
+                args = [str(python) if arg == job['python_marker'] else arg for arg in args]
+                subprocess.run([str(scratch / job['entrypoint']), '-B', '-I', *args],
+                               cwd=scratch, env=env, timeout=900, check=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            # Keep the compiler's real diagnostic files, not a corrupt host
+            # extraction or another multi-gigabyte environment copy.
+            if work.is_dir():
+                try:
+                    bundle = scratch / 'IFAcceptance.tar.gz'
+                    with tarfile.open(bundle, 'w:gz') as out:
+                        out.add(work, arcname='IFAcceptance')
+                    shutil.copyfile(bundle, Path(job['diagnostics']) / bundle.name)
+                except OSError as error:
+                    print('Could not retain Linux IF diagnostics: ' + str(error), flush=True)
+            raise
+
+
+def _linux_acceptance_script():
+    import inspect
+    return ('from __future__ import annotations\n'
+            'import hashlib,json,os,shutil,subprocess,sys,tarfile,tempfile,zipfile\n'
+            'from pathlib import Path, PurePosixPath\n' + '\n'.join(inspect.getsource(fn) for fn in
+            (_runtime_digest, _safe_extract, _retained_inventory, _retained_difference,
+             _linux_acceptance_native)) +
+            '\n_linux_acceptance_native(json.loads(Path(sys.argv[1]).read_text()))\n')
+
+
 def _test_environments(root, selection, log, *, runtime_only=False):
     """Run the real staged interpreters from a relocated extraction.
 
@@ -3576,22 +3708,43 @@ def _test_environments(root, selection, log, *, runtime_only=False):
     local = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
     local_arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(platform.machine().lower())
     targets = _selected_environment_targets(selection)
-    foreign = [target for target in targets if target != (local, local_arch)]
-    if foreign and local != 'mac':
-        raise RuntimeError('Foreign environment Test requires the existing macOS AMD64 backend')
-    scratch_root = root / 'Intermediates/EnvironmentAcceptance'
-    scratch_root.mkdir(parents=True, exist_ok=True)
     failures = []
-    # An attempted Test invalidates any previous receipt for its selected profiles.
-    for system, arch in targets:
-        for profile in _selected_profiles(runtime_only):
-            _environment_test_receipt(root, system, arch, profile).unlink(missing_ok=True)
 
     def say(message):
         print(message, flush=True); log.write(message + '\n'); log.flush()
 
-    def test_target(system, arch, cross=None):
+    # Resolve current Setup inputs and verify receipt/archive identity before
+    # opening a VM. A missing or stale receipt schedules only that profile.
+    pending = {}
+    for system, arch in targets:
         for profile in _selected_profiles(runtime_only):
+            path = _environment_test_receipt(root, system, arch, profile)
+            if path.is_file():
+                say(f'[Cinter test] Checking previous acceptance: {system}/{arch} {profile}')
+                try:
+                    _, _, _, data = _profile_inputs(system, arch, profile, runtime_only)
+                    _verified_environment_acceptance(root, system, arch, profile, data,
+                                                     require_current_craftu=True)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile) as exc:
+                    say(f'[Cinter test] RETEST {system}/{arch} {profile}: {exc}')
+                else:
+                    say(f'[Cinter test] SKIP {system}/{arch} {profile}: verified acceptance current')
+                    continue
+            # Invalidate only the profile that must execute again, before any
+            # guest startup or probe failure can leave a misleading receipt.
+            path.unlink(missing_ok=True)
+            pending.setdefault((system, arch), []).append(profile)
+    if not pending:
+        say('[Cinter test] PASS: all selected environment acceptance receipts current; no execution required')
+        return
+    foreign = [target for target in pending if target != (local, local_arch)]
+    if foreign and local != 'mac':
+        raise RuntimeError('Foreign environment Test requires the existing macOS AMD64 backend')
+    scratch_root = root / 'Intermediates/EnvironmentAcceptance'
+    scratch_root.mkdir(parents=True, exist_ok=True)
+
+    def test_target(system, arch, cross=None):
+        for profile in pending[system, arch]:
             try:
                 api, target, _, data = _profile_inputs(system, arch, profile, runtime_only)
                 staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
@@ -3605,30 +3758,44 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                 if digest != _runtime_digest(built):
                     raise RuntimeError('Staged environment differs from Build')
                 status = None
+                craftu_sha256 = None
                 with _environment_scratch(scratch_root, say, prefix=f'{system}-{profile}-',
                                           label=f'[Cinter test] {system}/{arch} {profile}',
                                           completed_cleanup_warning=True, retain_on_failure=True) as scratch:
-                    # Retain a pristine extracted copy, but execute in a distinct
-                    # relocated working tree so probe writes cannot pollute it.
+                    # Linux ZIPs legitimately contain distinct case-sensitive
+                    # terminfo entries. The macOS bind mount cannot materialize
+                    # that inventory. Queue the same probes for one native run.
+                    native_linux = cross is not None and system == 'linux'
+                    probes = []
                     python = scratch / 'python'
-                    _retained_tree(scratch_root, f'{system}-{arch}-{profile}-extracted',
-                                   {'archive_sha256': digest}, python, say,
-                                   produce=lambda: _safe_extract(staged, scratch),
-                                   windows_paths=system == 'win',
-                                   expected_files={name.removeprefix('python/'): entry
-                                                   for name, entry in staged_manifest['files'].items()})
-                    exe = (scratch / _LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
-                           else api['_binary'](python, system))
-                    if cross:
-                        prefix = ['wine', cross.path(exe)] if system == 'win' else [cross.path(exe)]
-                        expected = cross.path(python)
-                        if system == 'win':
-                            expected = 'Z:' + expected.replace('/', '\\')
+                    if native_linux:
+                        expected = '__CINTER_LINUX_ACCEPTANCE_PYTHON__'
+                        prefix = []
                     else:
-                        prefix = [str(exe)]
-                        expected = str(python)
+                        # Retain a pristine extracted copy, but execute in a distinct
+                        # relocated working tree so probe writes cannot pollute it.
+                        python = scratch / 'python'
+                        _retained_tree(scratch_root, f'{system}-{arch}-{profile}-extracted',
+                                       {'archive_sha256': digest}, python, say,
+                                       produce=lambda: _safe_extract(staged, scratch),
+                                       windows_paths=system == 'win',
+                                       expected_files={name.removeprefix('python/'): entry
+                                                       for name, entry in staged_manifest['files'].items()})
+                        exe = (scratch / _LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
+                               else api['_binary'](python, system))
+                        if cross:
+                            prefix = ['wine', cross.path(exe)] if system == 'win' else [cross.path(exe)]
+                            expected = cross.path(python)
+                            if system == 'win':
+                                expected = 'Z:' + expected.replace('/', '\\')
+                        else:
+                            prefix = [str(exe)]
+                            expected = str(python)
 
                     def execute(args):
+                        if native_linux:
+                            probes.append(args)
+                            return
                         command = prefix + ['-B', '-I', *args]
                         if cross:
                             result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=900,
@@ -3678,13 +3845,43 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         code = inspect.getsource(_exercise_mac_fonts) + '\nimport sys\n_exercise_mac_fonts(sys.argv[1])'
                         execute(['-c', code, expected])
                     execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg; print("Runtime Python imports loaded")'])
-                    if profile == 'RuntimeEnv':
+                    if system == 'mac' and profile == 'RuntimeEnv':
                         execute(['-c', "import os,sys,pathlib; p=pathlib.Path(sys.argv[1]); bundle=p/'iftoolchain'; server=bundle/'CinterForgeServer'; os.environ['CINTERFORGE_IF_TOOLCHAIN_ROOT']=str(bundle); os.environ['CINTERFORGE_STORAGE_ROOT']=str(p.parent/'IFAcceptance'); os.environ['CINTERFORGE_IF_BROWSER_CODE_ROOT']=str(server/'cf/ifserver/resources/Code'); os.environ['CINTERFORGE_IF_RUNTIME_ROOT']=str(bundle/'Tools'); os.environ['CINTERFORGE_INFORM_HOME']=str(bundle/'Tools/Inform7'); sys.path.insert(0,str(server)); from cf.ifserver.maintenance.update_data import compile_inform7, validate_zmachine; from cf.ifserver.maintenance import solution_validation; work=p.parent/'IFAcceptance'; work.mkdir(exist_ok=True); source=work/'story.ni'; source.write_text('\"Acceptance\" by CinterForge\\n\\nThe Lab is a room.\\n'); output=work/'acceptance.z8'; compile_inform7(work,source,output); validate_zmachine(output); print('Relocated Inform compilation PASS')", expected])
+
+                    if system in ('win', 'linux') and profile == 'RuntimeEnv':
+                        import inspect
+                        work = scratch / 'IFAcceptance'
+                        work.mkdir()
+                        _runtime_copy_file(_craftu_source(builds), work / 'story.ni')
+                        craftu_sha256 = _runtime_digest(work / 'story.ni')
+                        execute(['-c', inspect.getsource(_foreign_if_smoke) + '\nimport sys\n_foreign_if_smoke(sys.argv[1])', expected])
 
                     # mini-racer is the distribution name, py_mini_racer is
                     # its import namespace (also used by Bocfel maintenance).
                     # Exercise the native V8 engine, not just its Python wrapper.
                     execute(['-c', 'from py_mini_racer import mini_racer\nwith mini_racer() as ctx:\n    if ctx.eval("6 * 7", timeout_sec=5) != 42:\n        raise RuntimeError("MiniRacer JavaScript evaluation failed")\nprint("MiniRacer native JavaScript execution PASS")'])
+                    if native_linux:
+                        job = {'archive': cross.path(staged), 'archive_sha256': digest,
+                               'files': {name.removeprefix('python/'): entry
+                                         for name, entry in staged_manifest['files'].items()},
+                               'entrypoint': (_LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
+                                              else 'python/bin/python'),
+                               'python_marker': expected, 'probes': probes,
+                               'diagnostics': cross.path(scratch)}
+                        if profile == 'RuntimeEnv':
+                            source = scratch / 'IFAcceptance/story.ni'
+                            job.update(craftu_source=cross.path(source), craftu_sha256=craftu_sha256)
+                        config = scratch / 'native-acceptance.json'
+                        script = scratch / 'native-acceptance.py'
+                        config.write_text(json.dumps(job), encoding='utf-8')
+                        script.write_text(_linux_acceptance_script(), encoding='utf-8')
+                        result = cross.execute(['python3', '-B', '-u', cross.path(script), cross.path(config)],
+                                               cwd=scratch, timeout=3600, network=False, stream_output=True,
+                                               diagnostic_log=scratch_root / f'{system}-{profile}-{time.time_ns()}.log')
+                        output = result.stdout or ''
+                        log.write(output + '\n'); log.flush()
+                        if result.returncode:
+                            raise RuntimeError(f'Native Linux acceptance exited {result.returncode}: {output[-2000:]}')
                     if system == 'mac':
                         audit = _audit_mac_native_tree(python)
                         audit['archive_sha256'] = _runtime_digest(staged)
@@ -3716,13 +3913,18 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                     else:
                         status = _environment_native_status(system, profile)
                 receipt = _environment_acceptance(root, system, arch, profile, staged, digest, status)
+                if system in ('win', 'linux') and profile == 'RuntimeEnv':
+                    if not craftu_sha256 or _runtime_digest(_craftu_source(builds)) != craftu_sha256:
+                        raise RuntimeError('CraftU source changed during Test')
+                    receipt['craftu_sha256'] = craftu_sha256
+                    receipt['passed_probes'].append(_CRAFTU_SMOKE_PROBE)
                 _write_environment_json(_environment_test_receipt(root, system, arch, profile), receipt)
                 say(f'[Cinter test] PASS {system}/{arch} {profile}: scoped environment Test receipt issued; standalone Endstone not tested')
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
                 failures.append(f'{system}/{arch} {profile}: {exc}')
                 say('[Cinter test] FAILED ' + failures[-1])
 
-    for system, arch in targets:
+    for system, arch in pending:
         if (system, arch) == (local, local_arch):
             test_target(system, arch)
     if foreign:
@@ -3741,14 +3943,13 @@ def _test_environments(root, selection, log, *, runtime_only=False):
 
 
 def _run_if_producer(phase, selection, log, report):
-    """Native maintainer runs the existing IF producers with verified RuntimeEnv wheels."""
+    """Run the existing shared IF producers only for the macOS lifecycle."""
+    if selection not in ('mac', 'all'):
+        return
     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
     system, arch = story_pipeline.native_target()
-    if phase == 'setup' and system != selection and selection != 'all':
-        # Story products are platform neutral and are always generated on the
-        # native producer, including when acquiring a foreign RuntimeEnv.
-        host_bases = _environment_bases(system, log)
-        _provision_python_wheels(host_bases, log, runtime_only=True)
+    if system != 'mac':
+        raise RuntimeError('Interactive Fiction production requires the macOS maintainer')
     api, target, work, data = _environment_wheel_inputs(system, arch, runtime_only=True)
     with _environment_scratch(work, report, prefix='if-producer-',
                               label='Native IF producer Python', completed_cleanup_warning=True,
@@ -3789,7 +3990,7 @@ def _run_if_producer(phase, selection, log, report):
                 _write_linux_environment_entrypoint(python)
             exe = scratch / _LINUX_ENV_ENTRYPOINT
         if phase == 'setup':
-            for selected in _selected_environment_targets(selection):
+            for selected in _selected_environment_targets('mac'):
                 story_pipeline.setup(exe, report, target=selected)
         elif phase == 'build':
             story_pipeline.build(exe, report)
@@ -3842,6 +4043,9 @@ def server_lifecycle(arguments):
     logs = root / 'Logs'
     logs.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    # Shared IF production is macOS-owned. A direct <phase> all includes mac
+    # once, while the aggregate all/all dispatcher invokes mac separately.
+    include_if = args.platform in ('mac', 'all')
     phases = ['setup', 'build', 'stage', 'test'] if args.phase == 'all' else [args.phase]
     if args.phase == 'all' and args.tail:
         phases.append('publish')
@@ -3860,17 +4064,26 @@ def server_lifecycle(arguments):
                         _provision_python_wheels(bases, log, runtime_only=True)
                     for result in results:
                         report('[Cinter setup] Python dependency acquisition complete for ' + result['inputs']['platform'])
-                    _run_if_producer('setup', args.platform, log, report)
-                    report('[Cinter setup] PASS: environment acquisition and IF update-data complete for current packaging scope')
+                    if include_if:
+                        _run_if_producer('setup', 'mac', log, report)
+                        report('[Cinter setup] PASS: environment acquisition and IF update-data complete for current packaging scope')
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    for system, arch in _selected_environment_targets(args.platform):
+                        if system != 'mac':
+                            story_pipeline.setup_target_tools(system, arch, report)
+                    if not include_if:
+                        report('[Cinter setup] PASS: environment acquisition and target IF tools only')
                 elif phase == 'build':
-                    _run_if_producer('build', args.platform, log, report)
+                    if include_if:
+                        _run_if_producer('build', 'mac', log, report)
                     _build_environments(root, args.platform, log, **options)
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     for system, arch in _selected_environment_targets(args.platform):
                         _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
                         candidate = _environment_archive(root, system, arch, 'RuntimeEnv')
                         story_pipeline.seal(candidate, system, arch, lambda path: _verify_environment_archive(path, data, 'RuntimeEnv'), report)
-                    report('[Cinter build] PASS: selected environment archives and IF products sealed')
+                    report('[Cinter build] PASS: selected environment archives and IF products sealed' if include_if else
+                           '[Cinter build] PASS: selected environment archives and target IF tools sealed')
                     if runtime_only:
                         continue
                     # Preserve candidate production for existing consumers, but
@@ -3885,7 +4098,8 @@ def server_lifecycle(arguments):
                     for system, arch in _selected_environment_targets(args.platform):
                         _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
                         story_pipeline.validate_environment(_verify_environment_archive(_environment_archive(root, system, arch, 'RuntimeEnv'), data, 'RuntimeEnv'), system, arch)
-                    story_pipeline.stage(report)
+                    if include_if:
+                        story_pipeline.stage(report)
                     _stage_environments(root, args.platform, report, **options)
                     report('[Cinter stage] PASS: selected environment archives staged')
                     if runtime_only:
@@ -3903,15 +4117,21 @@ def server_lifecycle(arguments):
                     except Exception as exc:
                         report(f'[Cinter stage] Separate Endstone candidate FAILED (not published): {exc}')
                 elif phase == 'test':
-                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
-                    story_pipeline.stage(report)
+                    if include_if:
+                        from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                        story_pipeline.stage(report)
+                    else:
+                        report('[Cinter test] IF: one target CraftU compile/play smoke only')
                     _test_environments(root, args.platform, log, **options)
                 elif phase == 'publish':
-                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
-                    story_pipeline.stage(report)
+                    if include_if:
+                        from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                        story_pipeline.stage(report)
+                    else:
+                        report('[Cinter publish] Shared IF publishing skipped; macOS only')
                     _publish_environments(root, args.platform, args.tail[-1], report, **options)
-                    if args.tail[-1] != 'dryrun':
-                        _run_if_producer(args.tail[-1], args.platform, log, report)
+                    if include_if and args.tail[-1] != 'dryrun':
+                        _run_if_producer(args.tail[-1], 'mac', log, report)
                     if runtime_only:
                         continue
                     try:

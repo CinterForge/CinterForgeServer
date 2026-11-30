@@ -195,110 +195,145 @@ def _target_archive(system,arch,report):
 def _linux_if_packages(destination, inform_deb, cache):
     """Acquire Graphviz from authenticated Debian packages in the existing AMD64 guest.
 
-    Keep APT state private to Builds. Do not install packages into the guest or
+    Keep APT working state on disposable native storage. Do not install packages into the guest or
     distribute glibc/its loader. The official Inform IDE package provides the
     headless executables and resources; no IDE process is needed.
     """
-    import os, shutil, subprocess, hashlib, json
+    import os, shutil, subprocess, hashlib, json, tempfile
     from pathlib import Path
     destination, inform_deb, cache=map(Path,(destination,inform_deb,cache))
     def run(*args,**kwargs):
         kwargs.setdefault('env',dict(os.environ,LC_ALL='C'))
         subprocess.run([str(a) for a in args],check=True,**kwargs)
-    cache.mkdir(parents=True,exist_ok=True)
-    lists=cache/'lists'; archives=cache/'archives'
-    for d in (lists/'partial',archives/'partial'):
-        d.mkdir(parents=True,exist_ok=True)
-    status=cache/'status'; status.touch(exist_ok=True)
-    config=cache/'apt.conf'
-    config.write_text('#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n#clear DPkg::Post-Invoke;\n')
-    apt=['apt-get','-c',str(config),'-o',f'Dir::State::lists={lists}',
-         '-o',f'Dir::State::status={status}','-o',f'Dir::Cache::archives={archives}',
-         '-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=',
-         '-o','Debug::NoLocking=1','-o','APT::Get::AllowUnauthenticated=false']
-    run(*apt,'update')
-    # Select only the package versions from the current authenticated indexes.
-    plan=subprocess.check_output([*apt,'-s','--no-install-recommends','install','graphviz'],text=True,env=dict(os.environ,LC_ALL='C'))
-    import re
-    selected={}
-    for line in plan.splitlines():
-        match=re.match(r'^Inst (\S+) \((\S+)',line)
-        if match: selected[match[1].split(':')[0]]=match[2]
-    if 'graphviz' not in selected: raise RuntimeError('APT did not resolve Graphviz')
-    run(*apt,'-y','--download-only','--no-install-recommends','install','graphviz')
-    # Extract into individual scratch directories so package symlinks cannot
-    # redirect later package extraction outside the destination.
-    unpack=destination.parent/'debian-packages'; unpack.mkdir()
-    notices=destination/'licenses'; notices.mkdir(parents=True,exist_ok=True)
-    binaries=destination/'bin'; binaries.mkdir(parents=True,exist_ok=True)
-    libraries=destination/'lib'; libraries.mkdir(parents=True,exist_ok=True)
-    plugins=libraries/'graphviz'; plugins.mkdir(exist_ok=True)
-    package_roots=[]; provenance={}
-    for deb in sorted(archives.glob('*.deb')):
-        name=subprocess.check_output(['dpkg-deb','-f',str(deb),'Package'],text=True).strip()
-        version=subprocess.check_output(['dpkg-deb','-f',str(deb),'Version'],text=True).strip()
-        if selected.get(name)!=version: continue
-        if name in provenance: raise RuntimeError('Duplicate resolved Debian package: '+name)
-        provenance[name]={'version':version,'sha256':hashlib.sha256(deb.read_bytes()).hexdigest()}
-        if name in ('libc6','libc-bin','libc-dev-bin'): continue
-        folder=unpack/deb.stem; folder.mkdir()
-        run('dpkg-deb','-x',deb,folder); package_roots.append(folder)
-        notice=folder/'usr/share/doc'/name/'copyright'
-        if notice.is_file() and notice.resolve().is_relative_to(folder.resolve()):
-            shutil.copy2(notice,notices/(name+'.copyright'))
-    if set(provenance)!=set(selected): raise RuntimeError('Missing authenticated Debian package archives: '+str(sorted(set(selected)-set(provenance))))
-    (notices/'debian-packages.json').write_text(json.dumps(provenance,sort_keys=True,indent=2)+'\n')
-    # Debian uses SONAME symlinks and Graphviz command aliases. Flatten these
-    # into real files, resolving only within the authenticated package payloads.
-    def copy(src,dst):
-        if not src.is_file(): return
-        if dst.exists():
-            if hashlib.sha256(src.read_bytes()).digest()!=hashlib.sha256(dst.read_bytes()).digest():
-                raise RuntimeError('Conflicting Debian IF package member: '+str(dst))
-            return
-        shutil.copy2(src,dst)
-    def package_file(relative,seen=()):
-        if relative in seen: raise RuntimeError('Cyclic package alias: '+relative)
+    # All APT state and package I/O must be native, not on the Mac bind mount.
+    # The retained shared archive cache is deliberately left untouched: a clean
+    # 27 MB reacquisition already failed when downloaded directly to that mount.
+    # Successful target tools have their own persistent verified acquisition receipt.
+    published=destination
+    with tempfile.TemporaryDirectory(prefix='cinter-if-debian-',dir='/tmp') as native_tmp:
+        scratch=Path(native_tmp)
+        apt_root=scratch/'apt'; apt_root.mkdir()
+        lists=apt_root/'lists'; archives=apt_root/'archives'
+        for d in (lists/'partial',archives/'partial'):
+            d.mkdir(parents=True,exist_ok=True)
+        status=apt_root/'status'; status.touch()
+        config=apt_root/'apt.conf'
+        config.write_text('#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n#clear DPkg::Post-Invoke;\n')
+        options=['-c',str(config),'-o',f'Dir::State::lists={lists}',
+                 '-o',f'Dir::State::status={status}','-o',f'Dir::Cache::archives={archives}',
+                 '-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=',
+                 '-o','Debug::NoLocking=1','-o','APT::Get::AllowUnauthenticated=false']
+        apt=['apt-get',*options]
+        run(*apt,'update')
+        plan=subprocess.check_output([*apt,'-s','--no-install-recommends','install','graphviz'],text=True,env=dict(os.environ,LC_ALL='C'))
+        import re
+        selected={}
+        for line in plan.splitlines():
+            match=re.match(r'^Inst (\S+) \((\S+)',line)
+            if match: selected[match[1].split(':')[0]]=match[2]
+        if 'graphviz' not in selected: raise RuntimeError('APT did not resolve Graphviz')
+        # Compare each archive to the SHA256 from the authenticated index, not a
+        # self-generated receipt. The native download directory starts empty.
+        metadata=subprocess.check_output(['apt-cache',*options,'show',*[name+'='+version for name,version in sorted(selected.items())]],text=True,env=dict(os.environ,LC_ALL='C'))
+        expected={}
+        for stanza in metadata.split('\n\n'):
+            fields=dict(line.split(': ',1) for line in stanza.splitlines() if ': ' in line and not line[0].isspace())
+            name=fields.get('Package'); sha=fields.get('SHA256','')
+            if name in selected and fields.get('Version')==selected[name] and fields.get('Architecture') in ('all','amd64') and re.fullmatch(r'[0-9a-f]{64}',sha):
+                expected.setdefault(name,set()).add(sha)
+        if set(expected)!=set(selected):
+            raise RuntimeError('Missing authenticated Debian SHA256: '+str(sorted(set(selected)-set(expected))))
+        run(*apt,'-y','--download-only','--no-install-recommends','install','graphviz')
+        print('[Cinter setup] Verifying native Debian downloads against authenticated SHA256',flush=True)
+        destination=scratch/'Tools'; destination.mkdir()
+        # Extract into individual scratch directories so package symlinks cannot
+        # redirect later package extraction outside the destination.
+        unpack=Path(native_tmp)/'debian-packages'; unpack.mkdir()
+        notices=destination/'licenses'; notices.mkdir(parents=True,exist_ok=True)
+        binaries=destination/'bin'; binaries.mkdir(parents=True,exist_ok=True)
+        libraries=destination/'lib'; libraries.mkdir(parents=True,exist_ok=True)
+        plugins=libraries/'graphviz'; plugins.mkdir(exist_ok=True)
+        package_roots=[]; provenance={}
+        for deb in sorted(archives.glob('*.deb')):
+            name=subprocess.check_output(['dpkg-deb','-f',str(deb),'Package'],text=True).strip()
+            version=subprocess.check_output(['dpkg-deb','-f',str(deb),'Version'],text=True).strip()
+            if selected.get(name)!=version: continue
+            if name in provenance: raise RuntimeError('Duplicate resolved Debian package: '+name)
+            sha=hashlib.sha256(deb.read_bytes()).hexdigest()
+            if sha not in expected[name]:
+                raise RuntimeError('Native Debian archive SHA256 mismatch: '+str(deb))
+            provenance[name]={'version':version,'sha256':sha}
+            if name in ('libc6','libc-bin','libc-dev-bin'): continue
+            folder=unpack/deb.stem; folder.mkdir()
+            run('dpkg-deb','-x',deb,folder); package_roots.append(folder)
+            notice=folder/'usr/share/doc'/name/'copyright'
+            if notice.is_file() and notice.resolve().is_relative_to(folder.resolve()):
+                shutil.copy2(notice,notices/(name+'.copyright'))
+        if set(provenance)!=set(selected): raise RuntimeError('Missing authenticated Debian package archives: '+str(sorted(set(selected)-set(provenance))))
+        (notices/'debian-packages.json').write_text(json.dumps(provenance,sort_keys=True,indent=2)+'\n')
+        # Debian uses SONAME symlinks and Graphviz command aliases. Flatten these
+        # into real files, resolving only within the authenticated package payloads.
+        def copy(src,dst):
+            if not src.is_file(): return
+            if dst.exists():
+                if hashlib.sha256(src.read_bytes()).digest()!=hashlib.sha256(dst.read_bytes()).digest():
+                    raise RuntimeError('Conflicting Debian IF package member: '+str(dst))
+                return
+            shutil.copy2(src,dst)
+        def package_file(relative,seen=()):
+            if relative in seen: raise RuntimeError('Cyclic package alias: '+relative)
+            for folder in package_roots:
+                src=folder/relative
+                if src.is_symlink():
+                    link=os.readlink(src)
+                    import posixpath
+                    joined=posixpath.normpath(link.lstrip('/') if link.startswith('/') else posixpath.join(posixpath.dirname(relative),link))
+                    if joined.startswith('../'): raise RuntimeError('Unsafe package alias: '+relative)
+                    return package_file(joined,(*seen,relative))
+                if src.is_file() and src.resolve().is_relative_to(folder.resolve()): return src
+            raise RuntimeError('Missing package file: '+relative)
         for folder in package_roots:
-            src=folder/relative
-            if src.is_symlink():
-                link=os.readlink(src)
-                import posixpath
-                joined=posixpath.normpath(link.lstrip('/') if link.startswith('/') else posixpath.join(posixpath.dirname(relative),link))
-                if joined.startswith('../'): raise RuntimeError('Unsafe package alias: '+relative)
-                return package_file(joined,(*seen,relative))
-            if src.is_file() and src.resolve().is_relative_to(folder.resolve()): return src
-        raise RuntimeError('Missing package file: '+relative)
-    for folder in package_roots:
-        for base in (folder/'usr/lib/x86_64-linux-gnu',folder/'lib/x86_64-linux-gnu'):
-            if not base.is_dir(): continue
-            for src in sorted(base.glob('*.so*')):
-                if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,libraries/src.name)
-            for src in sorted((base/'graphviz').glob('*.so*')):
-                if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,plugins/src.name)
-    for name in ('dot','neato'):
-        copy(package_file('usr/bin/'+name),binaries/name)
-        if not (binaries/name).is_file(): raise RuntimeError('Debian Graphviz missing '+name)
-    env=dict(os.environ,LD_LIBRARY_PATH=str(libraries),GVBINDIR=str(plugins))
-    run(binaries/'dot','-c',env=env)
-    result=subprocess.run([str(binaries/'dot'),'-Tsvg'],input='digraph { a -> b }',text=True,capture_output=True,check=True,env=env)
-    if '<svg' not in result.stdout: raise RuntimeError('Staged Linux Graphviz SVG probe failed')
-    # The official .deb includes the complete command-line compiler and resources.
-    official=destination.parent/'official-inform'; official.mkdir()
-    run('dpkg-deb','-x',inform_deb,official)
-    home=destination/'Inform7'; compilers=home/'Compilers'; compilers.mkdir(parents=True)
-    for name in ('inform7','inform6','inblorb'):
-        source=official/'usr/lib/x86_64-linux-gnu/inform7-ide'/name
-        if not source.is_file(): raise RuntimeError('Official Linux Inform compiler missing: '+str(source))
-        shutil.copy2(source,compilers/name)
-    # The Linux package calls this resource directory inform7-ide, not Internal.
-    resources=official/'usr/share/inform7-ide'
-    for member in resources.rglob('*'):
-        if member.is_symlink() and not member.resolve().is_relative_to(resources.resolve()):
-            raise RuntimeError('Official Inform resource link escapes package: '+str(member))
-    shutil.copytree(resources,home/'Internal')
-    notice=official/'usr/share/doc/inform7-ide/copyright'
-    if notice.is_file(): shutil.copy2(notice,notices/'inform7-ide.copyright')
+            for base in (folder/'usr/lib/x86_64-linux-gnu',folder/'lib/x86_64-linux-gnu'):
+                if not base.is_dir(): continue
+                for src in sorted(base.glob('*.so*')):
+                    if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,libraries/src.name)
+                for src in sorted((base/'graphviz').glob('*.so*')):
+                    if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,plugins/src.name)
+        for name in ('dot','neato'):
+            copy(package_file('usr/bin/'+name),binaries/name)
+            if not (binaries/name).is_file(): raise RuntimeError('Debian Graphviz missing '+name)
+        env=dict(os.environ,LD_LIBRARY_PATH=str(libraries),GVBINDIR=str(plugins))
+        run(binaries/'dot','-c',env=env)
+        result=subprocess.run([str(binaries/'dot'),'-Tsvg'],input='digraph { a -> b }',text=True,capture_output=True,check=True,env=env)
+        if '<svg' not in result.stdout: raise RuntimeError('Staged Linux Graphviz SVG probe failed')
+        # The official .deb includes the complete command-line compiler and resources.
+        official=Path(native_tmp)/'official-inform'; official.mkdir()
+        native_inform=scratch/inform_deb.name
+        inform_sha=hashlib.sha256(inform_deb.read_bytes()).hexdigest()
+        shutil.copy2(inform_deb,native_inform)
+        if hashlib.sha256(native_inform.read_bytes()).hexdigest()!=inform_sha:
+            raise RuntimeError('Inform archive changed while copying to native storage')
+        run('dpkg-deb','-x',native_inform,official)
+        home=destination/'Inform7'; compilers=home/'Compilers'; compilers.mkdir(parents=True)
+        for name in ('inform7','inform6','inblorb'):
+            source=official/'usr/lib/x86_64-linux-gnu/inform7-ide'/name
+            if not source.is_file(): raise RuntimeError('Official Linux Inform compiler missing: '+str(source))
+            shutil.copy2(source,compilers/name)
+        # The Linux package calls this resource directory inform7-ide, not Internal.
+        resources=official/'usr/share/inform7-ide'
+        for member in resources.rglob('*'):
+            if member.is_symlink() and not member.resolve().is_relative_to(resources.resolve()):
+                raise RuntimeError('Official Inform resource link escapes package: '+str(member))
+        shutil.copytree(resources,home/'Internal')
+        notice=official/'usr/share/doc/inform7-ide/copyright'
+        if notice.is_file(): shutil.copy2(notice,notices/'inform7-ide.copyright')
+        # Do not expose a partially extracted product to the shared mount.
+        shutil.copytree(destination,published)
+        for src in destination.rglob('*'):
+            if src.is_file():
+                dst=published/src.relative_to(destination)
+                if hashlib.sha256(src.read_bytes()).digest()!=hashlib.sha256(dst.read_bytes()).digest():
+                    raise RuntimeError('Linux IF staged copy SHA256 mismatch: '+str(dst))
     print('[Cinter setup] Linux IF upstream packages staged and Graphviz SVG probe passed',flush=True)
 
 
@@ -453,6 +488,14 @@ def _ensure_projects(report):
     report('[Cinter setup] IF projects: '+', '.join(sorted(present)))
 
 
+def setup_target_tools(system, arch, report):
+    """Acquire only native target tools; never process or publish projects."""
+    if (system, arch) == native_target():
+        _native_tools(WORKSPACE, report)
+    else:
+        _acquire_foreign_tools(WORKSPACE, system, arch, report)
+
+
 def setup(python, report, *, target):
     """Run the existing complete update-data producer during Setup."""
     root().mkdir(parents=True,exist_ok=True)
@@ -511,6 +554,9 @@ def _payload(system,arch):
             if rel.startswith('cf/ifserver/resources/Code/'): continue
             yield IF_PREFIX+'CinterForgeServer/'+rel,p
     yield IF_PREFIX+'CinterForgeServer/cf/__init__.py',SERVER/'cf/__init__.py'
+    if system in ('win', 'linux'):
+        # Reuse the exact production headless JavaScript host, not another VM.
+        yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_runtime.py',SERVER/'cf/runtime/if_runtime.py'
     for p in _files(browser_root()):
         yield IF_PREFIX+'CinterForgeServer/cf/ifserver/resources/Code/'+p.relative_to(browser_root()).as_posix(),p
     native=tools_target(system,arch); _validate_tools(native,system,arch)
@@ -552,6 +598,8 @@ def validate_environment(manifest,system,arch):
     if data!={'schema':SCHEMA,'platform':system,'arch':arch,'files':len(files)}:
         raise RuntimeError('RuntimeEnv has no verified IF toolchain; run RuntimeEnv Setup and Build')
     required=('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json')
+    if system in ('win', 'linux'):
+        required += ('CinterForgeServer/cf/runtime/if_runtime.py',)
     missing=[n for n in required if IF_PREFIX+n not in files]
     if missing or not any(n.startswith(IF_PREFIX+'Tools/Inform7/') for n in files) or not any(n.startswith(IF_PREFIX+'ThirdPartyWebTools/') for n in files):
         raise RuntimeError(f'Incomplete RuntimeEnv IF closure: {missing}')

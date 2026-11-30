@@ -580,6 +580,7 @@ def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize('previous_producer', [
+    '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
     'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
     'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
     '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
@@ -1095,9 +1096,10 @@ def test_environment_beta_optional_edges_are_exact_and_not_runtime_exemptions():
     assert d._environment_native_status('linux', 'RuntimeEnv')['static_native_audit'] == 'not-run'
 
 
-def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path):
+@pytest.mark.parametrize('profile', ['CinterEnv', 'RuntimeEnv'])
+def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path, monkeypatch, profile):
     import zipfile
-    profile, system, arch = 'RuntimeEnv', 'linux', 'x64'
+    system, arch = 'linux', 'x64'
     data = {'inputs': {'platform': system, 'arch': arch}, 'wheels': {profile: {}}}
     exe = tmp_path / 'exe'; exe.write_bytes(b'fixture'); exe.chmod(0o755)
     manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
@@ -1115,6 +1117,15 @@ def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path):
     receipt = d._environment_acceptance(tmp_path, system, arch, profile, staged, d._runtime_digest(staged), d._environment_native_status(system, profile))
     path = d._environment_test_receipt(tmp_path, system, arch, profile)
     d._write_environment_json(path, receipt)
+    if profile == 'RuntimeEnv':
+        with pytest.raises(RuntimeError, match='Missing CraftU compile/play Test receipt'):
+            d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+        receipt['passed_probes'].append(d._CRAFTU_SMOKE_PROBE)
+        d._write_environment_json(path, receipt)
+        from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+        with pytest.raises(RuntimeError, match='no verified IF toolchain'):
+            d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+        monkeypatch.setattr(ifp, 'validate_environment', lambda *args: None)
     assert d._verified_environment_acceptance(tmp_path, system, arch, profile, data) == (staged, receipt)
     d._write_environment_json(path, dict(receipt, archive_sha256='0'*64))
     with pytest.raises(RuntimeError, match='Stale environment Test receipt'):
@@ -1334,14 +1345,15 @@ def test_all_platforms_finish_independently(tmp_path, monkeypatch):
     monkeypatch.setattr(d, '_environment_bases', setup)
     monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log, **kw: [{'inputs': {'platform': bases['target']}}])
     # This orchestration test exercises lifecycle sequencing, not the native
-    # Inform/environment producers. The restored IF pipeline is an independent
-    # dependency of every platform's lifecycle and must be called in order.
+    # Inform/environment producers. The shared IF pipeline belongs only to macOS;
+    # each other platform still completes its own independent environment phases.
     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
     if_calls = []
     monkeypatch.setattr(d, '_run_if_producer', lambda phase, selection, log, report: if_calls.append((selection, phase)))
     monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None, None, None, {}))
     monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
     monkeypatch.setattr(story_pipeline, 'seal', lambda *args: None)
+    monkeypatch.setattr(story_pipeline, 'setup_target_tools', lambda *args: None)
     monkeypatch.setattr(story_pipeline, 'validate_environment', lambda *args: None)
     monkeypatch.setattr(story_pipeline, 'stage', lambda *args: None)
     for phase, name in (('build','_build_environments'), ('stage','_stage_environments'), ('test','_test_environments')):
@@ -1353,7 +1365,62 @@ def test_all_platforms_finish_independently(tmp_path, monkeypatch):
     monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
     assert d.server_lifecycle(['all','all','publish','beta']) == 1
     assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
-    assert if_calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','beta')]
+    assert if_calls == [('mac', phase) for phase in ('setup','build','beta')]
+
+
+@pytest.mark.parametrize('system', ['linux', 'win'])
+@pytest.mark.parametrize('runtime_only', [False, True])
+def test_foreign_lifecycle_has_only_target_if_hooks(tmp_path, monkeypatch, system, runtime_only):
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+    calls = []
+    def unexpected(*args, **kwargs):
+        pytest.fail('Foreign lifecycle must not run shared IF production')
+    for name in ('setup', 'build', 'stage', 'publish'):
+        monkeypatch.setattr(ifp, name, unexpected)
+    monkeypatch.setattr(ifp, 'setup_target_tools', lambda target, arch, report: calls.append(('tools', target, arch)))
+    monkeypatch.setattr(ifp, 'seal', lambda archive, target, arch, *args: calls.append(('seal', target, arch)))
+    monkeypatch.setattr(ifp, 'validate_environment', lambda manifest, target, arch: calls.append(('validate', target, arch)))
+    monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None,None,None,{}))
+    monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
+    monkeypatch.setattr(d, '_run_if_producer', unexpected)
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, '_environment_bases', lambda target, log: calls.append('setup') or {})
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda *args, **kwargs: [])
+    for phase in ('build', 'stage', 'test', 'publish'):
+        def scoped(*args, phase=phase, **kwargs):
+            assert args[1] == system
+            calls.append(phase)
+        monkeypatch.setattr(d, '_' + phase + '_environments', scoped)
+    monkeypatch.setattr(d, '_build_runtime_candidate', lambda *args: None)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', lambda *args: (_ for _ in ()).throw(RuntimeError('independent Endstone candidate absent')))
+    monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *args: None)
+    scope = ['runtimeenv'] if runtime_only else []
+    assert d.server_lifecycle(['all', *scope, system, 'publish', 'beta']) == 0
+    assert calls == ['setup', ('tools', system, 'x64'), 'build', ('seal', system, 'x64'), ('validate', system, 'x64'), 'stage', 'test', 'publish']
+
+
+@pytest.mark.parametrize('phase', ['setup', 'build', 'stage', 'test', 'publish'])
+def test_direct_all_targets_only_mac_runs_if(tmp_path, monkeypatch, phase):
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+    calls = []
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, '_environment_bases', lambda *args: {})
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda *args, **kwargs: [])
+    monkeypatch.setattr(d, '_run_if_producer', lambda p, target, *args: calls.append(('producer', p, target)))
+    monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None, None, None, {}))
+    monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
+    monkeypatch.setattr(ifp, 'seal', lambda archive, system, arch, *args: calls.append(('seal', system, arch)))
+    monkeypatch.setattr(ifp, 'setup_target_tools', lambda system, arch, *args: calls.append(('tools', system, arch)))
+    monkeypatch.setattr(ifp, 'validate_environment', lambda manifest, system, arch: calls.append(('validate', system, arch)))
+    monkeypatch.setattr(ifp, 'stage', lambda *args: calls.append(('stage',)))
+    for p in ('build', 'stage', 'test', 'publish'):
+        monkeypatch.setattr(d, '_' + p + '_environments', lambda *args, **kwargs: None)
+    assert d.server_lifecycle([phase, 'runtimeenv', 'all', *(['beta'] if phase == 'publish' else [])]) == 0
+    assert calls == {'setup': [('producer', 'setup', 'mac'), ('tools', 'linux', 'x64'), ('tools', 'win', 'x64')],
+                     'build': [('producer', 'build', 'mac'), ('seal', 'mac', 'arm64'), ('seal', 'linux', 'x64'), ('seal', 'win', 'x64')],
+                     'stage': [('validate', 'mac', 'arm64'), ('validate', 'linux', 'x64'), ('validate', 'win', 'x64'), ('stage',)],
+                     'test': [('stage',)],
+                     'publish': [('stage',), ('producer', 'beta', 'mac')]}[phase]
 
 
 def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, monkeypatch):
@@ -2131,3 +2198,219 @@ def test_pack_only_update_reuses_both_mac_environment_archives(tmp_path, monkeyp
     for profile, checksum in original.items():
         assert d._runtime_digest(d._environment_archive(root, 'mac', 'arm64', profile)) == checksum
         assert d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile)) == checksum
+
+
+def test_relocated_inform_acceptance_source_has_bibliographic_paragraph():
+    import ast
+    tree = ast.parse(Path(d.__file__).read_text(encoding="utf-8"))
+    scripts = [node.value for node in ast.walk(tree)
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)
+               and "Relocated Inform compilation PASS" in node.value]
+    assert len(scripts) == 1
+    script = ast.parse(scripts[0])
+    writers = [node for node in ast.walk(script)
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "write_text"
+               and isinstance(node.func.value, ast.Name) and node.func.value.id == "source"]
+    assert len(writers) == 1
+    assert ast.literal_eval(writers[0].args[0]) == '"Acceptance" by CinterForge\n\nThe Lab is a room.\n'
+
+
+def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(tmp_path, monkeypatch):
+    import inspect, sys, types
+    from cf.ifserver.maintenance import update_data
+    p = tmp_path / 'python'
+    work = tmp_path / 'IFAcceptance'
+    work.mkdir()
+    source = work / 'story.ni'
+    source.write_text('"CraftMaster University" by CinterForge\n\nThe Front Gate is a room.\n')
+    calls = []
+    def compile_story(root, source_path, output, *, release=False):
+        assert root == work and source_path == source and release
+        calls.append('compile')
+        output.write_bytes(b'compiled fixture')
+    monkeypatch.setattr(update_data, 'compile_inform7', compile_story)
+    monkeypatch.setattr(update_data, 'validate_zmachine', lambda output: calls.append('validate'))
+    class Machine:
+        finished = False
+        startup_output = 'CraftMaster University\nFront Gate\n>'
+        def __init__(self, output, root):
+            assert output.read_bytes() == b'compiled fixture' and root == work
+            assert (root/'zmachine.js').read_text() == 'linked JS fixture'
+            calls.append('start')
+        def submit(self, command):
+            assert command == 'north'
+            calls.append('north')
+            return dict(ready=True, finished=False, output='Front Gate\n> north\nMoat Bridge\n>')
+        def close(self): calls.append('close')
+    def load_host(path):
+        assert Path(path) == p/'iftoolchain/CinterForgeServer/cf/runtime/if_runtime.py'
+        return {'bundle_zmachine': lambda path: ('linked JS fixture', []), 'ZMachineHeadless': Machine}
+    monkeypatch.setattr(d.runpy, 'run_path', load_host)
+    monkeypatch.setattr(sys, 'path', sys.path[:])
+    for name in ('CINTERFORGE_IF_TOOLCHAIN_ROOT','CINTERFORGE_STORAGE_ROOT','CINTERFORGE_IF_RUNTIME_ROOT','CINTERFORGE_INFORM_HOME','CINTERFORGE_IF_BROWSER_CODE_ROOT','CINTERFORGE_INFORM7_COMPILE','CINTERFORGE_INF7','CINTERFORGE_IF_TOOL_BIN'):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(name, 'fixture')
+    compile(inspect.getsource(d._foreign_if_smoke), '<target smoke>', 'exec')
+    d._foreign_if_smoke(str(p))
+    assert calls == ['compile', 'validate', 'start', 'north', 'close']
+    monkeypatch.setattr(Machine, 'submit', lambda self, command: dict(ready=True, finished=False, output='Front Gate'))
+    with pytest.raises(RuntimeError, match='did not reach Moat Bridge'):
+        d._foreign_if_smoke(str(p))
+    assert calls[-1] == 'close'
+
+
+@pytest.mark.parametrize('failure', [None, 'archive', 'member', 'probe'])
+def test_linux_native_acceptance_preserves_case_distinct_members(tmp_path, failure):
+    """Execute the exact guest script with a real case-sensitive ZIP extraction."""
+    import os, stat, subprocess, sys, zipfile
+    # The fixture runs on Linux, not an ordinary case-insensitive Mac volume.
+    if sys.platform != 'linux':
+        pytest.skip('requires a native case-sensitive Linux test filesystem')
+    archive = tmp_path / 'fixture.zip'
+    files = {
+        'python/share/terminfo/A/Aterm': (b'upper', 0o644),
+        'python/share/terminfo/a/aterm': (b'lower', 0o644),
+        'python/share/terminfo/E/Eterm': (b'upper E', 0o644),
+        'python/share/terminfo/e/eterm': (b'lower e', 0o644),
+        'python/bin/cinter-python': (
+            ('#!/bin/sh\nexec "' + sys.executable + '" "$@"\n').encode(), 0o755),
+    }
+    manifest = {}
+    with zipfile.ZipFile(archive, 'w') as out:
+        for name, (payload, mode) in files.items():
+            member = zipfile.ZipInfo(name)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFREG | mode) << 16
+            out.writestr(member, payload)
+            manifest[name.removeprefix('python/')] = {
+                'sha256': hashlib.sha256(payload).hexdigest(), 'size': len(payload), 'mode': mode}
+    story = tmp_path / 'story.ni'; story.write_text('fixture story')
+    marker = '__CINTER_LINUX_ACCEPTANCE_PYTHON__'
+    probe = '''import os,sys
+from pathlib import Path
+root = Path(sys.argv[1])
+assert root.parent == Path.cwd()
+assert root.parent.parent == Path('/tmp')
+assert Path(os.environ['TMPDIR']).parent == root.parent
+assert (root/'share/terminfo/A/Aterm').read_bytes() == b'upper'
+assert (root/'share/terminfo/a/aterm').read_bytes() == b'lower'
+assert (root/'share/terminfo/E/Eterm').read_bytes() == b'upper E'
+assert (root/'share/terminfo/e/eterm').read_bytes() == b'lower e'
+assert (root.parent/'IFAcceptance/story.ni').read_text() == 'fixture story'
+print('native fixture probe passed', flush=True)
+'''
+    if failure == 'probe':
+        probe += '\nraise RuntimeError("deliberate probe failure")\n'
+    job = {'archive': str(archive), 'archive_sha256': d._runtime_digest(archive),
+           'files': manifest, 'entrypoint': 'python/bin/cinter-python',
+           'python_marker': marker, 'probes': [['-c', probe, marker]],
+           'diagnostics': str(tmp_path), 'craftu_source': str(story),
+           'craftu_sha256': d._runtime_digest(story)}
+    if failure == 'archive':
+        job['archive_sha256'] = '0' * 64
+    if failure == 'member':
+        manifest['share/terminfo/a/aterm']['sha256'] = '0' * 64
+    script = tmp_path / 'native-acceptance.py'; script.write_text(d._linux_acceptance_script())
+    config = tmp_path / 'native-acceptance.json'; config.write_text(json.dumps(job))
+    # Simulate the cross runner overriding TMPDIR to a shared host path.
+    result = subprocess.run([sys.executable, '-B', '-u', str(script), str(config)],
+                            cwd=tmp_path, env=dict(os.environ, TMPDIR=str(tmp_path)),
+                            capture_output=True, text=True)
+    assert (archive.is_file() and story.read_text() == 'fixture story')
+    if failure is None:
+        assert result.returncode == 0, result.stderr
+        assert 'exact manifest PASS' in result.stdout
+        assert 'native fixture probe passed' in result.stdout
+    else:
+        assert result.returncode != 0
+        expected = {'archive': 'archive changed while copying',
+                    'member': 'extracted bytes differ', 'probe': 'deliberate probe failure'}
+        assert expected[failure] in result.stderr
+        if failure == 'probe':
+            with tarfile.open(tmp_path/'IFAcceptance.tar.gz') as retained:
+                assert retained.extractfile('IFAcceptance/story.ni').read() == b'fixture story'
+        else:
+            assert 'native fixture probe passed' not in result.stdout
+
+
+@pytest.mark.parametrize('change', ['none', 'source', 'archive', 'producer', 'missing', 'malformed', 'legacy'])
+def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path, monkeypatch, change):
+    import io
+    import sys
+    import types
+    import zipfile
+    from contextlib import contextmanager
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+    system, arch = 'linux', 'x64'
+    source = d._craftu_source(tmp_path)
+    source.parent.mkdir(parents=True)
+    source.write_text('CraftU fixture')
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: tmp_path)
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(ifp, 'validate_environment', lambda *args: None)
+    data = {'inputs': {'platform': system, 'arch': arch}, 'wheels': {p: {} for p in d._ENVIRONMENT_PROFILES}}
+    exe = tmp_path / 'exe'; exe.write_bytes(b'fixture'); exe.chmod(0o755)
+    previous = '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71'
+    receipts = {}
+    for profile in d._ENVIRONMENT_PROFILES:
+        built = d._environment_archive(tmp_path, system, arch, profile)
+        staged = d._environment_archive(tmp_path/'Staged'/d.RUNTIME_VERSION, system, arch, profile)
+        built.parent.mkdir(parents=True, exist_ok=True); staged.parent.mkdir(parents=True, exist_ok=True)
+        manifest = {'schema': d._ENVIRONMENT_SCHEMA, 'version': d.RUNTIME_VERSION, 'profile': profile,
+                    'inputs': data['inputs'], 'wheels': {}, 'producer_sha256': previous,
+                    'complete_environment': False, 'files': {'python/bin/python': {'mode': 0o755, 'size': exe.stat().st_size, 'sha256': d._runtime_digest(exe)}}}
+        with zipfile.ZipFile(built, 'w') as z:
+            z.write(exe, 'python/bin/python'); z.writestr('manifest.json', json.dumps(manifest))
+        d.shutil.copy2(built, staged)
+        receipt = d._environment_acceptance(tmp_path, system, arch, profile, staged, d._runtime_digest(staged), d._environment_native_status(system, profile))
+        receipt['test_producer_sha256'] = previous
+        if profile == 'RuntimeEnv':
+            receipt['passed_probes'].append(d._CRAFTU_SMOKE_PROBE)
+            if change != 'legacy': receipt['craftu_sha256'] = d._runtime_digest(source)
+            if change == 'producer': receipt['test_producer_sha256'] = '0'*64
+        path = d._environment_test_receipt(tmp_path, system, arch, profile)
+        d._write_environment_json(path, receipt)
+        receipts[profile] = path
+    if change == 'source': source.write_text('Changed CraftU fixture')
+    if change == 'archive': staged.write_bytes(b'invalid zip')
+    if change == 'missing': receipts['RuntimeEnv'].unlink()
+    if change == 'malformed': receipts['RuntimeEnv'].write_text('[]')
+    cinter_before = receipts['CinterEnv'].read_bytes()
+    runtime_before = receipts['RuntimeEnv'].read_bytes() if receipts['RuntimeEnv'].exists() else None
+    attempts = []; guest = []
+    @contextmanager
+    def backend(*args, **kwargs):
+        guest.append('started'); yield
+    # The backend is not needed at all when receipts match. For stale cases
+    # stop deliberately before any real guest commands; assert the pending
+    # profile and receipt invalidation rather than fabricating a Test pass.
+    host = types.ModuleType('host'); host.__path__ = []
+    life = types.ModuleType('host.lifecycle'); life.__path__ = []
+    windows = types.ModuleType('host.windows'); windows.__path__ = []
+    backend_module = types.ModuleType('host.lifecycle.amd64_backend'); backend_module.managed_amd64_backend = backend
+    cross_module = types.ModuleType('host.windows.windows_environment'); cross_module.WindowsCrossEnvironment = lambda *args: types.SimpleNamespace(ensure_portable_image=lambda: object())
+    for module in (host, life, windows, backend_module, cross_module): monkeypatch.setitem(sys.modules, module.__name__, module)
+    def inputs(system, arch, profile, runtime_only):
+        if guest:
+            attempts.append(profile)
+            assert not receipts[profile].exists()
+            raise RuntimeError('fixture stops before execution')
+        return None, None, None, data
+    monkeypatch.setattr(d, '_profile_inputs', inputs)
+    log = io.StringIO()
+    if change == 'none':
+        d._test_environments(tmp_path, 'linux', log)
+        assert not guest and not attempts
+        assert receipts['RuntimeEnv'].read_bytes() == runtime_before
+        assert 'SKIP linux/x64 RuntimeEnv' in log.getvalue()
+        assert not (tmp_path/'Intermediates/EnvironmentAcceptance').exists()
+    else:
+        with pytest.raises(RuntimeError, match='fixture stops before execution'):
+            d._test_environments(tmp_path, 'linux', log)
+        assert guest == ['started'] and attempts == ['RuntimeEnv']
+        assert not receipts['RuntimeEnv'].exists()
+    assert receipts['CinterEnv'].read_bytes() == cinter_before
+    assert 'SKIP linux/x64 CinterEnv' in log.getvalue()

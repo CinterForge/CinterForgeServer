@@ -402,26 +402,52 @@ def test_setup_acquires_missing_foreign_tools_before_running_producers(tmp_path,
     assert events[0]=='native' and ('linux','x64') not in events
 
 
-def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path, monkeypatch):
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path, monkeypatch, corrupt):
     """Package-manager fixtures; verify the actual staging path/alias logic."""
-    import json
+    import json, hashlib
     import subprocess
     import shutil
+    import tempfile
+    native=tmp_path/'guest-native'; native.mkdir()
+    original_tmp=tempfile.TemporaryDirectory
+    created=[]
+    def native_temp(*args, **kwargs):
+        assert kwargs['dir']=='/tmp'
+        kwargs['dir']=native
+        result=original_tmp(*args, **kwargs)
+        created.append(Path(result.name))
+        return result
+    monkeypatch.setattr(tempfile, 'TemporaryDirectory', native_temp)
+    monkeypatch.setenv('TMPDIR', str(tmp_path/'shared'))
     cache=tmp_path/'apt'; archives=cache/'archives'; archives.mkdir(parents=True)
     packages={'graphviz':'1','libgvc6':'1','libc6':'1'}
-    for name in packages: (archives/(name+'.deb')).write_text(name)
+    for name in packages: (archives/(name+'.deb')).write_text('untrusted shared '+name)
     inform=tmp_path/'inform.deb'; inform.write_text('official fixture')
     def write(root, relative, value):
         p=root/relative; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(value); p.chmod(0o755); return p
     commands=[]
     def check_output(command, **kwargs):
         if command[0]=='apt-get': return '\n'.join('Inst '+name+' ('+version+' Debian)' for name,version in packages.items())
+        if command[0]=='apt-cache':
+            return '\n\n'.join('Package: '+name+'\nVersion: '+version+'\nArchitecture: amd64\nSHA256: '+hashlib.sha256(name.encode()).hexdigest() for name,version in packages.items())
         assert command[:2]==['dpkg-deb','-f']
+        assert Path(command[2]).is_relative_to(created[0])
         return Path(command[2]).stem if command[-1]=='Package' else '1'
     def run(command, **kwargs):
         commands.append(command)
+        if command[0]=='apt-get':
+            path=Path(next(arg.split('=',1)[1] for arg in command if arg.startswith('Dir::Cache::archives=')))
+            assert path.is_relative_to(created[0])
+            assert not path.is_relative_to(cache)
+            if '--download-only' in command:
+                for name in packages:
+                    (path/(name+'.deb')).write_text('damaged' if corrupt and name=='graphviz' else name)
         if command[:2]==['dpkg-deb','-x']:
             name=Path(command[2]).stem; out=Path(command[3])
+            assert Path(command[2]).is_relative_to(created[0])
+            assert out.is_relative_to(created[0])
+            assert not out.is_relative_to(dest.parent)
             if name=='graphviz':
                 (out/'usr/bin').mkdir(parents=True)
                 (out/'usr/bin/dot').symlink_to('../sbin/libgvc6-config-update')
@@ -438,6 +464,12 @@ def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path
     monkeypatch.setattr(subprocess,'run',run)
     dest=tmp_path/'candidate/Tools'
     dest.parent.mkdir()
+    if corrupt:
+        with pytest.raises(RuntimeError,match='Native Debian archive SHA256 mismatch'):
+            i._linux_if_packages(dest,inform,cache)
+        assert not dest.exists()
+        assert all((archives/(name+'.deb')).read_text()=='untrusted shared '+name for name in packages)
+        return
     i._linux_if_packages(dest,inform,cache)
     assert (dest/'bin/dot').read_text() == (dest/'bin/neato').read_text() == 'graphviz fixture'
     assert not (dest/'bin/dot').is_symlink()
@@ -445,3 +477,35 @@ def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path
     assert (dest/'Inform7/Compilers/inform6').is_file()
     assert set(json.loads((dest/'licenses/debian-packages.json').read_text())) == set(packages)
     assert any('--download-only' in cmd for cmd in commands)
+    assert len(created)==1 and not created[0].exists()
+    assert all((archives/(name+'.deb')).read_text()=='untrusted shared '+name for name in packages)
+
+
+@pytest.mark.parametrize('platform,executable,flags,append', [
+    ('linux', 'inform7', ['-release'], True),
+    ('linux', 'inform7', [], True),
+    ('linux', 'inform7', ['-no-census-update'], False),
+    ('darwin', 'inform7', ['-release'], False),
+    ('win32', 'inform7.exe', ['-release'], False),
+    ('linux', 'inform6', ['-release'], False),
+])
+def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, platform, executable, flags, append):
+    from cf.ifserver.engine import process_launch as launch
+    command = [tmp_path / executable, '-internal', str(tmp_path / 'Internal'),
+               '-project', str(tmp_path / 'Story.inform'), '-format=Inform6/16', *flags]
+    original = list(command)
+    calls = []
+    result = object()
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+    monkeypatch.setattr(launch.sys, 'platform', platform)
+    monkeypatch.setattr(launch, 'platform_process_kwargs', lambda **kw: {})
+    monkeypatch.setattr(launch.subprocess, 'run', run)
+    assert launch.run_process(command, cwd=tmp_path, check=True) is result
+    assert calls == [([str(value) for value in original] + (['-no-census-update'] if append else []),
+                      {'cwd': tmp_path, 'check': True})]
+    assert command == original
+    calls.clear()
+    launch.run_process([tmp_path / executable, '-v'], check=False)
+    assert calls == [([str(tmp_path / executable), '-v'], {'check': False})]

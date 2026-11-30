@@ -232,7 +232,17 @@ def run_process(
     merged = dict(kwargs)
     for key, value in platform_process_kwargs(hide_window=hide_window).items():
         merged.setdefault(key, value)
-    return subprocess.run([str(value) for value in argv], **merged)
+    command = [str(value) for value in argv]
+    # Inform 10.1.2's Linux headless translator must not run the optional
+    # IDE extension documentation census. Keep actual compilation and the
+    # project index enabled; leave other tools and platforms unchanged.
+    if (sys.platform.startswith("linux") and command
+            and Path(command[0]).name == "inform7"
+            and "-internal" in command and "-project" in command
+            and "-format=Inform6/16" in command
+            and "-no-census-update" not in command):
+        command.append("-no-census-update")
+    return subprocess.run(command, **merged)
 
 
 def launch_python_module(
