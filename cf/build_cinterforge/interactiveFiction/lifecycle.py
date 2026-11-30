@@ -79,6 +79,7 @@ def _validate_tools(path, system, arch):
     dot=path/(value or ('bin/dot.exe' if system=='win' else 'bin/dot'))
     if not dot.resolve().is_relative_to(path.resolve()) or not dot.is_file(): raise RuntimeError(f'Graphviz dot missing: {dot}')
     home=path/'Inform7'; suffix='.exe' if system=='win' else ''
+    if system=='mac': build_if_inform_toolchain.verify_mac_headless(home)
     def find(*names):
         return next((p for name in names for p in home.rglob(name+suffix) if p.is_file()),None)
     inform7,inform6,inblorb=find('inform7','ni'),find('inform6'),find('inblorb','cBlorb')
@@ -88,10 +89,77 @@ def _validate_tools(path, system, arch):
         if system!='win' and not os.access(p,os.X_OK): raise RuntimeError(f'IF executable permission missing: {p}')
     return {'dot':dot,'inform6':inform6,'inform7':inform7,'inblorb':inblorb,'home':home}
 
+def _mac_native_tools(repo, report):
+    """Keep Graphviz acquisition separate from the native core Inform producer."""
+    from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
+    root().mkdir(parents=True,exist_ok=True)
+    canonical=root()/'Tools'; target=tools_target('mac','arm64')
+    cache=root()/'ToolBundles/MacInformCLI'
+    def graphviz(path):
+        try:
+            manifest=json.loads((path/'manifest.json').read_text())
+            value=manifest.get('tools',{}).get('dot')
+            if isinstance(value,dict): value=value.get('path')
+            dot=path/(value or 'bin/dot')
+            return (manifest.get('schema')=='cinterforge.if.runtime-tools.v1' and
+                    manifest.get('platform')=='macos-arm64' and dot.resolve().is_relative_to(path.resolve())
+                    and dot.is_file() and os.access(dot,os.X_OK))
+        except (OSError,ValueError,TypeError): return False
+    def restore_graphviz(source):
+        # Never merge a foreign or stale GUI tree into the new native closure.
+        if canonical.exists():
+            cache.mkdir(parents=True,exist_ok=True)
+            backup=Path(tempfile.mkdtemp(prefix='Tools.previous-',dir=cache))/'Tools'
+            canonical.replace(backup)
+            report(f'[Cinter setup] Retained previous IF tools: {backup}')
+        canonical.mkdir(parents=True,exist_ok=True)
+        for child in source.iterdir():
+            if child.name in ('Inform7','Inform'): continue
+            if child.name in ('.DS_Store','__MACOSX','__pycache__') or child.name.startswith('._'): continue
+            if child.is_dir(): _copy(child,canonical/child.name)
+            elif child.is_file(): build_if_inform_toolchain.replace_tool_file(child,canonical/child.name)
+        try: build_if_inform_toolchain.verify_mac_headless(source/'Inform7')
+        except (OSError,ValueError,RuntimeError): pass
+        else: _copy(source/'Inform7',canonical/'Inform7')
+    if not graphviz(canonical):
+        if graphviz(target): restore_graphviz(target)
+        else:
+            # Existing Graphviz/native-tools distribution; do not acquire a GUI app.
+            name='CinterForge-InteractiveFictionRuntime-v2-macos-arm64.tar.gz'
+            explicit=os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_ARCHIVE')
+            archive=Path(explicit).expanduser() if explicit else root()/'ToolBundles'/name
+            if not archive.is_file():
+                url=os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_URL') or (os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_BASE_URL','https://cdndev.ucreg.io/interactive-fiction/tools').rstrip('/')+'/'+name)
+                report(f'[Cinter setup] Restoring existing native Graphviz bundle: {url}')
+                env_bundle._download(url,archive)
+            with tempfile.TemporaryDirectory(prefix='if-native-',dir=root()) as tmp:
+                unpacked=Path(tmp); env_bundle._safe_extract_tar(archive,unpacked)
+                candidates=[unpacked,*[p.parent for p in unpacked.rglob('manifest.json') if p.parent.name=='Tools']]
+                source=next((p for p in candidates if graphviz(p)),None)
+                if source is None: raise RuntimeError(f'Existing IF native archive has no native Graphviz: {archive}')
+                restore_graphviz(source)
+    # A previously acquired headless target can restore a missing canonical home.
+    home=canonical/'Inform7'
+    build_if_inform_toolchain.ensure_mac_headless(home,cache,report,retained=target/'Inform7')
+    # Retire only incompatible legacy compiler receipts/duplicate binaries.
+    legacy=canonical/'Inform'
+    if legacy.exists():
+        allowed={'inform.json','macos-arm64/inform7','macos-arm64/inform6'}
+        if any(p.relative_to(legacy).as_posix() not in allowed for p in _files(legacy)):
+            cache.mkdir(parents=True,exist_ok=True)
+            backup=Path(tempfile.mkdtemp(prefix='Inform.previous-',dir=cache))/'Inform'
+            legacy.replace(backup)
+    build_if_inform_toolchain.build(repo,require_inform7=True)
+    resolved=_validate_tools(canonical,'mac','arm64')
+    _stage_tools(canonical,target,'mac','arm64',report)
+    return resolved
+
+
 def _native_tools(repo, report):
     """Reactivate the existing complete runtime bundle, not a second compiler."""
     from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
     system,arch=native_target(); canonical=root()/'Tools'; target=tools_target(system,arch)
+    if (system,arch)==('mac','arm64'): return _mac_native_tools(repo,report)
     # Prefer the exact previous complete product (including Graphviz libraries).
     for p in (canonical,target):
         try:
@@ -119,8 +187,7 @@ def _native_tools(repo, report):
                 candidates=[unpacked,*[p.parent for p in unpacked.rglob('manifest.json') if p.parent.name=='Tools']]
                 source=next((p for p in candidates if (p/'manifest.json').is_file() and (p/'bin').is_dir()),None)
                 if source is None: raise RuntimeError(f'Existing IF native archive has no Tools manifest/bin: {archive}')
-                # Older native bundle may have Graphviz but not the official app. Existing
-                # compiler producer can complete it from the locally installed Inform app.
+                # Older native bundles may lack the target compiler closure.
                 mf=json.loads((source/'manifest.json').read_text())
                 if mf.get('schema')!='cinterforge.if.runtime-tools.v1' or mf.get('platform')!=key:
                     raise RuntimeError(f'Wrong IF native runtime archive: {archive}')

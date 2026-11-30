@@ -167,11 +167,13 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
 
     root = tmp_path / 'Builds/InteractiveFiction'
     canonical = root / 'Tools'
-    home = canonical / 'Inform7/Contents'
-    (home / 'Resources/Internal').mkdir(parents=True)
-    (home / 'Resources/Internal/Standard Rules.i7x').write_text('fixture')
-    for name in ('bin/dot', 'Inform7/Contents/MacOS/ni', 'Inform7/Contents/MacOS/inform6',
-                 'Inform7/Contents/MacOS/inblorb'):
+    home = canonical / 'Inform7'
+    (home / 'Internal/Extensions/Graham Nelson').mkdir(parents=True)
+    (home / 'Internal/Inter').mkdir()
+    (home / 'Internal/Inter/kit').write_text('fixture')
+    (home / 'Internal/Extensions/Graham Nelson/Standard Rules.i7x').write_text('fixture')
+    for name in ('bin/dot', 'Inform7/Compilers/inform7', 'Inform7/Compilers/inform6',
+                 'Inform7/Compilers/inblorb'):
         p = canonical / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(name)
@@ -183,6 +185,9 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     monkeypatch.setattr(i, 'root', lambda: root)
     monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
     monkeypatch.setattr(tools, 'build', lambda *a, **k: None)
+    def receipt():
+        (home/'headless.json').write_text(json.dumps({'schema':tools.MAC_CORE_SCHEMA,'sources':{k:v[1] for k,v in tools.MAC_CORE_REFS.items()},'files':tools.mac_headless_files(home)}))
+    receipt()
     report = []
     i._native_tools(tmp_path, report.append)
     target = i.tools_target('mac', 'arm64')
@@ -197,14 +202,15 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
             raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'Contents')
         return rmtree(path, *args, **kwargs)
     monkeypatch.setattr(shutil, 'rmtree', failing_cleanup)
-    rules = home / 'Resources/Internal/Standard Rules.i7x'
+    rules = home / 'Internal/Extensions/Graham Nelson/Standard Rules.i7x'
     rules.write_text('updated fixture')
+    receipt()
     i._native_tools(tmp_path, report.append)
     assert i._inventory(target) == i._inventory(canonical)
     assert (previous / 'keep').read_text() == 'prior failed cleanup'
     backups = list(target.parent.glob('Tools.previous-*'))
     assert len(backups) == 1
-    assert (backups[0] / 'Tools/Inform7/Contents/Resources/Internal/Standard Rules.i7x').read_text() == 'fixture'
+    assert (backups[0] / 'Tools/Inform7/Internal/Extensions/Graham Nelson/Standard Rules.i7x').read_text() == 'fixture'
     assert any('Retained previous IF tool backup' in message for message in report)
     # Identical native Setup must not recopy, rename, or remove any tool tree.
     with monkeypatch.context() as m:
@@ -213,6 +219,7 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     # A failed promotion must restore the previous verified target, and fail Setup.
     before = i._inventory(target)
     rules.write_text('third fixture')
+    receipt()
     replace = Path.replace
     def fail_promotion(self, destination):
         if self.parent.name.startswith('if-target-') and Path(destination) == target:
@@ -509,3 +516,35 @@ def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, pla
     calls.clear()
     launch.run_process([tmp_path / executable, '-v'], check=False)
     assert calls == [([str(tmp_path / executable), '-v'], {'check': False})]
+
+
+def test_mac_headless_setup_replaces_only_gui_and_reuses_verified_cli(tmp_path, monkeypatch):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as tools
+    home=tmp_path/'Tools/Inform7'; cache=tmp_path/'Cache'
+    gui=home/'Contents/Frameworks/libswiftMetal.dylib'; gui.parent.mkdir(parents=True); gui.write_bytes(b'legacy GUI')
+    dot=home.parent/'dot'; dot.write_bytes(b'keep Graphviz')
+    calls=[]
+    def build(cache, work, candidate):
+        calls.append(candidate)
+        (candidate/'Compilers').mkdir(parents=True)
+        for name in ('inform7','inform6','inblorb'):
+            f=candidate/'Compilers'/name; f.write_bytes(name.encode()); f.chmod(0o755)
+        rules=candidate/'Internal/Extensions/Graham Nelson/Standard Rules.i7x'; rules.parent.mkdir(parents=True); rules.write_text('rules')
+        (candidate/'Internal/Inter').mkdir(); (candidate/'Internal/Inter/kit').write_text('kit')
+    monkeypatch.setattr(tools.platform,'system',lambda:'Darwin')
+    monkeypatch.setattr(tools.platform,'machine',lambda:'arm64')
+    monkeypatch.setattr(tools,'_build_mac_core',build)
+    tools.ensure_mac_headless(home,cache)
+    assert len(calls)==1 and not (home/'Contents').exists()
+    assert next(cache.glob('Inform7.previous-*/Inform7/Contents/Frameworks/libswiftMetal.dylib')).read_bytes()==b'legacy GUI'
+    assert dot.read_bytes()==b'keep Graphviz'
+    assert tools.verify_mac_headless(home)['schema']==tools.MAC_CORE_SCHEMA
+    tools.ensure_mac_headless(home,cache)
+    assert len(calls)==1
+    (home/'Compilers/inform7').write_bytes(b'corruption')
+    with pytest.raises(RuntimeError,match='receipt mismatch'): tools.verify_mac_headless(home)
+    tools.ensure_mac_headless(home,cache)
+    assert len(calls)==2 and (home/'Compilers/inform7').read_bytes()==b'inform7'
+    fresh=tmp_path/'Fresh/Tools/Inform7'
+    tools.ensure_mac_headless(fresh,cache)
+    assert len(calls)==3 and tools.verify_mac_headless(fresh)
