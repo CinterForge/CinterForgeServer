@@ -1,0 +1,6 @@
+{
+  "schema": "cinterforge.ifplayer.source.v1",
+  "roots": ["Runtime", "Server", "Story"],
+  "entry": "ifplayer.html",
+  "server_optional": true
+}

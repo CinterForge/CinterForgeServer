@@ -1,0 +1,129 @@
+{
+  "schema": "cinterforge.if.viewer-data.v1",
+  "actor_games": {
+    "Agatha": "cca",
+    "Holmes": "zork1",
+    "Perot": "zork2",
+    "Watson": "zork3"
+  },
+  "game_story_prefix": {
+    "cca": "CCA",
+    "zork1": "Zork I",
+    "zork2": "Zork II",
+    "zork3": "Zork III"
+  },
+  "object_types": {
+    "order": [
+      "character",
+      "plant",
+      "liquid",
+      "currency",
+      "container",
+      "vehicle",
+      "portal",
+      "device",
+      "food",
+      "light",
+      "readable",
+      "tool",
+      "weapon",
+      "wearable",
+      "treasure",
+      "fixture",
+      "supporter",
+      "object"
+    ],
+    "labels": {
+      "character": "Character",
+      "plant": "Plant",
+      "liquid": "Liquid",
+      "currency": "Currency",
+      "container": "Container",
+      "vehicle": "Vehicle",
+      "portal": "Portal",
+      "device": "Device",
+      "food": "Food",
+      "light": "Light",
+      "readable": "Readable",
+      "tool": "Tool",
+      "weapon": "Weapon",
+      "wearable": "Wearable",
+      "treasure": "Treasure",
+      "fixture": "Fixture",
+      "supporter": "Supporter",
+      "object": "Object"
+    },
+    "colors": {
+      "character": "#e11d48",
+      "plant": "#65a30d",
+      "liquid": "#0891b2",
+      "currency": "#d97706",
+      "container": "#9333ea",
+      "vehicle": "#0f766e",
+      "portal": "#16a34a",
+      "device": "#2563eb",
+      "food": "#ea580c",
+      "light": "#f59e0b",
+      "tool": "#475569",
+      "weapon": "#b91c1c",
+      "wearable": "#c026d3",
+      "treasure": "#ca8a04",
+      "fixture": "#64748b",
+      "supporter": "#4f46e5",
+      "object": "#334155"
+    }
+  },
+  "map_state_legend": [
+    [
+      "edge",
+      "Blocked puzzle boundary",
+      "#be185d"
+    ],
+    [
+      "frontier",
+      "Puzzle / discovery frontier",
+      "#2563eb"
+    ],
+    [
+      "visited",
+      "Visited",
+      "#7e22ce"
+    ],
+    [
+      "unvisited",
+      "Unvisited",
+      "#94a3b8"
+    ],
+    [
+      "completed",
+      "Completed",
+      "#16a34a"
+    ],
+    [
+      "portal",
+      "Portal border",
+      "#16a34a"
+    ],
+    [
+      "maze",
+      "Maze border",
+      "#d97706"
+    ],
+    [
+      "orphaned",
+      "Orphaned border",
+      "#64748b"
+    ]
+  ],
+  "map_section_palette": [
+    "#2563eb",
+    "#7c3aed",
+    "#d97706",
+    "#16a34a",
+    "#dc2626",
+    "#0891b2",
+    "#db2777",
+    "#4f46e5",
+    "#65a30d"
+  ]
+}

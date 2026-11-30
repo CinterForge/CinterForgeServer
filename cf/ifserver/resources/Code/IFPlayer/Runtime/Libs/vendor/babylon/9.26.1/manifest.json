@@ -1,0 +1,42 @@
+{
+  "babylon_version": "9.26.1",
+  "files": [
+    {
+      "bytes": 8342583,
+      "file": "babylon.js",
+      "sha256": "2aa5ca3f8c6710f0a9e6db0eabf0772a1c950a431241a1197c5e7f68f33bc6d6",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs@9.26.1/babylon.js"
+    },
+    {
+      "bytes": 702021,
+      "file": "babylon.gui.min.js",
+      "sha256": "4f15fb417cd40d8fad425ef3b0cec967d815565168ee736a0c8149f1e700a45c",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-gui@9.26.1/babylon.gui.min.js"
+    },
+    {
+      "bytes": 718673,
+      "file": "babylonjs.loaders.min.js",
+      "sha256": "0929277d5f8e92ea73a97ed9891d2e60b185a86a332769a9d04227ef251c5213",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-loaders@9.26.1/babylonjs.loaders.min.js"
+    },
+    {
+      "bytes": 383867,
+      "file": "babylonjs.materials.min.js",
+      "sha256": "980ba7e0a0d0e4154cf66a578301eb5d959b2cb535a84d9c6ee95cb0c52012b0",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-materials@9.26.1/babylonjs.materials.min.js"
+    },
+    {
+      "bytes": 186076,
+      "file": "babylonjs.serializers.min.js",
+      "sha256": "001518ec20e91a14c2da5e7c39d43ccd0b3e407fc21ba4fea83264f39ae4de87",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-serializers@9.26.1/babylonjs.serializers.min.js"
+    },
+    {
+      "bytes": 2083790,
+      "file": "babylon.inspector-v2.bundle.js",
+      "sha256": "d9b33eb5388d3a333eac209623b0ac750689d2ea18de5d814ef875f67892d5b6",
+      "url": "https://cdn.jsdelivr.net/npm/babylonjs-inspector@9.26.1/babylon.inspector-v2.bundle.js"
+    }
+  ],
+  "schema": "cinterforge.ifplayer-browser-libs.v1"
+}

@@ -60,6 +60,19 @@
       "maintainer_source_file": "Source/story.ni",
       "author": "CinterForge",
       "genre": "Gothic horror"
+    },
+    {
+      "alias": "craftu",
+      "story_id": "STORY-CraftMaster-University",
+      "title": "CraftMaster University",
+      "primary_agent": "Agatha",
+      "default_game_offset": [
+        540.0,
+        0.0,
+        0.0
+      ],
+      "author": "CinterForge",
+      "genre": "Interactive Fiction"
     }
   ]
 }

@@ -30,6 +30,8 @@ import time
 from typing import Any
 
 # Purpose: Prepare the single presentation directory.
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
 def _prepare_media_directories(output_dir: Path) -> None:
     """Prepare the single presentation directory.
 
@@ -373,7 +375,7 @@ def _thumbnail_object_path(output_dir: Path, *, name: str, role: str, object_id:
 def _ifplayer_web_root() -> Path:
     """Return the maintained web application IFPlayer tree, not the server package."""
     repo_root = Path(__file__).resolve().parents[4]
-    root = repo_root / "CinterForgeWebApp" / "static" / "Code" / "IFPlayer"
+    root = if_browser_code_root(repo_root) / "IFPlayer"
     if not (root / "ifplayer.html").is_file():
         raise FileNotFoundError(f"Authoritative IFPlayer web source missing: {root}")
     return root

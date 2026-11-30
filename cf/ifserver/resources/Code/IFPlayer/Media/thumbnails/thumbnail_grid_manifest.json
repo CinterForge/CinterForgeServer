@@ -1,0 +1,4499 @@
+{
+  "schema_version": 2,
+  "story": "Colossal Cave Adventure",
+  "grid_image": "thumbnail_grid.png",
+  "atlas_source_dimensions": {
+    "width": 1261,
+    "height": 1247
+  },
+  "runtime_thumbnail_size": {
+    "width": 128,
+    "height": 128
+  },
+  "processing": {
+    "square_crop_required": true,
+    "resize_to": {
+      "width": 128,
+      "height": 128
+    },
+    "preserve_authored_pixels": true,
+    "description": "Crop the authored atlas cell and resize it to 128x128 RGB. Do not add alpha, remove backgrounds, or color-key pixels."
+  },
+  "grid": {
+    "columns": 17,
+    "rows_used": 16
+  },
+  "entries": [
+    {
+      "index": 0,
+      "name": "agatha",
+      "kind": "agent",
+      "type": "Agent",
+      "source_thumbnail": "Agents/agatha.png",
+      "crop_rect": {
+        "x": 3,
+        "y": 2,
+        "width": 73,
+        "height": 73
+      },
+      "grid": {
+        "column": 0,
+        "row": 0
+      }
+    },
+    {
+      "index": 1,
+      "name": "holmes",
+      "kind": "agent",
+      "type": "Agent",
+      "source_thumbnail": "Agents/holmes.png",
+      "crop_rect": {
+        "x": 80,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 1,
+        "row": 0
+      }
+    },
+    {
+      "index": 2,
+      "name": "perot",
+      "kind": "agent",
+      "type": "Agent",
+      "source_thumbnail": "Agents/perot.png",
+      "crop_rect": {
+        "x": 154,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 2,
+        "row": 0
+      }
+    },
+    {
+      "index": 3,
+      "name": "watson",
+      "kind": "agent",
+      "type": "Agent",
+      "source_thumbnail": "Agents/watson.png",
+      "crop_rect": {
+        "x": 228,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 3,
+        "row": 0
+      }
+    },
+    {
+      "index": 4,
+      "name": "Alcove",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alcove--Object-201.png",
+      "crop_rect": {
+        "x": 302,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 4,
+        "row": 0
+      }
+    },
+    {
+      "index": 5,
+      "name": "Alike_maze_1",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_1--Object-116.png",
+      "crop_rect": {
+        "x": 376,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 5,
+        "row": 0
+      }
+    },
+    {
+      "index": 6,
+      "name": "Alike_maze_10",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_10--Object-129.png",
+      "crop_rect": {
+        "x": 449,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 6,
+        "row": 0
+      }
+    },
+    {
+      "index": 7,
+      "name": "Alike_maze_11",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_11--Object-168.png",
+      "crop_rect": {
+        "x": 523,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 7,
+        "row": 0
+      }
+    },
+    {
+      "index": 8,
+      "name": "Alike_maze_12",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_12--Object-171.png",
+      "crop_rect": {
+        "x": 596,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 8,
+        "row": 0
+      }
+    },
+    {
+      "index": 9,
+      "name": "Alike_maze_13",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_13--Object-172.png",
+      "crop_rect": {
+        "x": 670,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 9,
+        "row": 0
+      }
+    },
+    {
+      "index": 10,
+      "name": "Alike_maze_14",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_14--Object-175.png",
+      "crop_rect": {
+        "x": 743,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 10,
+        "row": 0
+      }
+    },
+    {
+      "index": 11,
+      "name": "Alike_maze_2",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_2--Object-117.png",
+      "crop_rect": {
+        "x": 816,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 11,
+        "row": 0
+      }
+    },
+    {
+      "index": 12,
+      "name": "Alike_maze_3",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_3--Object-118.png",
+      "crop_rect": {
+        "x": 890,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 12,
+        "row": 0
+      }
+    },
+    {
+      "index": 13,
+      "name": "Alike_maze_4",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_4--Object-119.png",
+      "crop_rect": {
+        "x": 963,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 13,
+        "row": 0
+      }
+    },
+    {
+      "index": 14,
+      "name": "Alike_maze_5",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_5--Object-120.png",
+      "crop_rect": {
+        "x": 1037,
+        "y": 4,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 14,
+        "row": 0
+      }
+    },
+    {
+      "index": 15,
+      "name": "Alike_maze_6",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_6--Object-121.png",
+      "crop_rect": {
+        "x": 1110,
+        "y": 3,
+        "width": 70,
+        "height": 70
+      },
+      "grid": {
+        "column": 15,
+        "row": 0
+      }
+    },
+    {
+      "index": 16,
+      "name": "Alike_maze_7",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_7--Object-125.png",
+      "crop_rect": {
+        "x": 1185,
+        "y": 2,
+        "width": 73,
+        "height": 73
+      },
+      "grid": {
+        "column": 16,
+        "row": 0
+      }
+    },
+    {
+      "index": 17,
+      "name": "Alike_maze_8",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_8--Object-126.png",
+      "crop_rect": {
+        "x": 5,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 0,
+        "row": 1
+      }
+    },
+    {
+      "index": 18,
+      "name": "Alike_maze_9",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Alike_maze_9--Object-127.png",
+      "crop_rect": {
+        "x": 81,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 1,
+        "row": 1
+      }
+    },
+    {
+      "index": 19,
+      "name": "Arched Hall",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Arched-Hall--Object-207.png",
+      "crop_rect": {
+        "x": 155,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 2,
+        "row": 1
+      }
+    },
+    {
+      "index": 20,
+      "name": "At Breath taking View",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Breath-taking-View--Object-230.png",
+      "crop_rect": {
+        "x": 229,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 3,
+        "row": 1
+      }
+    },
+    {
+      "index": 21,
+      "name": "At Brink of Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Brink-of-Pit--Object-131.png",
+      "crop_rect": {
+        "x": 303,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 4,
+        "row": 1
+      }
+    },
+    {
+      "index": 22,
+      "name": "At Complex Junction",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Complex-Junction--Object-135.png",
+      "crop_rect": {
+        "x": 376,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 5,
+        "row": 1
+      }
+    },
+    {
+      "index": 23,
+      "name": "At East End of Long Hall",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-East-End-of-Long-Hall--Object-85.png",
+      "crop_rect": {
+        "x": 450,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 6,
+        "row": 1
+      }
+    },
+    {
+      "index": 24,
+      "name": "At East End of Twopit Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-East-End-of-Twopit-Room--Object-144.png",
+      "crop_rect": {
+        "x": 523,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 7,
+        "row": 1
+      }
+    },
+    {
+      "index": 25,
+      "name": "At End of Road",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-End-of-Road--Object-30.png",
+      "crop_rect": {
+        "x": 597,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 8,
+        "row": 1
+      }
+    },
+    {
+      "index": 26,
+      "name": "At Fork in Path",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Fork-in-Path--Object-228.png",
+      "crop_rect": {
+        "x": 670,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 9,
+        "row": 1
+      }
+    },
+    {
+      "index": 27,
+      "name": "At Hill in Road",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Hill-in-Road--Object-35.png",
+      "crop_rect": {
+        "x": 743,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 10,
+        "row": 1
+      }
+    },
+    {
+      "index": 28,
+      "name": "At Junction with Warm Walls",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Junction-with-Warm-Walls--Object-229.png",
+      "crop_rect": {
+        "x": 817,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 11,
+        "row": 1
+      }
+    },
+    {
+      "index": 29,
+      "name": "At Reservoir",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Reservoir--Object-220.png",
+      "crop_rect": {
+        "x": 890,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 12,
+        "row": 1
+      }
+    },
+    {
+      "index": 30,
+      "name": "At Slit in Streambed",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Slit-in-Streambed--Object-51.png",
+      "crop_rect": {
+        "x": 964,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 13,
+        "row": 1
+      }
+    },
+    {
+      "index": 31,
+      "name": "At Top of Small Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Top-of-Small-Pit--Object-67.png",
+      "crop_rect": {
+        "x": 1037,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 14,
+        "row": 1
+      }
+    },
+    {
+      "index": 32,
+      "name": "At West End of Hall of Mists",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-West-End-of-Hall-of-Mists--Object-84.png",
+      "crop_rect": {
+        "x": 1111,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 15,
+        "row": 1
+      }
+    },
+    {
+      "index": 33,
+      "name": "At West End of Long Hall",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-West-End-of-Long-Hall--Object-86.png",
+      "crop_rect": {
+        "x": 1187,
+        "y": 79,
+        "width": 69,
+        "height": 69
+      },
+      "grid": {
+        "column": 16,
+        "row": 1
+      }
+    },
+    {
+      "index": 34,
+      "name": "At West End of Twopit Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-West-End-of-Twopit-Room--Object-139.png",
+      "crop_rect": {
+        "x": 5,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 0,
+        "row": 2
+      }
+    },
+    {
+      "index": 35,
+      "name": "At Window on Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Window-on-Pit--Object-102.png",
+      "crop_rect": {
+        "x": 81,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 1,
+        "row": 2
+      }
+    },
+    {
+      "index": 36,
+      "name": "At Window on Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Window-on-Pit--Object-219.png",
+      "crop_rect": {
+        "x": 155,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 2,
+        "row": 2
+      }
+    },
+    {
+      "index": 37,
+      "name": "At Witt s End",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Witt-s-End--Object-216.png",
+      "crop_rect": {
+        "x": 229,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 3,
+        "row": 2
+      }
+    },
+    {
+      "index": 38,
+      "name": "At Y2",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/At-Y2--Object-99.png",
+      "crop_rect": {
+        "x": 303,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 4,
+        "row": 2
+      }
+    },
+    {
+      "index": 39,
+      "name": "Atop Stalactite",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Atop-Stalactite--Object-161.png",
+      "crop_rect": {
+        "x": 376,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 5,
+        "row": 2
+      }
+    },
+    {
+      "index": 40,
+      "name": "Bedquilt",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Bedquilt--Object-136.png",
+      "crop_rect": {
+        "x": 450,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 6,
+        "row": 2
+      }
+    },
+    {
+      "index": 41,
+      "name": "Below the Grate",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Below-the-Grate--Object-56.png",
+      "crop_rect": {
+        "x": 523,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 7,
+        "row": 2
+      }
+    },
+    {
+      "index": 42,
+      "name": "Brink of Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Brink-of-Pit--Object-109.png",
+      "crop_rect": {
+        "x": 597,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 8,
+        "row": 2
+      }
+    },
+    {
+      "index": 43,
+      "name": "Canyon Dead End",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Canyon-Dead-End--Object-159.png",
+      "crop_rect": {
+        "x": 670,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 9,
+        "row": 2
+      }
+    },
+    {
+      "index": 44,
+      "name": "Cul de sac",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Cul-de-sac--Object-212.png",
+      "crop_rect": {
+        "x": 743,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 10,
+        "row": 2
+      }
+    },
+    {
+      "index": 45,
+      "name": "Dark Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dark-Room--Object-204.png",
+      "crop_rect": {
+        "x": 817,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 11,
+        "row": 2
+      }
+    },
+    {
+      "index": 46,
+      "name": "Dead End Crawl",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead-End-Crawl--Object-156.png",
+      "crop_rect": {
+        "x": 890,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 12,
+        "row": 2
+      }
+    },
+    {
+      "index": 47,
+      "name": "Dead_end_1",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_1--Object-122.png",
+      "crop_rect": {
+        "x": 964,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 13,
+        "row": 2
+      }
+    },
+    {
+      "index": 48,
+      "name": "Dead_end_10",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_10--Object-170.png",
+      "crop_rect": {
+        "x": 1037,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 14,
+        "row": 2
+      }
+    },
+    {
+      "index": 49,
+      "name": "Dead_end_11",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_11--Object-173.png",
+      "crop_rect": {
+        "x": 1111,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 15,
+        "row": 2
+      }
+    },
+    {
+      "index": 50,
+      "name": "Dead_end_12",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_12--Object-174.png",
+      "crop_rect": {
+        "x": 1187,
+        "y": 152,
+        "width": 68,
+        "height": 68
+      },
+      "grid": {
+        "column": 16,
+        "row": 2
+      }
+    },
+    {
+      "index": 51,
+      "name": "Dead_end_13",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_13--Object-176.png",
+      "crop_rect": {
+        "x": 6,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 0,
+        "row": 3
+      }
+    },
+    {
+      "index": 52,
+      "name": "Dead_end_14",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_14--Object-260.png",
+      "crop_rect": {
+        "x": 82,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 1,
+        "row": 3
+      }
+    },
+    {
+      "index": 53,
+      "name": "Dead_end_2",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_2--Object-123.png",
+      "crop_rect": {
+        "x": 156,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 2,
+        "row": 3
+      }
+    },
+    {
+      "index": 54,
+      "name": "Dead_end_3",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_3--Object-124.png",
+      "crop_rect": {
+        "x": 230,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 3,
+        "row": 3
+      }
+    },
+    {
+      "index": 55,
+      "name": "Dead_end_4",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_4--Object-128.png",
+      "crop_rect": {
+        "x": 304,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 4,
+        "row": 3
+      }
+    },
+    {
+      "index": 56,
+      "name": "Dead_end_5",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_5--Object-130.png",
+      "crop_rect": {
+        "x": 377,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 5,
+        "row": 3
+      }
+    },
+    {
+      "index": 57,
+      "name": "Dead_end_6",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_6--Object-134.png",
+      "crop_rect": {
+        "x": 451,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 6,
+        "row": 3
+      }
+    },
+    {
+      "index": 58,
+      "name": "Dead_end_7",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_7--Object-90.png",
+      "crop_rect": {
+        "x": 524,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 7,
+        "row": 3
+      }
+    },
+    {
+      "index": 59,
+      "name": "Dead_end_8",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_8--Object-167.png",
+      "crop_rect": {
+        "x": 598,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 8,
+        "row": 3
+      }
+    },
+    {
+      "index": 60,
+      "name": "Dead_end_9",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dead_end_9--Object-169.png",
+      "crop_rect": {
+        "x": 671,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 9,
+        "row": 3
+      }
+    },
+    {
+      "index": 61,
+      "name": "Different_maze_1",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_1--Object-249.png",
+      "crop_rect": {
+        "x": 744,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 10,
+        "row": 3
+      }
+    },
+    {
+      "index": 62,
+      "name": "Different_maze_10",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_10--Object-258.png",
+      "crop_rect": {
+        "x": 818,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 11,
+        "row": 3
+      }
+    },
+    {
+      "index": 63,
+      "name": "Different_maze_11",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_11--Object-259.png",
+      "crop_rect": {
+        "x": 891,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 12,
+        "row": 3
+      }
+    },
+    {
+      "index": 64,
+      "name": "Different_maze_2",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_2--Object-250.png",
+      "crop_rect": {
+        "x": 965,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 13,
+        "row": 3
+      }
+    },
+    {
+      "index": 65,
+      "name": "Different_maze_3",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_3--Object-251.png",
+      "crop_rect": {
+        "x": 1038,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 14,
+        "row": 3
+      }
+    },
+    {
+      "index": 66,
+      "name": "Different_maze_4",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_4--Object-252.png",
+      "crop_rect": {
+        "x": 1112,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 15,
+        "row": 3
+      }
+    },
+    {
+      "index": 67,
+      "name": "Different_maze_5",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_5--Object-253.png",
+      "crop_rect": {
+        "x": 1188,
+        "y": 224,
+        "width": 67,
+        "height": 67
+      },
+      "grid": {
+        "column": 16,
+        "row": 3
+      }
+    },
+    {
+      "index": 68,
+      "name": "Different_maze_6",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_6--Object-254.png",
+      "crop_rect": {
+        "x": 6,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 0,
+        "row": 4
+      }
+    },
+    {
+      "index": 69,
+      "name": "Different_maze_7",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_7--Object-255.png",
+      "crop_rect": {
+        "x": 82,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 1,
+        "row": 4
+      }
+    },
+    {
+      "index": 70,
+      "name": "Different_maze_8",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_8--Object-256.png",
+      "crop_rect": {
+        "x": 156,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 2,
+        "row": 4
+      }
+    },
+    {
+      "index": 71,
+      "name": "Different_maze_9",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Different_maze_9--Object-257.png",
+      "crop_rect": {
+        "x": 230,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 3,
+        "row": 4
+      }
+    },
+    {
+      "index": 72,
+      "name": "Dirty Passage",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Dirty-Passage--Object-108.png",
+      "crop_rect": {
+        "x": 304,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 4,
+        "row": 4
+      }
+    },
+    {
+      "index": 73,
+      "name": "Giant Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Giant-Room--Object-181.png",
+      "crop_rect": {
+        "x": 377,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 5,
+        "row": 4
+      }
+    },
+    {
+      "index": 74,
+      "name": "Hall of the Mountain King",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Hall-of-the-Mountain-King--Object-91.png",
+      "crop_rect": {
+        "x": 451,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 6,
+        "row": 4
+      }
+    },
+    {
+      "index": 75,
+      "name": "Immense n s Passage",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Immense-n-s-Passage--Object-185.png",
+      "crop_rect": {
+        "x": 524,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 7,
+        "row": 4
+      }
+    },
+    {
+      "index": 76,
+      "name": "In a Valley",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-a-Valley--Object-49.png",
+      "crop_rect": {
+        "x": 598,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 8,
+        "row": 4
+      }
+    },
+    {
+      "index": 77,
+      "name": "In Anteroom",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Anteroom--Object-213.png",
+      "crop_rect": {
+        "x": 671,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 9,
+        "row": 4
+      }
+    },
+    {
+      "index": 78,
+      "name": "In Barren Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Barren-Room--Object-244.png",
+      "crop_rect": {
+        "x": 744,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 10,
+        "row": 4
+      }
+    },
+    {
+      "index": 79,
+      "name": "In Cavern with Waterfall",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Cavern-with-Waterfall--Object-187.png",
+      "crop_rect": {
+        "x": 818,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 11,
+        "row": 4
+      }
+    },
+    {
+      "index": 80,
+      "name": "In Chamber of Boulders",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Chamber-of-Boulders--Object-237.png",
+      "crop_rect": {
+        "x": 891,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 12,
+        "row": 4
+      }
+    },
+    {
+      "index": 81,
+      "name": "In Cobble Crawl",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Cobble-Crawl--Object-58.png",
+      "crop_rect": {
+        "x": 965,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 13,
+        "row": 4
+      }
+    },
+    {
+      "index": 82,
+      "name": "In Corridor",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Corridor--Object-227.png",
+      "crop_rect": {
+        "x": 1038,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 14,
+        "row": 4
+      }
+    },
+    {
+      "index": 83,
+      "name": "In Debris Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Debris-Room--Object-60.png",
+      "crop_rect": {
+        "x": 1112,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 15,
+        "row": 4
+      }
+    },
+    {
+      "index": 84,
+      "name": "In Dusty Rock Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Dusty-Rock-Room--Object-113.png",
+      "crop_rect": {
+        "x": 1188,
+        "y": 295,
+        "width": 66,
+        "height": 66
+      },
+      "grid": {
+        "column": 16,
+        "row": 4
+      }
+    },
+    {
+      "index": 85,
+      "name": "In East Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-East-Pit--Object-146.png",
+      "crop_rect": {
+        "x": 9,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 0,
+        "row": 5
+      }
+    },
+    {
+      "index": 86,
+      "name": "In Forest",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Forest--Object-47.png",
+      "crop_rect": {
+        "x": 85,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 1,
+        "row": 5
+      }
+    },
+    {
+      "index": 87,
+      "name": "In Forest",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Forest--Object-48.png",
+      "crop_rect": {
+        "x": 159,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 2,
+        "row": 5
+      }
+    },
+    {
+      "index": 88,
+      "name": "In Front of Barren Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Front-of-Barren-Room--Object-242.png",
+      "crop_rect": {
+        "x": 233,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 3,
+        "row": 5
+      }
+    },
+    {
+      "index": 89,
+      "name": "In Hall of Mists",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Hall-of-Mists--Object-71.png",
+      "crop_rect": {
+        "x": 307,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 4,
+        "row": 5
+      }
+    },
+    {
+      "index": 90,
+      "name": "In Limestone Passage",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Limestone-Passage--Object-240.png",
+      "crop_rect": {
+        "x": 380,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 5,
+        "row": 5
+      }
+    },
+    {
+      "index": 91,
+      "name": "In Mirror Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Mirror-Canyon--Object-217.png",
+      "crop_rect": {
+        "x": 454,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 6,
+        "row": 5
+      }
+    },
+    {
+      "index": 92,
+      "name": "In Narrow Corridor",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Narrow-Corridor--Object-178.png",
+      "crop_rect": {
+        "x": 527,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 7,
+        "row": 5
+      }
+    },
+    {
+      "index": 93,
+      "name": "In Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Pit--Object-111.png",
+      "crop_rect": {
+        "x": 601,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 8,
+        "row": 5
+      }
+    },
+    {
+      "index": 94,
+      "name": "In Soft Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Soft-Room--Object-190.png",
+      "crop_rect": {
+        "x": 674,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 9,
+        "row": 5
+      }
+    },
+    {
+      "index": 95,
+      "name": "In South Side Chamber",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-South-Side-Chamber--Object-95.png",
+      "crop_rect": {
+        "x": 747,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 10,
+        "row": 5
+      }
+    },
+    {
+      "index": 96,
+      "name": "In Swiss Cheese Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Swiss-Cheese-Room--Object-137.png",
+      "crop_rect": {
+        "x": 821,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 11,
+        "row": 5
+      }
+    },
+    {
+      "index": 97,
+      "name": "In Tall e w Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-Tall-e-w-Canyon--Object-160.png",
+      "crop_rect": {
+        "x": 894,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 12,
+        "row": 5
+      }
+    },
+    {
+      "index": 98,
+      "name": "In West Pit",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-West-Pit--Object-142.png",
+      "crop_rect": {
+        "x": 968,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 13,
+        "row": 5
+      }
+    },
+    {
+      "index": 99,
+      "name": "In West Side Chamber",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/In-West-Side-Chamber--Object-97.png",
+      "crop_rect": {
+        "x": 1041,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 14,
+        "row": 5
+      }
+    },
+    {
+      "index": 100,
+      "name": "Inside Building",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Inside-Building--Object-38.png",
+      "crop_rect": {
+        "x": 1115,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 15,
+        "row": 5
+      }
+    },
+    {
+      "index": 101,
+      "name": "Jumble of Rock",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Jumble-of-Rock--Object-101.png",
+      "crop_rect": {
+        "x": 1191,
+        "y": 365,
+        "width": 61,
+        "height": 61
+      },
+      "grid": {
+        "column": 16,
+        "row": 5
+      }
+    },
+    {
+      "index": 102,
+      "name": "Junction of Three Secret Canyons",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Junction-of-Three-Secret-Canyons--Object-154.png",
+      "crop_rect": {
+        "x": 9,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 0,
+        "row": 6
+      }
+    },
+    {
+      "index": 103,
+      "name": "Large Low Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Large-Low-Room--Object-155.png",
+      "crop_rect": {
+        "x": 85,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 1,
+        "row": 6
+      }
+    },
+    {
+      "index": 104,
+      "name": "Low n s Passage",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Low-n-s-Passage--Object-93.png",
+      "crop_rect": {
+        "x": 159,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 2,
+        "row": 6
+      }
+    },
+    {
+      "index": 105,
+      "name": "Low Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Low-Room--Object-75.png",
+      "crop_rect": {
+        "x": 233,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 3,
+        "row": 6
+      }
+    },
+    {
+      "index": 106,
+      "name": "Misty Cavern",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Misty-Cavern--Object-199.png",
+      "crop_rect": {
+        "x": 307,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 4,
+        "row": 6
+      }
+    },
+    {
+      "index": 107,
+      "name": "n s and e w Crossover",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/n-s-and-e-w-Crossover--Object-87.png",
+      "crop_rect": {
+        "x": 380,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 5,
+        "row": 6
+      }
+    },
+    {
+      "index": 108,
+      "name": "n s Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/n-s-Canyon--Object-158.png",
+      "crop_rect": {
+        "x": 454,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 6,
+        "row": 6
+      }
+    },
+    {
+      "index": 109,
+      "name": "Ne End of Repository",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Ne-End-of-Repository--Object-270.png",
+      "crop_rect": {
+        "x": 527,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 7,
+        "row": 6
+      }
+    },
+    {
+      "index": 110,
+      "name": "On East Bank of Fissure",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/On-East-Bank-of-Fissure--Object-79.png",
+      "crop_rect": {
+        "x": 601,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 8,
+        "row": 6
+      }
+    },
+    {
+      "index": 111,
+      "name": "On Ne Side of Chasm",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/On-Ne-Side-of-Chasm--Object-226.png",
+      "crop_rect": {
+        "x": 674,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 9,
+        "row": 6
+      }
+    },
+    {
+      "index": 112,
+      "name": "On Sw Side of Chasm",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/On-Sw-Side-of-Chasm--Object-222.png",
+      "crop_rect": {
+        "x": 747,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 10,
+        "row": 6
+      }
+    },
+    {
+      "index": 113,
+      "name": "Orange River Chamber",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Orange-River-Chamber--Object-65.png",
+      "crop_rect": {
+        "x": 821,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 11,
+        "row": 6
+      }
+    },
+    {
+      "index": 114,
+      "name": "Oriental Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Oriental-Room--Object-195.png",
+      "crop_rect": {
+        "x": 894,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 12,
+        "row": 6
+      }
+    },
+    {
+      "index": 115,
+      "name": "Outside Grate",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Outside-Grate--Object-53.png",
+      "crop_rect": {
+        "x": 968,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 13,
+        "row": 6
+      }
+    },
+    {
+      "index": 116,
+      "name": "Plover Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Plover-Room--Object-202.png",
+      "crop_rect": {
+        "x": 1041,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 14,
+        "row": 6
+      }
+    },
+    {
+      "index": 117,
+      "name": "Ragged Corridor",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Ragged-Corridor--Object-211.png",
+      "crop_rect": {
+        "x": 1115,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 15,
+        "row": 6
+      }
+    },
+    {
+      "index": 118,
+      "name": "Recent Cave in",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Recent-Cave-in--Object-184.png",
+      "crop_rect": {
+        "x": 1191,
+        "y": 430,
+        "width": 60,
+        "height": 60
+      },
+      "grid": {
+        "column": 16,
+        "row": 6
+      }
+    },
+    {
+      "index": 119,
+      "name": "Secret Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Secret-Canyon--Object-163.png",
+      "crop_rect": {
+        "x": 10,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 0,
+        "row": 7
+      }
+    },
+    {
+      "index": 120,
+      "name": "Secret e w Canyon Above Tight Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Secret-e-w-Canyon-Above-Tight-Canyon--Object-157.png",
+      "crop_rect": {
+        "x": 86,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 1,
+        "row": 7
+      }
+    },
+    {
+      "index": 121,
+      "name": "Secret n s Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Secret-n-s-Canyon--Object-152.png",
+      "crop_rect": {
+        "x": 160,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 2,
+        "row": 7
+      }
+    },
+    {
+      "index": 122,
+      "name": "Secret n s Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Secret-n-s-Canyon--Object-153.png",
+      "crop_rect": {
+        "x": 234,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 3,
+        "row": 7
+      }
+    },
+    {
+      "index": 123,
+      "name": "Shell Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Shell-Room--Object-208.png",
+      "crop_rect": {
+        "x": 308,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 4,
+        "row": 7
+      }
+    },
+    {
+      "index": 124,
+      "name": "Slab Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Slab-Room--Object-149.png",
+      "crop_rect": {
+        "x": 381,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 5,
+        "row": 7
+      }
+    },
+    {
+      "index": 125,
+      "name": "Sloping Corridor",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Sloping-Corridor--Object-221.png",
+      "crop_rect": {
+        "x": 455,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 6,
+        "row": 7
+      }
+    },
+    {
+      "index": 126,
+      "name": "Sloping e w Canyon",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Sloping-e-w-Canyon--Object-64.png",
+      "crop_rect": {
+        "x": 528,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 7,
+        "row": 7
+      }
+    },
+    {
+      "index": 127,
+      "name": "Steep Incline Above Large Room",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Steep-Incline-Above-Large-Room--Object-180.png",
+      "crop_rect": {
+        "x": 602,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 8,
+        "row": 7
+      }
+    },
+    {
+      "index": 128,
+      "name": "Sw End of Repository",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/Sw-End-of-Repository--Object-274.png",
+      "crop_rect": {
+        "x": 675,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 9,
+        "row": 7
+      }
+    },
+    {
+      "index": 129,
+      "name": "West Side of Fissure",
+      "kind": "room",
+      "type": "Room",
+      "source_thumbnail": "Rooms/West-Side-of-Fissure--Object-80.png",
+      "crop_rect": {
+        "x": 748,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 10,
+        "row": 7
+      }
+    },
+    {
+      "index": 130,
+      "name": "Burly Troll",
+      "kind": "object",
+      "type": "Character",
+      "source_thumbnail": "Objects/Character/Burly-Troll--Object-224.png",
+      "crop_rect": {
+        "x": 822,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 11,
+        "row": 7
+      }
+    },
+    {
+      "index": 131,
+      "name": "Little Bird",
+      "kind": "object",
+      "type": "Character",
+      "source_thumbnail": "Objects/Character/Little-Bird--Object-66.png",
+      "crop_rect": {
+        "x": 895,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 12,
+        "row": 7
+      }
+    },
+    {
+      "index": 132,
+      "name": "Small Bottle",
+      "kind": "object",
+      "type": "Container",
+      "source_thumbnail": "Objects/Container/Small-Bottle--Object-44.png",
+      "crop_rect": {
+        "x": 969,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 13,
+        "row": 7
+      }
+    },
+    {
+      "index": 133,
+      "name": "Wicker Cage",
+      "kind": "object",
+      "type": "Container",
+      "source_thumbnail": "Objects/Container/Wicker-Cage--Object-59.png",
+      "crop_rect": {
+        "x": 1042,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 14,
+        "row": 7
+      }
+    },
+    {
+      "index": 134,
+      "name": "Bars of Silver",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Bars-of-Silver--Object-94.png",
+      "crop_rect": {
+        "x": 1116,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 15,
+        "row": 7
+      }
+    },
+    {
+      "index": 135,
+      "name": "Black Rod with a Rusty Mark on the End",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Black-Rod-with-a-Rusty-Mark-on-the-End--Object-277.png",
+      "crop_rect": {
+        "x": 1192,
+        "y": 494,
+        "width": 58,
+        "height": 58
+      },
+      "grid": {
+        "column": 16,
+        "row": 7
+      }
+    },
+    {
+      "index": 136,
+      "name": "Large Gold Nugget",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Large-Gold-Nugget--Object-77.png",
+      "crop_rect": {
+        "x": 11,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 0,
+        "row": 8
+      }
+    },
+    {
+      "index": 137,
+      "name": "Many Rare Coins",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Many-Rare-Coins--Object-98.png",
+      "crop_rect": {
+        "x": 87,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 1,
+        "row": 8
+      }
+    },
+    {
+      "index": 138,
+      "name": "Marks in the Dust",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Marks-in-the-Dust--Object-106.png",
+      "crop_rect": {
+        "x": 161,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 2,
+        "row": 8
+      }
+    },
+    {
+      "index": 139,
+      "name": "Note",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Note--Object-62.png",
+      "crop_rect": {
+        "x": 235,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 3,
+        "row": 8
+      }
+    },
+    {
+      "index": 140,
+      "name": "Note",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Note--Object-76.png",
+      "crop_rect": {
+        "x": 309,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 4,
+        "row": 8
+      }
+    },
+    {
+      "index": 141,
+      "name": "Rare Coins",
+      "kind": "object",
+      "type": "Currency",
+      "source_thumbnail": "Objects/Currency/Rare-Coins--Object-98.png",
+      "crop_rect": {
+        "x": 382,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 5,
+        "row": 8
+      }
+    },
+    {
+      "index": 142,
+      "name": "2 inch Slit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/2-inch-Slit--Object-52.png",
+      "crop_rect": {
+        "x": 456,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 6,
+        "row": 8
+      }
+    },
+    {
+      "index": 143,
+      "name": "Boulders",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Boulders--Object-151.png",
+      "crop_rect": {
+        "x": 529,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 7,
+        "row": 8
+      }
+    },
+    {
+      "index": 144,
+      "name": "Boulders",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Boulders--Object-238.png",
+      "crop_rect": {
+        "x": 603,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 8,
+        "row": 8
+      }
+    },
+    {
+      "index": 145,
+      "name": "Brass Lantern",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Brass-Lantern--Object-43.png",
+      "crop_rect": {
+        "x": 676,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 9,
+        "row": 8
+      }
+    },
+    {
+      "index": 146,
+      "name": "Caution Sign",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Caution-Sign--Object-243.png",
+      "crop_rect": {
+        "x": 749,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 10,
+        "row": 8
+      }
+    },
+    {
+      "index": 147,
+      "name": "Cobbles",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Cobbles--Object-57.png",
+      "crop_rect": {
+        "x": 823,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 11,
+        "row": 8
+      }
+    },
+    {
+      "index": 148,
+      "name": "Crack",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Crack--Object-69.png",
+      "crop_rect": {
+        "x": 896,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 12,
+        "row": 8
+      }
+    },
+    {
+      "index": 149,
+      "name": "Debris",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Debris--Object-61.png",
+      "crop_rect": {
+        "x": 970,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 13,
+        "row": 8
+      }
+    },
+    {
+      "index": 150,
+      "name": "Deep Gorge",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Deep-Gorge--Object-234.png",
+      "crop_rect": {
+        "x": 1043,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 14,
+        "row": 8
+      }
+    },
+    {
+      "index": 151,
+      "name": "Dust",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Dust--Object-245.png",
+      "crop_rect": {
+        "x": 1117,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 15,
+        "row": 8
+      }
+    },
+    {
+      "index": 152,
+      "name": "Dusty Rocks",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Dusty-Rocks--Object-114.png",
+      "crop_rect": {
+        "x": 1193,
+        "y": 556,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 16,
+        "row": 8
+      }
+    },
+    {
+      "index": 153,
+      "name": "Enormous Mirror",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Enormous-Mirror--Object-271.png",
+      "crop_rect": {
+        "x": 11,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 0,
+        "row": 9
+      }
+    },
+    {
+      "index": 154,
+      "name": "Fissure",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Fissure--Object-200.png",
+      "crop_rect": {
+        "x": 87,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 1,
+        "row": 9
+      }
+    },
+    {
+      "index": 155,
+      "name": "Fissure",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Fissure--Object-83.png",
+      "crop_rect": {
+        "x": 161,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 2,
+        "row": 9
+      }
+    },
+    {
+      "index": 156,
+      "name": "Golden Chain",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Golden-Chain--Object-247.png",
+      "crop_rect": {
+        "x": 235,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 3,
+        "row": 9
+      }
+    },
+    {
+      "index": 157,
+      "name": "Hole Above Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Hole-Above-Pit--Object-141.png",
+      "crop_rect": {
+        "x": 309,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 4,
+        "row": 9
+      }
+    },
+    {
+      "index": 158,
+      "name": "Hole Above Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Hole-Above-Pit--Object-148.png",
+      "crop_rect": {
+        "x": 382,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 5,
+        "row": 9
+      }
+    },
+    {
+      "index": 159,
+      "name": "Huge Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Huge-Pit--Object-105.png",
+      "crop_rect": {
+        "x": 456,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 6,
+        "row": 9
+      }
+    },
+    {
+      "index": 160,
+      "name": "Immense Geyser",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Immense-Geyser--Object-236.png",
+      "crop_rect": {
+        "x": 529,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 7,
+        "row": 9
+      }
+    },
+    {
+      "index": 161,
+      "name": "Inform Library",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Inform-Library--Object-23.png",
+      "crop_rect": {
+        "x": 603,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 8,
+        "row": 9
+      }
+    },
+    {
+      "index": 162,
+      "name": "Message in the Dust",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Message-in-the-Dust--Object-261.png",
+      "crop_rect": {
+        "x": 676,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 9,
+        "row": 9
+      }
+    },
+    {
+      "index": 163,
+      "name": "Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Pit--Object-133.png",
+      "crop_rect": {
+        "x": 749,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 10,
+        "row": 9
+      }
+    },
+    {
+      "index": 164,
+      "name": "River of Fire",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/River-of-Fire--Object-235.png",
+      "crop_rect": {
+        "x": 823,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 11,
+        "row": 9
+      }
+    },
+    {
+      "index": 165,
+      "name": "Rough Stone Steps",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Rough-Stone-Steps--Object-73.png",
+      "crop_rect": {
+        "x": 896,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 12,
+        "row": 9
+      }
+    },
+    {
+      "index": 166,
+      "name": "Scrawled Inscription",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Scrawled-Inscription--Object-182.png",
+      "crop_rect": {
+        "x": 970,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 13,
+        "row": 9
+      }
+    },
+    {
+      "index": 167,
+      "name": "Sign",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Sign--Object-214.png",
+      "crop_rect": {
+        "x": 1043,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 14,
+        "row": 9
+      }
+    },
+    {
+      "index": 168,
+      "name": "Slab",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Slab--Object-150.png",
+      "crop_rect": {
+        "x": 1117,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 15,
+        "row": 9
+      }
+    },
+    {
+      "index": 169,
+      "name": "Small Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Small-Pit--Object-110.png",
+      "crop_rect": {
+        "x": 1193,
+        "y": 617,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 16,
+        "row": 9
+      }
+    },
+    {
+      "index": 170,
+      "name": "Small Pit",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Small-Pit--Object-68.png",
+      "crop_rect": {
+        "x": 10,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 0,
+        "row": 10
+      }
+    },
+    {
+      "index": 171,
+      "name": "Sparks of Ash",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Sparks-of-Ash--Object-232.png",
+      "crop_rect": {
+        "x": 86,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 1,
+        "row": 10
+      }
+    },
+    {
+      "index": 172,
+      "name": "Spring",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Spring--Object-39.png",
+      "crop_rect": {
+        "x": 160,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 2,
+        "row": 10
+      }
+    },
+    {
+      "index": 173,
+      "name": "Stone Tablet",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Stone-Tablet--Object-205.png",
+      "crop_rect": {
+        "x": 234,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 3,
+        "row": 10
+      }
+    },
+    {
+      "index": 174,
+      "name": "Stream",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Stream--Object-32.png",
+      "crop_rect": {
+        "x": 308,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 4,
+        "row": 10
+      }
+    },
+    {
+      "index": 175,
+      "name": "Suspended Mirror",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Suspended-Mirror--Object-218.png",
+      "crop_rect": {
+        "x": 381,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 5,
+        "row": 10
+      }
+    },
+    {
+      "index": 176,
+      "name": "Thin Rock Slabs",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Thin-Rock-Slabs--Object-145.png",
+      "crop_rect": {
+        "x": 455,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 6,
+        "row": 10
+      }
+    },
+    {
+      "index": 177,
+      "name": "Treasure Chest",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Treasure-Chest--Object-177.png",
+      "crop_rect": {
+        "x": 528,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 7,
+        "row": 10
+      }
+    },
+    {
+      "index": 178,
+      "name": "Vending Machine",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Vending-Machine--Object-262.png",
+      "crop_rect": {
+        "x": 602,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 8,
+        "row": 10
+      }
+    },
+    {
+      "index": 179,
+      "name": "Waterfall",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Waterfall--Object-188.png",
+      "crop_rect": {
+        "x": 675,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 9,
+        "row": 10
+      }
+    },
+    {
+      "index": 180,
+      "name": "Well House",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Well-House--Object-31.png",
+      "crop_rect": {
+        "x": 748,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 10,
+        "row": 10
+      }
+    },
+    {
+      "index": 181,
+      "name": "Wide Stone Staircase",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Wide-Stone-Staircase--Object-72.png",
+      "crop_rect": {
+        "x": 822,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 11,
+        "row": 10
+      }
+    },
+    {
+      "index": 182,
+      "name": "Window",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Window--Object-104.png",
+      "crop_rect": {
+        "x": 895,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 12,
+        "row": 10
+      }
+    },
+    {
+      "index": 183,
+      "name": "Wreckage of Bridge",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Wreckage-of-Bridge--Object-225.png",
+      "crop_rect": {
+        "x": 969,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 13,
+        "row": 10
+      }
+    },
+    {
+      "index": 184,
+      "name": "Y2 Rock",
+      "kind": "object",
+      "type": "Device",
+      "source_thumbnail": "Objects/Device/Y2-Rock--Object-100.png",
+      "crop_rect": {
+        "x": 1042,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 14,
+        "row": 10
+      }
+    },
+    {
+      "index": 185,
+      "name": "Brass Lantern",
+      "kind": "object",
+      "type": "Fixture",
+      "source_thumbnail": "Objects/Fixture/Brass-Lantern--Object-43.png",
+      "crop_rect": {
+        "x": 1116,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 15,
+        "row": 10
+      }
+    },
+    {
+      "index": 186,
+      "name": "Tasty Food",
+      "kind": "object",
+      "type": "Food",
+      "source_thumbnail": "Objects/Food/Tasty-Food--Object-42.png",
+      "crop_rect": {
+        "x": 1192,
+        "y": 677,
+        "width": 59,
+        "height": 59
+      },
+      "grid": {
+        "column": 16,
+        "row": 10
+      }
+    },
+    {
+      "index": 187,
+      "name": "Bottled Oil",
+      "kind": "object",
+      "type": "Liquid",
+      "source_thumbnail": "Objects/Liquid/Bottled-Oil--Object-46.png",
+      "crop_rect": {
+        "x": 11,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 0,
+        "row": 11
+      }
+    },
+    {
+      "index": 188,
+      "name": "Bottled Water",
+      "kind": "object",
+      "type": "Liquid",
+      "source_thumbnail": "Objects/Liquid/Bottled-Water--Object-45.png",
+      "crop_rect": {
+        "x": 87,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 1,
+        "row": 11
+      }
+    },
+    {
+      "index": 189,
+      "name": "Pool of Oil",
+      "kind": "object",
+      "type": "Liquid",
+      "source_thumbnail": "Objects/Liquid/Pool-of-Oil--Object-147.png",
+      "crop_rect": {
+        "x": 161,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 2,
+        "row": 11
+      }
+    },
+    {
+      "index": 190,
+      "name": "20 foot Depression",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/20-foot-Depression--Object-54.png",
+      "crop_rect": {
+        "x": 235,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 3,
+        "row": 11
+      }
+    },
+    {
+      "index": 191,
+      "name": "Aboveground",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Aboveground--Object-28.png",
+      "crop_rect": {
+        "x": 309,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 4,
+        "row": 11
+      }
+    },
+    {
+      "index": 192,
+      "name": "Active Volcano",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Active-Volcano--Object-231.png",
+      "crop_rect": {
+        "x": 382,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 5,
+        "row": 11
+      }
+    },
+    {
+      "index": 193,
+      "name": "Ancient Oriental Drawings",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Ancient-Oriental-Drawings--Object-196.png",
+      "crop_rect": {
+        "x": 456,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 6,
+        "row": 11
+      }
+    },
+    {
+      "index": 194,
+      "name": "Bedrock Block",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Bedrock-Block--Object-138.png",
+      "crop_rect": {
+        "x": 529,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 7,
+        "row": 11
+      }
+    },
+    {
+      "index": 195,
+      "name": "Black Rod with a Rusty Star on the End",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Black-Rod-with-a-Rusty-Star-on-the-End--Object-63.png",
+      "crop_rect": {
+        "x": 603,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 8,
+        "row": 11
+      }
+    },
+    {
+      "index": 196,
+      "name": "Carpet",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Carpet--Object-191.png",
+      "crop_rect": {
+        "x": 676,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 9,
+        "row": 11
+      }
+    },
+    {
+      "index": 197,
+      "name": "Collection of Adventure Game Materials",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Collection-of-Adventure-Game-Materials--Object-272.png",
+      "crop_rect": {
+        "x": 749,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 10,
+        "row": 11
+      }
+    },
+    {
+      "index": 198,
+      "name": "Collection of Adventure Game Materials",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Collection-of-Adventure-Game-Materials--Object-276.png",
+      "crop_rect": {
+        "x": 823,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 11,
+        "row": 11
+      }
+    },
+    {
+      "index": 199,
+      "name": "CompassDirection",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/CompassDirection--Object-5.png",
+      "crop_rect": {
+        "x": 896,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 12,
+        "row": 11
+      }
+    },
+    {
+      "index": 200,
+      "name": "Cracks Everywhere  Name cracks Everywhere",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Cracks-Everywhere--Name-cracks-Everywhere.png",
+      "crop_rect": {
+        "x": 970,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 13,
+        "row": 11
+      }
+    },
+    {
+      "index": 201,
+      "name": "Crossover",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Crossover--Object-88.png",
+      "crop_rect": {
+        "x": 1043,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 14,
+        "row": 11
+      }
+    },
+    {
+      "index": 202,
+      "name": "Curtains",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Curtains--Object-192.png",
+      "crop_rect": {
+        "x": 1117,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 15,
+        "row": 11
+      }
+    },
+    {
+      "index": 203,
+      "name": "DeadendRoom",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/DeadendRoom--Object-89.png",
+      "crop_rect": {
+        "x": 1193,
+        "y": 740,
+        "width": 57,
+        "height": 57
+      },
+      "grid": {
+        "column": 16,
+        "row": 11
+      }
+    },
+    {
+      "index": 204,
+      "name": "Diamonds",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Diamonds--Object-81.png",
+      "crop_rect": {
+        "x": 12,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 0,
+        "row": 12
+      }
+    },
+    {
+      "index": 205,
+      "name": "DiffmazeRoom",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/DiffmazeRoom--Object-248.png",
+      "crop_rect": {
+        "x": 88,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 1,
+        "row": 12
+      }
+    },
+    {
+      "index": 206,
+      "name": "Dome",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Dome--Object-74.png",
+      "crop_rect": {
+        "x": 162,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 2,
+        "row": 12
+      }
+    },
+    {
+      "index": 207,
+      "name": "Dragon",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Dragon--Object-164.png",
+      "crop_rect": {
+        "x": 236,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 3,
+        "row": 12
+      }
+    },
+    {
+      "index": 208,
+      "name": "Dragon s Body",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Dragon-s-Body--Object-166.png",
+      "crop_rect": {
+        "x": 310,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 4,
+        "row": 12
+      }
+    },
+    {
+      "index": 209,
+      "name": "Dwarvish Axe",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Dwarvish-Axe--Object-266.png",
+      "crop_rect": {
+        "x": 383,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 5,
+        "row": 12
+      }
+    },
+    {
+      "index": 210,
+      "name": "Emerald the Size of a Plover s Egg",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Emerald-the-Size-of-a-Plover-s-Egg--Object-203.png",
+      "crop_rect": {
+        "x": 457,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 6,
+        "row": 12
+      }
+    },
+    {
+      "index": 211,
+      "name": "Empty Bottle  Name empty Bottle",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Empty-Bottle--Name-empty-Bottle.png",
+      "crop_rect": {
+        "x": 530,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 7,
+        "row": 12
+      }
+    },
+    {
+      "index": 212,
+      "name": "FissureRoom",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/FissureRoom--Object-78.png",
+      "crop_rect": {
+        "x": 604,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 8,
+        "row": 12
+      }
+    },
+    {
+      "index": 213,
+      "name": "Forest",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Forest--Object-34.png",
+      "crop_rect": {
+        "x": 677,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 9,
+        "row": 12
+      }
+    },
+    {
+      "index": 214,
+      "name": "Fresh Batteries",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Fresh-Batteries--Object-263.png",
+      "crop_rect": {
+        "x": 750,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 10,
+        "row": 12
+      }
+    },
+    {
+      "index": 215,
+      "name": "Giant Clam",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Giant-Clam--Object-209.png",
+      "crop_rect": {
+        "x": 824,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 11,
+        "row": 12
+      }
+    },
+    {
+      "index": 216,
+      "name": "Glistening Pearl",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Glistening-Pearl--Object-210.png",
+      "crop_rect": {
+        "x": 897,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 12,
+        "row": 12
+      }
+    },
+    {
+      "index": 217,
+      "name": "Hill",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Hill--Object-36.png",
+      "crop_rect": {
+        "x": 971,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 13,
+        "row": 12
+      }
+    },
+    {
+      "index": 218,
+      "name": "Jagged Roof",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Jagged-Roof--Object-233.png",
+      "crop_rect": {
+        "x": 1044,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 14,
+        "row": 12
+      }
+    },
+    {
+      "index": 219,
+      "name": "Jeweled Trident",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Jeweled-Trident--Object-189.png",
+      "crop_rect": {
+        "x": 1118,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 15,
+        "row": 12
+      }
+    },
+    {
+      "index": 220,
+      "name": "Large Cave Bear",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Large-Cave-Bear--Object-246.png",
+      "crop_rect": {
+        "x": 1194,
+        "y": 801,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 16,
+        "row": 12
+      }
+    },
+    {
+      "index": 221,
+      "name": "Large Sparkling Nugget of Gold  Name large Sparkling Nugget of Gold",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Large-Sparkling-Nugget-of-Gold--Name-large-Sparkling-Nugget-of-Gold.png",
+      "crop_rect": {
+        "x": 11,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 0,
+        "row": 13
+      }
+    },
+    {
+      "index": 222,
+      "name": "Leaves",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Leaves--Object-179.png",
+      "crop_rect": {
+        "x": 87,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 1,
+        "row": 13
+      }
+    },
+    {
+      "index": 223,
+      "name": "Limestone Formations",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Limestone-Formations--Object-241.png",
+      "crop_rect": {
+        "x": 161,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 2,
+        "row": 13
+      }
+    },
+    {
+      "index": 224,
+      "name": "Massive Orange Column",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Massive-Orange-Column--Object-132.png",
+      "crop_rect": {
+        "x": 235,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 3,
+        "row": 13
+      }
+    },
+    {
+      "index": 225,
+      "name": "MazeRoom",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/MazeRoom--Object-115.png",
+      "crop_rect": {
+        "x": 309,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 4,
+        "row": 13
+      }
+    },
+    {
+      "index": 226,
+      "name": "Ming Vase",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Ming-Vase--Object-197.png",
+      "crop_rect": {
+        "x": 382,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 5,
+        "row": 13
+      }
+    },
+    {
+      "index": 227,
+      "name": "Mist",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Mist--Object-70.png",
+      "crop_rect": {
+        "x": 456,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 6,
+        "row": 13
+      }
+    },
+    {
+      "index": 228,
+      "name": "Nest of Golden Eggs",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Nest-of-Golden-Eggs--Object-183.png",
+      "crop_rect": {
+        "x": 529,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 7,
+        "row": 13
+      }
+    },
+    {
+      "index": 229,
+      "name": "Other Side of Hill",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Other-Side-of-Hill--Object-37.png",
+      "crop_rect": {
+        "x": 603,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 8,
+        "row": 13
+      }
+    },
+    {
+      "index": 230,
+      "name": "Out_obj",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Out_obj--Object-18.png",
+      "crop_rect": {
+        "x": 676,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 9,
+        "row": 13
+      }
+    },
+    {
+      "index": 231,
+      "name": "Pair of 1 Foot Diameter Sewer Pipes",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Pair-of-1-Foot-Diameter-Sewer-Pipes--Object-40.png",
+      "crop_rect": {
+        "x": 749,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 10,
+        "row": 13
+      }
+    },
+    {
+      "index": 232,
+      "name": "Persian Rug",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Persian-Rug--Object-165.png",
+      "crop_rect": {
+        "x": 823,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 11,
+        "row": 13
+      }
+    },
+    {
+      "index": 233,
+      "name": "PitScenic",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/PitScenic--Object-103.png",
+      "crop_rect": {
+        "x": 896,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 12,
+        "row": 13
+      }
+    },
+    {
+      "index": 234,
+      "name": "Platinum Pyramid",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Platinum-Pyramid--Object-206.png",
+      "crop_rect": {
+        "x": 970,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 13,
+        "row": 13
+      }
+    },
+    {
+      "index": 235,
+      "name": "Precious Jewelry",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Precious-Jewelry--Object-96.png",
+      "crop_rect": {
+        "x": 1043,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 14,
+        "row": 13
+      }
+    },
+    {
+      "index": 236,
+      "name": "Rare Spices",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Rare-Spices--Object-239.png",
+      "crop_rect": {
+        "x": 1117,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 15,
+        "row": 13
+      }
+    },
+    {
+      "index": 237,
+      "name": "Recent Issues of Spelunker Today",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Recent-Issues-of-Spelunker-Today--Object-215.png",
+      "crop_rect": {
+        "x": 1193,
+        "y": 859,
+        "width": 56,
+        "height": 56
+      },
+      "grid": {
+        "column": 16,
+        "row": 13
+      }
+    },
+    {
+      "index": 238,
+      "name": "Road",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Road--Object-33.png",
+      "crop_rect": {
+        "x": 12,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 0,
+        "row": 14
+      }
+    },
+    {
+      "index": 239,
+      "name": "Room",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Room--Object-27.png",
+      "crop_rect": {
+        "x": 88,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 1,
+        "row": 14
+      }
+    },
+    {
+      "index": 240,
+      "name": "Scenic",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Scenic--Object-29.png",
+      "crop_rect": {
+        "x": 162,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 2,
+        "row": 14
+      }
+    },
+    {
+      "index": 241,
+      "name": "Set of Keys",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Set-of-Keys--Object-41.png",
+      "crop_rect": {
+        "x": 236,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 3,
+        "row": 14
+      }
+    },
+    {
+      "index": 242,
+      "name": "Shadowy Figure",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Shadowy-Figure--Object-107.png",
+      "crop_rect": {
+        "x": 310,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 4,
+        "row": 14
+      }
+    },
+    {
+      "index": 243,
+      "name": "Shiny Brass Lamp  Name shiny Brass Lamp",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Shiny-Brass-Lamp--Name-shiny-Brass-Lamp.png",
+      "crop_rect": {
+        "x": 383,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 5,
+        "row": 14
+      }
+    },
+    {
+      "index": 244,
+      "name": "Sleeping Dwarves",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Sleeping-Dwarves--Object-273.png",
+      "crop_rect": {
+        "x": 457,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 6,
+        "row": 14
+      }
+    },
+    {
+      "index": 245,
+      "name": "Snake",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Snake--Object-92.png",
+      "crop_rect": {
+        "x": 530,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 7,
+        "row": 14
+      }
+    },
+    {
+      "index": 246,
+      "name": "Some Worthless Shards of Pottery",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Some-Worthless-Shards-of-Pottery--Object-198.png",
+      "crop_rect": {
+        "x": 604,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 8,
+        "row": 14
+      }
+    },
+    {
+      "index": 247,
+      "name": "Stalactite",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Stalactite--Object-162.png",
+      "crop_rect": {
+        "x": 677,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 9,
+        "row": 14
+      }
+    },
+    {
+      "index": 248,
+      "name": "Streambed",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Streambed--Object-50.png",
+      "crop_rect": {
+        "x": 750,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 10,
+        "row": 14
+      }
+    },
+    {
+      "index": 249,
+      "name": "Tasty Food",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Tasty-Food--Object-42.png",
+      "crop_rect": {
+        "x": 824,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 11,
+        "row": 14
+      }
+    },
+    {
+      "index": 250,
+      "name": "Threatening Little Dwarf",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Threatening-Little-Dwarf--Object-265.png",
+      "crop_rect": {
+        "x": 897,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 12,
+        "row": 14
+      }
+    },
+    {
+      "index": 251,
+      "name": "Tiny Slits",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Tiny-Slits--Object-112.png",
+      "crop_rect": {
+        "x": 971,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 13,
+        "row": 14
+      }
+    },
+    {
+      "index": 252,
+      "name": "Treasure",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Treasure--Object-26.png",
+      "crop_rect": {
+        "x": 1044,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 14,
+        "row": 14
+      }
+    },
+    {
+      "index": 253,
+      "name": "Velvet Pillow",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Velvet-Pillow--Object-194.png",
+      "crop_rect": {
+        "x": 1118,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 15,
+        "row": 14
+      }
+    },
+    {
+      "index": 254,
+      "name": "Worn out Batteries",
+      "kind": "object",
+      "type": "Object",
+      "source_thumbnail": "Objects/Object/Worn-out-Batteries--Object-264.png",
+      "crop_rect": {
+        "x": 1194,
+        "y": 919,
+        "width": 54,
+        "height": 54
+      },
+      "grid": {
+        "column": 16,
+        "row": 14
+      }
+    },
+    {
+      "index": 255,
+      "name": "Beanstalk",
+      "kind": "object",
+      "type": "Plant",
+      "source_thumbnail": "Objects/Plant/Beanstalk--Object-140.png",
+      "crop_rect": {
+        "x": 12,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 0,
+        "row": 15
+      }
+    },
+    {
+      "index": 256,
+      "name": "Moss",
+      "kind": "object",
+      "type": "Plant",
+      "source_thumbnail": "Objects/Plant/Moss--Object-193.png",
+      "crop_rect": {
+        "x": 88,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 1,
+        "row": 15
+      }
+    },
+    {
+      "index": 257,
+      "name": "Plant",
+      "kind": "object",
+      "type": "Plant",
+      "source_thumbnail": "Objects/Plant/Plant--Object-143.png",
+      "crop_rect": {
+        "x": 162,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 2,
+        "row": 15
+      }
+    },
+    {
+      "index": 258,
+      "name": "Crystal Bridge",
+      "kind": "object",
+      "type": "Portal",
+      "source_thumbnail": "Objects/Portal/Crystal-Bridge--Object-82.png",
+      "crop_rect": {
+        "x": 236,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 3,
+        "row": 15
+      }
+    },
+    {
+      "index": 259,
+      "name": "Rickety Bridge",
+      "kind": "object",
+      "type": "Portal",
+      "source_thumbnail": "Objects/Portal/Rickety-Bridge--Object-223.png",
+      "crop_rect": {
+        "x": 310,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 4,
+        "row": 15
+      }
+    },
+    {
+      "index": 260,
+      "name": "Rusty Door",
+      "kind": "object",
+      "type": "Portal",
+      "source_thumbnail": "Objects/Portal/Rusty-Door--Object-186.png",
+      "crop_rect": {
+        "x": 383,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 5,
+        "row": 15
+      }
+    },
+    {
+      "index": 261,
+      "name": "Steel Grate",
+      "kind": "object",
+      "type": "Portal",
+      "source_thumbnail": "Objects/Portal/Steel-Grate--Object-275.png",
+      "crop_rect": {
+        "x": 457,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 6,
+        "row": 15
+      }
+    },
+    {
+      "index": 262,
+      "name": "Steel Grate",
+      "kind": "object",
+      "type": "Portal",
+      "source_thumbnail": "Objects/Portal/Steel-Grate--Object-55.png",
+      "crop_rect": {
+        "x": 530,
+        "y": 977,
+        "width": 55,
+        "height": 55
+      },
+      "grid": {
+        "column": 7,
+        "row": 15
+      }
+    }
+  ]
+}

@@ -46,7 +46,7 @@ if ($CommandArgs.Count -ge 2 -and $CommandArgs[1] -in @('runtime','environment-b
   exit 64
 }
 if ($CommandArgs.Count -ge 2 -and $CommandArgs[0] -in @('setup','build','stage','test','all','publish') -and
-    $CommandArgs[1] -in @('mac','win','linux','all')) {
+    $CommandArgs[1] -in @('mac','win','linux','all','runtimeenv')) {
   & python -B -c 'import sys; from cf.build_cinterforge.runtime.developer_runtime_bundle import server_lifecycle; sys.exit(server_lifecycle(sys.argv[1:]))' @CommandArgs
   exit $LASTEXITCODE
 }

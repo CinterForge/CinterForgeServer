@@ -540,6 +540,25 @@ def _verify_runtime_candidate(path):
     return manifest
 
 
+def _verify_current_runtime_candidate(path):
+    """Verify the deployment and the current authored Essentials/TestGrounds packs."""
+    manifest = _verify_runtime_candidate(path)
+    data = cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data'
+    for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
+        source = data / pack
+        if not (source / 'manifest.json').is_file():
+            raise RuntimeError('Missing pack: ' + str(source))
+        expected = {pack + '/' + member.relative_to(source).as_posix(): _runtime_digest(member)
+                    for member in _runtime_pack_members(source)}
+        actual = {name: digest for name, digest in manifest['files'].items()
+                  if name.startswith(pack + '/')}
+        differing = sorted(name for name in expected.keys() | actual.keys()
+                           if expected.get(name) != actual.get(name))
+        if differing:
+            raise RuntimeError('Stale Endstone deployment; rerun Server Build: ' + ', '.join(differing))
+    return manifest
+
+
 def _environment_bases(platform, log):
     """Acquire the selected pinned interpreter archives during Setup only."""
     builds = cinterforgeBuildsRootPath()
@@ -588,7 +607,8 @@ _RUNTIME_REQUIREMENTS = frozenset({
 })
 
 
-def _runtime_requirements_text(requirements):
+def _runtime_requirements_text(requirements, *, inform=False):
+    roots = _RUNTIME_REQUIREMENTS | ({"aiohttp", "networkx", "playwright"} if inform else set())
     import re
     selected = {}
     for line in requirements.splitlines():
@@ -596,11 +616,11 @@ def _runtime_requirements_text(requirements):
         if not match:
             continue
         name = re.sub(r'[-_.]+', '-', match.group(1)).lower()
-        if name in _RUNTIME_REQUIREMENTS:
+        if name in roots:
             if name in selected:
                 raise RuntimeError('Runtime requirement must be reconciled with existing platform markers: ' + name)
             selected[name] = line
-    missing = _RUNTIME_REQUIREMENTS - selected.keys()
+    missing = roots - selected.keys()
     if missing:
         raise RuntimeError('Missing Server requirements for RuntimeEnv: ' + ', '.join(sorted(missing)))
     return '\n'.join(selected[name] for name in sorted(selected)) + '\n'
@@ -1663,7 +1683,48 @@ def _target_scratch_command(command, cross, scratch, system):
     return ['env', 'TMPDIR=' + guest, 'TMP=' + target, 'TEMP=' + target, *command]
 
 
-def _provision_python_wheels(base_report, log):
+# The existing Mac font payload is derived from this exact previously acquired
+# owner wheel (see Drop 29). Acquire the wheel alone, not Matplotlib or its deps.
+_RUNTIME_FONT_REQUIREMENT = 'matplotlib==3.11.2'
+
+
+def _runtime_only_work(system, arch):
+    return cinterforgeServerBuildsRootPath() / 'Intermediates/Environments' / system / arch / 'RuntimeEnvOnly'
+
+
+def _runtime_only_inputs(target, producer, requirements):
+    inputs = {'source_sha256': target['sha256'], 'producer_sha256': _runtime_digest(producer),
+              'runtime_requirements_sha256': hashlib.sha256(_runtime_requirements_text(requirements, inform=True).encode()).hexdigest(),
+              'platform': target['platform'], 'arch': target['arch'], 'python': target['python'],
+              'profile': 'RuntimeEnv'}
+    if target['platform'] == 'mac':
+        inputs['font_requirement'] = _RUNTIME_FONT_REQUIREMENT
+    return inputs
+
+
+def _runtime_only_inventory_matches(work, data):
+    return (_wheel_inventory(work / 'RuntimeEnv') == data['wheels']['RuntimeEnv'] and
+            (data['inputs']['platform'] != 'mac' or
+             _wheel_inventory(work / 'FontSource') == data['font_wheels']))
+
+
+def _legacy_runtime_wheels(native_work, inputs):
+    # Existing combined Setup receipts are a verified cache seed, not a
+    # prerequisite. Do not inspect or resolve the complete AI wheelhouse.
+    try:
+        old = json.loads((native_work / 'python-wheels.json').read_text(encoding='utf-8'))
+        if old['schema'] != 'cinterforge.python-wheel-acquisition.v1':
+            return None
+        if any(old['inputs'].get(k) != v for k, v in inputs.items() if k not in ('profile', 'font_requirement')):
+            return None
+        if _wheel_inventory(native_work / 'RuntimeEnv') != old['wheels']['RuntimeEnv']:
+            return None
+        return old
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
+
+
+def _provision_python_wheels(base_report, log, *, runtime_only=False):
     """Resolve actual target Python wheels with the existing native/AMD64 runners.
 
     Use the full authored requirements on that target, then resolve the runtime
@@ -1676,7 +1737,7 @@ def _provision_python_wheels(base_report, log):
     producer = terminal / 'host/python/portable_python.py'
     api = runpy.run_path(str(producer))
     requirements = (_SERVER_ROOT / 'requirements.txt').read_text(encoding='utf-8')
-    runtime_requirements = _runtime_requirements_text(requirements)
+    runtime_requirements = _runtime_requirements_text(requirements, inform=runtime_only)
     root = cinterforgeServerBuildsRootPath() / 'Intermediates/Environments'
     root.mkdir(parents=True, exist_ok=True)
     local = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
@@ -1699,16 +1760,22 @@ def _provision_python_wheels(base_report, log):
         elif system == 'mac':
             _provision_mac_cairo(work, log)
             _provision_mac_cairo(work, log, ocr=True)
+        native_work = work
+        if runtime_only:
+            work = _runtime_only_work(system, arch)
+            work.mkdir(parents=True, exist_ok=True)
         receipt = work / 'python-wheels.json'
-        inputs = _environment_inputs(target, producer, requirements)
+        inputs = (_runtime_only_inputs(target, producer, requirements) if runtime_only
+                  else _environment_inputs(target, producer, requirements))
         def say(message):
             print(message, flush=True); log.write(message + '\n'); log.flush()
         if receipt.is_file():
             try:
                 data = json.loads(receipt.read_text(encoding='utf-8'))
-                if (data['inputs'] == inputs and
-                    all(_wheel_inventory(work / profile) == data['wheels'][profile]
-                        for profile in ('CinterEnv', 'RuntimeEnv'))):
+                if (data.get('schema') == 'cinterforge.python-wheel-acquisition.v1' and data['inputs'] == inputs and
+                    (_runtime_only_inventory_matches(work, data) if runtime_only else
+                     all(_wheel_inventory(work / profile) == data['wheels'][profile]
+                         for profile in ('CinterEnv', 'RuntimeEnv')))):
                     say(f'[Cinter setup] {system}/{arch}: existing Python wheel acquisition verified')
                     return data
             except (OSError, ValueError, KeyError, RuntimeError):
@@ -1728,7 +1795,7 @@ def _provision_python_wheels(base_report, log):
             full_requirements.write_text(requirements, encoding='utf-8')
             minimal_requirements = scratch / 'runtime-requirements.txt'
             minimal_requirements.write_text(runtime_requirements, encoding='utf-8')
-            cache = work / 'pip-cache'; cache.mkdir(exist_ok=True)
+            cache = native_work / 'pip-cache'; cache.mkdir(exist_ok=True)
             if cross:
                 def target_path(path):
                     value = cross.path(path)
@@ -1769,6 +1836,52 @@ def _provision_python_wheels(base_report, log):
             execute(['ensurepip', '--upgrade'], network=False)
             common = ['pip', '--isolated', '--disable-pip-version-check', '--no-input',
                       '--cache-dir', target_path(cache), 'wheel', '--prefer-binary', '--no-clean']
+            if runtime_only:
+                legacy = _legacy_runtime_wheels(native_work, inputs)
+                def resolve_runtime_only():
+                    if legacy is not None:
+                        shutil.copytree(native_work / 'RuntimeEnv', runtime)
+                        if _wheel_inventory(runtime) != legacy['wheels']['RuntimeEnv']:
+                            raise RuntimeError('Legacy RuntimeEnv wheel cache changed during copy')
+                    else:
+                        runtime.mkdir()
+                        execute(common + ['--wheel-dir', target_path(runtime),
+                                          '-r', target_path(minimal_requirements)], network=True)
+                    _wheel_inventory(runtime)
+                _retained_tree(work, 'RuntimeEnv-wheels', inputs, runtime, say, produce=resolve_runtime_only)
+                inventories = {'RuntimeEnv': _wheel_inventory(runtime)}
+                data = {'schema': 'cinterforge.python-wheel-acquisition.v1', 'inputs': inputs,
+                        'wheels': inventories, 'scope': 'RuntimeEnv Python wheels only', 'complete_environment': False}
+                destinations = [(runtime, work / 'RuntimeEnv')]
+                if system == 'mac':
+                    fonts = scratch / 'FontSource'
+                    def resolve_fonts():
+                        fonts.mkdir()
+                        candidates = [name for name in (legacy or {}).get('wheels', {}).get('CinterEnv', {})
+                                      if name.lower().startswith('matplotlib-3.11.2-')]
+                        if len(candidates) == 1:
+                            name = candidates[0]
+                            source = native_work / 'CinterEnv' / name
+                            if (source.is_file() and not source.is_symlink() and
+                                    _runtime_digest(source) == legacy['wheels']['CinterEnv'][name]):
+                                shutil.copy2(source, fonts / name)
+                        if not any(fonts.iterdir()):
+                            execute(common + ['--no-deps', '--only-binary=:all:', '--wheel-dir', target_path(fonts),
+                                              _RUNTIME_FONT_REQUIREMENT], network=True)
+                        _mac_font_payload(scratch, _wheel_inventory(fonts), wheel_directory='FontSource')
+                    _retained_tree(work, 'Mac-font-source', inputs, fonts, say, produce=resolve_fonts)
+                    data['font_wheels'] = _wheel_inventory(fonts)
+                    _mac_font_payload(scratch, data['font_wheels'], wheel_directory='FontSource')
+                    destinations.append((fonts, work / 'FontSource'))
+                for source, destination in destinations:
+                    if destination.is_symlink():
+                        raise RuntimeError('Unsafe dependency wheelhouse destination: ' + str(destination))
+                    if destination.exists():
+                        destination.replace(destination.with_name(destination.name + '-previous-' + str(time.time_ns())))
+                    source.replace(destination)
+                _write_environment_json(receipt, data)
+                say(f'[Cinter setup] {system}/{arch}: RuntimeEnv {len(inventories["RuntimeEnv"])} wheels; CinterEnv untouched')
+                return data
             mac_llama_inventory = {}
             local_wheels = []
             windows_wheel = None
@@ -1900,13 +2013,13 @@ _MAC_FONT_CONFIG = b'''<?xml version="1.0"?>
 '''
 
 
-def _mac_font_payload(work, wheels):
+def _mac_font_payload(work, wheels, *, wheel_directory='CinterEnv'):
     """Derive exact font bytes from the already receipted owner wheel."""
     import re, stat
     candidates = [name for name in wheels if name.lower().startswith('matplotlib-')]
     if len(candidates) != 1:
         raise RuntimeError('Expected one verified Matplotlib wheel for portable Mac fonts')
-    wheel = work / 'CinterEnv' / candidates[0]
+    wheel = work / wheel_directory / candidates[0]
     if wheel.is_symlink() or _runtime_digest(wheel) != wheels[candidates[0]]:
         raise RuntimeError('Mac font source wheel SHA-256 mismatch')
     prefix = 'matplotlib/mpl-data/fonts/ttf/'
@@ -2329,40 +2442,71 @@ def _merge_mac_relocation(previous, changed, *, extended=False):
     return {'schema': _MAC_RELOCATION_EXTENDED_SCHEMA if extended else _MAC_RELOCATION_SCHEMA,
             'files': result}
 
-def _environment_wheel_inputs(system, arch):
+def _environment_wheel_inputs(system, arch, *, runtime_only=False):
     """Build/Stage consume Setup receipts; they never acquire dependencies."""
     builds = cinterforgeBuildsRootPath()
     producer = cinterforgeSiblingRepoPath('CinterForgeTerminal') / 'host/python/portable_python.py'
     api = runpy.run_path(str(producer))
     target = api['archive_spec'](builds, system, arch)
     work = cinterforgeServerBuildsRootPath() / 'Intermediates/Environments' / system / arch
+    native_work = work
+    if runtime_only:
+        work = _runtime_only_work(system, arch)
     receipt = work / 'python-wheels.json'
+    setup_command = f'./Cinter setup {"runtimeenv " if runtime_only else ""}{system}'
     if not receipt.is_file():
-        raise RuntimeError(f'{system}/{arch}: missing Python wheel acquisition; run ./Cinter setup {system}')
+        raise RuntimeError(f'{system}/{arch}: missing Python wheel acquisition; run {setup_command}')
     requirements = (_SERVER_ROOT / 'requirements.txt').read_text(encoding='utf-8')
-    inputs = _environment_inputs(target, producer, requirements)
+    inputs = (_runtime_only_inputs(target, producer, requirements) if runtime_only
+              else _environment_inputs(target, producer, requirements))
     data = json.loads(receipt.read_text(encoding='utf-8'))
     if data.get('schema') != 'cinterforge.python-wheel-acquisition.v1' or data.get('inputs') != inputs:
-        raise RuntimeError(f'{system}/{arch}: outdated wheel acquisition; run ./Cinter setup {system}')
+        raise RuntimeError(f'{system}/{arch}: outdated wheel acquisition; run {setup_command}')
     if not target['path'].is_file() or target['path'].is_symlink() or _runtime_digest(target['path']) != target['sha256']:
         raise RuntimeError(f'{system}/{arch}: missing or modified Setup interpreter archive')
-    for profile in _ENVIRONMENT_PROFILES:
-        if _wheel_inventory(work / profile) != data['wheels'][profile]:
-            raise RuntimeError(f'{system}/{arch}: modified {profile} wheelhouse; rerun Setup')
-    if any(data['wheels']['CinterEnv'].get(name) != digest
-           for name, digest in data['wheels']['RuntimeEnv'].items()):
-        raise RuntimeError(f'{system}/{arch}: shared dependency closure differs between profiles')
+    if runtime_only:
+        if not _runtime_only_inventory_matches(work, data):
+            raise RuntimeError(f'{system}/{arch}: modified RuntimeEnv wheelhouse; rerun {setup_command}')
+    else:
+        for profile in _ENVIRONMENT_PROFILES:
+            if _wheel_inventory(work / profile) != data['wheels'][profile]:
+                raise RuntimeError(f'{system}/{arch}: modified {profile} wheelhouse; rerun Setup')
+        if any(data['wheels']['CinterEnv'].get(name) != digest
+               for name, digest in data['wheels']['RuntimeEnv'].items()):
+            raise RuntimeError(f'{system}/{arch}: shared dependency closure differs between profiles')
     if system == 'linux':
-        data['native_cairo'] = _linux_cairo_receipt(work / 'native-cairo')
+        data['native_cairo'] = _linux_cairo_receipt(native_work / 'native-cairo')
     elif system == 'win':
-        data['native_windows_cairo'] = _windows_cairo_receipt(work / 'native-windows-cairo')
+        data['native_windows_cairo'] = _windows_cairo_receipt(native_work / 'native-windows-cairo')
     elif system == 'mac':
-        data['native_cairo'] = _mac_cairo_receipt(work / 'native-cairo')
-        data['native_ocr'] = _mac_cairo_receipt(work / 'native-ocr', ocr=True)
-        data['native_fonts'], _ = _mac_font_payload(work, data['wheels']['CinterEnv'])
+        data['native_cairo'] = _mac_cairo_receipt(native_work / 'native-cairo')
+        data['native_ocr'] = _mac_cairo_receipt(native_work / 'native-ocr', ocr=True)
+        data['native_fonts'], _ = _environment_fonts(work, data)
         data['mac_native_relocation'] = True
         data['mac_native_relocation_extended'] = True
     return api, target, work, data
+
+
+def _environment_fonts(work, data):
+    if data['inputs'].get('profile') == 'RuntimeEnv':
+        return _mac_font_payload(work, data['font_wheels'], wheel_directory='FontSource')
+    return _mac_font_payload(work, data['wheels']['CinterEnv'])
+
+
+def _environment_native_work(work, data):
+    return work.parent if data['inputs'].get('profile') == 'RuntimeEnv' else work
+
+
+def _selected_profiles(runtime_only):
+    return ('RuntimeEnv',) if runtime_only else _ENVIRONMENT_PROFILES
+
+
+def _profile_inputs(system, arch, profile, runtime_only=False, combined=None):
+    # Once an independent RuntimeEnv receipt exists, aggregate operations use
+    # it too, rather than replacing the standalone archive with a legacy one.
+    if profile == 'RuntimeEnv' and (runtime_only or (_runtime_only_work(system, arch) / 'python-wheels.json').is_file()):
+        return _environment_wheel_inputs(system, arch, runtime_only=True)
+    return combined if combined is not None else _environment_wheel_inputs(system, arch)
 
 
 def _environment_archive(root, system, arch, profile):
@@ -2476,6 +2620,8 @@ def _verify_environment_archive(path, data, profile):
         # The user-supplied pre-119 producer and Drop 119 differ only in
         # standalone pack dependency validation, not the environment recipe.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                '5c8968521860be2582459a574ead46b4ed88520b7dad676efb0a309b5c41c05f',
+                                'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899',
                                 'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
                                 'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
                                 '1059e2f4d9493f6e508d9914e714d5ac22bf887a74886e81b977498e00376c2c',
@@ -2751,6 +2897,7 @@ def _assemble_environment_in_guest(job, native_root, producer):
 def _build_foreign_environment(cross, target, work, data, profile, scratch, output, report):
     import inspect
     system = data['inputs']['platform']
+    native_work = _environment_native_work(work, data)
     manifest = _environment_candidate_manifest(data, profile)
     job = {'system': system, 'manifest': manifest, 'interpreter': cross.path(Path(target['path'])),
            'wheelhouse': cross.path(work / profile), 'lock': _environment_lock(data['wheels'][profile]),
@@ -2758,14 +2905,14 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
     if data.get('native_windows_cairo'):
         manifest['native_windows_cairo'] = data['native_windows_cairo']
         manifest['scope'] += ', Windows native Cairo DLL package closure'
-        job['windows_cairo'] = cross.path(work / 'native-windows-cairo')
+        job['windows_cairo'] = cross.path(native_work / 'native-windows-cairo')
     if data.get('native_cairo'):
         manifest['native_cairo'] = data['native_cairo']
         manifest['entrypoint'] = _LINUX_ENV_ENTRYPOINT
         manifest['scope'] += ', Linux native Cairo closure and portable Python entrypoint'
         manifest['outstanding'].remove('relocated entry point execution')
         manifest['outstanding'].append('native target entrypoint acceptance and console-script relocation')
-        job.update(cairo=cross.path(work / 'native-cairo'), entrypoint=_LINUX_ENV_ENTRYPOINT,
+        job.update(cairo=cross.path(native_work / 'native-cairo'), entrypoint=_LINUX_ENV_ENTRYPOINT,
                    launcher_hex=_LINUX_ENV_LAUNCHER.hex())
     # Key only exact assembly inputs/recipe, not the transient host output path.
     job['key'] = hashlib.sha256(json.dumps({'manifest': manifest, 'recipe': 'guest-native-v1'},
@@ -2826,14 +2973,16 @@ def _extract_environment_python(api, archive, destination, report):
             time.sleep(0.25 * (attempt + 1))
 
 
-def _build_environments(root, selection, log):
+def _build_environments(root, selection, log, *, runtime_only=False):
     """Assemble the two Python environment candidates from Setup's offline wheels."""
     builds = cinterforgeBuildsRootPath()
     terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
     local = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
     local_arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'amd64': 'x64', 'x86_64': 'x64'}.get(platform.machine().lower())
     targets = _selected_environment_targets(selection)
-    acquired = {target: _environment_wheel_inputs(*target) for target in targets}
+    profiles = _selected_profiles(runtime_only)
+    acquired = {target: {profile: _profile_inputs(*target, profile, runtime_only) for profile in profiles}
+                for target in targets}
     foreign = [target for target in targets if target != (local, local_arch)]
     if foreign and local != 'mac':
         raise RuntimeError('Foreign environment Build requires the existing macOS AMD64 backend')
@@ -2842,8 +2991,9 @@ def _build_environments(root, selection, log):
         print(message, flush=True); log.write(message + '\n'); log.flush()
 
     def build_target(system, arch, cross=None):
-        api, target, work, data = acquired[system, arch]
-        for profile in _ENVIRONMENT_PROFILES:
+        for profile in profiles:
+            api, target, work, data = acquired[system, arch][profile]
+            native_work = _environment_native_work(work, data)
             output = _environment_archive(root, system, arch, profile)
             output.parent.mkdir(parents=True, exist_ok=True)
             previous = None
@@ -2923,21 +3073,21 @@ def _build_environments(root, selection, log):
                         _retained_tree(work, profile + '-installed-python', identity, python, say, produce=install_python)
                 manifest = _environment_candidate_manifest(data, profile)
                 if data.get('native_windows_cairo'):
-                    _install_windows_cairo(work / 'native-windows-cairo', python, data['native_windows_cairo'])
+                    _install_windows_cairo(native_work / 'native-windows-cairo', python, data['native_windows_cairo'])
                     manifest['native_windows_cairo'] = data['native_windows_cairo']
                     manifest['scope'] += ', Windows native Cairo DLL package closure'
                 if data.get('native_cairo'):
                     if previous is None:
-                        shutil.copytree(work / 'native-cairo', python / 'native/cairo')
+                        shutil.copytree(native_work / 'native-cairo', python / 'native/cairo')
                     manifest['native_cairo'] = data['native_cairo']
                     if system == 'mac':
                         if data.get('native_ocr'):
                             if previous is None or not previous.get('native_ocr'):
-                                shutil.copytree(work / 'native-ocr', python / 'native/ocr')
+                                shutil.copytree(native_work / 'native-ocr', python / 'native/ocr')
                             manifest['native_ocr'] = data['native_ocr']
                             manifest['scope'] += ', Mac native OCR (English)'
                         if data.get('native_fonts'):
-                            receipt, payload = _mac_font_payload(work, data['wheels']['CinterEnv'])
+                            receipt, payload = _environment_fonts(work, data)
                             if receipt != data['native_fonts']:
                                 raise RuntimeError('Mac font source changed during Build')
                             for name, content in payload.items():
@@ -2981,11 +3131,11 @@ def _build_environments(root, selection, log):
             sys.path.remove(str(terminal))
 
 
-def _stage_environments(root, selection, report):
+def _stage_environments(root, selection, report, *, runtime_only=False):
     """Stage only the sealed Build archives, with no dependency install or rebuild."""
     for system, arch in _selected_environment_targets(selection):
-        _, _, _, data = _environment_wheel_inputs(system, arch)
-        for profile in _ENVIRONMENT_PROFILES:
+        for profile in _selected_profiles(runtime_only):
+            _, _, _, data = _profile_inputs(system, arch, profile, runtime_only)
             source = _environment_archive(root, system, arch, profile)
             _verify_environment_archive(source, data, profile)
             staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
@@ -3140,7 +3290,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data):
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
@@ -3174,14 +3324,15 @@ def _verify_public_environment(key, size, digest, report):
         raise RuntimeError('Public environment SHA-256 mismatch: ' + url)
 
 
-def _publish_environments(root, selection, channel, report):
+def _publish_environments(root, selection, channel, report, *, runtime_only=False):
     """Independent Server-owned environment publications, not Endstone bundles."""
     # Validate every selected archive before making any remote change.
     targets = {}
     for system, arch in _selected_environment_targets(selection):
-        _, _, _, data = _environment_wheel_inputs(system, arch)
-        targets[system, arch] = [_verified_environment_acceptance(root, system, arch, profile, data)
-                                 for profile in _ENVIRONMENT_PROFILES]
+        targets[system, arch] = []
+        for profile in _selected_profiles(runtime_only):
+            _, _, _, data = _profile_inputs(system, arch, profile, runtime_only)
+            targets[system, arch].append(_verified_environment_acceptance(root, system, arch, profile, data))
     # The current Test contract is intentionally scoped beta acceptance. Do
     # not advertise untested older OS support or complete isolation as release.
     if channel == 'release' and any(receipt['native_status']['limitations']
@@ -3219,6 +3370,15 @@ def _publish_environments(root, selection, channel, report):
                         'channel': channel, 'platform': system, 'arch': arch,
                         'scope': 'tested Python environments; not standalone Endstone', 'artifacts': {}}
             existing = r2._list_remote(cfg, target_prefix)
+            if runtime_only and 'manifest.json' in existing:
+                _, _, payload = r2._request(cfg, 'GET', key=target_prefix + '/manifest.json')
+                prior_document = json.loads(payload)
+                if (any(prior_document.get(k) != document[k] for k in ('schema', 'version', 'channel', 'platform', 'arch')) or
+                        not isinstance(prior_document.get('artifacts'), dict) or
+                        set(prior_document['artifacts']) - set(_ENVIRONMENT_PROFILES)):
+                    raise RuntimeError('Cannot safely merge RuntimeEnv into existing environment manifest: ' + target_prefix)
+                # Preserve the independently published CinterEnv entry verbatim.
+                document['artifacts'].update(prior_document['artifacts'])
             with tempfile.TemporaryDirectory(prefix='publish-', dir=local) as scratch:
                 for source, receipt in artifacts:
                     digest = receipt['archive_sha256']
@@ -3423,7 +3583,7 @@ def _publish_hosting_candidates(root, selection, channel, report):
     finally:
         sys.path.remove(str(terminal))
 
-def _test_environments(root, selection, log):
+def _test_environments(root, selection, log, *, runtime_only=False):
     """Run the real staged interpreters from a relocated extraction.
 
     Issue scoped environment receipts only after real target execution.
@@ -3442,18 +3602,21 @@ def _test_environments(root, selection, log):
     failures = []
     # An attempted Test invalidates any previous receipt for its selected profiles.
     for system, arch in targets:
-        for profile in _ENVIRONMENT_PROFILES:
+        for profile in _selected_profiles(runtime_only):
             _environment_test_receipt(root, system, arch, profile).unlink(missing_ok=True)
 
     def say(message):
         print(message, flush=True); log.write(message + '\n'); log.flush()
 
     def test_target(system, arch, cross=None):
-        api, target, _, data = _environment_wheel_inputs(system, arch)
-        for profile in _ENVIRONMENT_PROFILES:
+        for profile in _selected_profiles(runtime_only):
             try:
+                api, target, _, data = _profile_inputs(system, arch, profile, runtime_only)
                 staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
                 staged_manifest = _verify_environment_archive(staged, data, profile)
+                if profile == 'RuntimeEnv':
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    story_pipeline.validate_environment(staged_manifest, system, arch)
                 built = _environment_archive(root, system, arch, profile)
                 _verify_environment_archive(built, data, profile)
                 digest = _runtime_digest(staged)
@@ -3533,6 +3696,7 @@ def _test_environments(root, selection, log):
                         code = inspect.getsource(_exercise_mac_fonts) + '\nimport sys\n_exercise_mac_fonts(sys.argv[1])'
                         execute(['-c', code, expected])
                     execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg; print("Runtime Python imports loaded")'])
+
                     # mini-racer is the distribution name, py_mini_racer is
                     # its import namespace (also used by Bocfel maintenance).
                     # Exercise the native V8 engine, not just its Python wrapper.
@@ -3569,7 +3733,7 @@ def _test_environments(root, selection, log):
                         status = _environment_native_status(system, profile)
                 receipt = _environment_acceptance(root, system, arch, profile, staged, digest, status)
                 _write_environment_json(_environment_test_receipt(root, system, arch, profile), receipt)
-                say(f'[Cinter test] PASS {system}/{arch} {profile}: scoped environment Test receipt issued; standalone Endstone not tested')
+                say(f'[Cinter test] PASS {system}/{arch} {profile}: environment Test receipt issued (environment probes only)')
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
                 failures.append(f'{system}/{arch} {profile}: {exc}')
                 say('[Cinter test] FAILED ' + failures[-1])
@@ -3592,9 +3756,72 @@ def _test_environments(root, selection, log):
         raise RuntimeError('Staged environment execution failed: ' + '; '.join(failures))
 
 
+def _run_if_producer(phase, selection, log, report):
+    """Native maintainer runs the existing IF producers with verified RuntimeEnv wheels."""
+    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+    system, arch = story_pipeline.native_target()
+    if phase == 'setup' and system != selection and selection != 'all':
+        # Story products are platform neutral and are always generated on the
+        # native producer, including when acquiring a foreign RuntimeEnv.
+        host_bases = _environment_bases(system, log)
+        _provision_python_wheels(host_bases, log, runtime_only=True)
+    api, target, work, data = _environment_wheel_inputs(system, arch, runtime_only=True)
+    with _environment_scratch(work, report, prefix='if-producer-',
+                              label='Native IF producer Python', completed_cleanup_warning=True,
+                              retain_on_failure=True) as scratch:
+        python = scratch / 'python'
+        identity = {'inputs': data['inputs'], 'wheels': data['wheels']['RuntimeEnv'],
+                    'install_recipe': 'isolated-offline-ensurepip-no-compile-v1'}
+        def install_python():
+            _extract_environment_python(api, target['path'], python, report)
+            exe = api['_binary'](python, system)
+            if system != 'win' and not exe.is_file():
+                shutil.copy2(python / 'bin/python3', exe)
+            lock = scratch / 'wheels.txt'
+            lock.write_text(_environment_lock(data['wheels']['RuntimeEnv']), encoding='utf-8')
+            commands = [['ensurepip', '--upgrade'], ['pip', '--isolated', '--disable-pip-version-check', '--no-input', 'install',
+                '--no-index', '--no-deps', '--no-compile', '--no-cache-dir', '--require-hashes',
+                '--find-links', str(work / 'RuntimeEnv'), '-r', str(lock)]]
+            for arguments in commands:
+                command = [str(exe), '-B', '-I', '-m', *arguments]
+                report('[Cinter IF] ' + ' '.join(command))
+                with subprocess.Popen(command, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace') as child:
+                    for line in child.stdout: report(line.rstrip('\n'))
+                    if child.wait(): raise RuntimeError('Native IF producer Python preparation failed')
+        _retained_tree(work, 'RuntimeEnv-installed-python', identity, python, report,
+                       produce=install_python if phase == 'setup' else None)
+        exe = api['_binary'](python, system)
+        if not exe.is_file(): raise RuntimeError('Native IF producer Python missing; rerun RuntimeEnv Setup')
+        # The temporary producer uses the same verified native Cairo closure as
+        # the final RuntimeEnv, without mutating its retained Python checkpoint.
+        native = _environment_native_work(work, data)
+        if data.get('native_windows_cairo'):
+            _install_windows_cairo(native / 'native-windows-cairo', python, data['native_windows_cairo'])
+        elif data.get('native_cairo'):
+            shutil.copytree(native / 'native-cairo', python / 'native/cairo')
+            if system == 'mac':
+                _write_mac_environment_entrypoint(python, ocr=False, fonts=False)
+            else:
+                _write_linux_environment_entrypoint(python)
+            exe = scratch / _LINUX_ENV_ENTRYPOINT
+        if phase == 'setup':
+            for selected in _selected_environment_targets(selection):
+                story_pipeline.setup(exe, report, target=selected)
+        elif phase == 'build':
+            story_pipeline.build(exe, report)
+        else:
+            story_pipeline.publish(exe, phase, report)
+
+
 def server_lifecycle(arguments):
-    """Existing Server lifecycle; environments and Endstone have separate acceptance."""
-    parser = argparse.ArgumentParser(prog='./Cinter', usage='%(prog)s <setup|build|stage|test|all> <mac|win|linux|all> [publish <channel>]')
+    """RuntimeEnv scope excludes CinterEnv, not the shared Endstone deployment."""
+    parser = argparse.ArgumentParser(prog='./Cinter', usage='%(prog)s <setup|build|stage|test|all|publish> [runtimeenv] <mac|win|linux|all> [publish <channel>]')
+    arguments = list(arguments)
+    runtime_only = len(arguments) >= 2 and arguments[1] == 'runtimeenv'
+    if runtime_only:
+        del arguments[1]
+    scope = ['runtimeenv'] if runtime_only else []
+    options = {'runtime_only': True} if runtime_only else {}
     parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test', 'all', 'publish'))
     parser.add_argument('platform', choices=('mac', 'win', 'linux', 'all'))
     parser.add_argument('tail', nargs='*')
@@ -3611,7 +3838,7 @@ def server_lifecycle(arguments):
     if args.phase == 'all' and args.platform == 'all':
         failed = []
         for system, _ in _selected_environment_targets('all'):
-            if server_lifecycle(['all', system, *args.tail]):
+            if server_lifecycle(['all', *scope, system, *args.tail]):
                 failed.append(system)
         if failed:
             print('[Cinter] FAILED platform lifecycles: ' + ', '.join(failed), flush=True)
@@ -3634,53 +3861,85 @@ def server_lifecycle(arguments):
     phases = ['setup', 'build', 'stage', 'test'] if args.phase == 'all' else [args.phase]
     if args.phase == 'all' and args.tail:
         phases.append('publish')
-    with (logs / (args.phase + '-' + args.platform + '-' + stamp + '.log')).open('w', encoding='utf-8') as log:
+    with (logs / (args.phase + '-' + ('runtimeenv-' if runtime_only else '') + args.platform + '-' + stamp + '.log')).open('w', encoding='utf-8') as log:
         def report(message):
             print(message, flush=True)
             log.write(message + '\n'); log.flush()
         try:
+            report(f'[Cinter] Lifecycle source: {Path(__file__).resolve()}')
+            report('[Cinter] Scope: ' + ('RuntimeEnv + Endstone (CinterEnv excluded)' if runtime_only else 'CinterEnv + RuntimeEnv + Endstone'))
             for phase in phases:
-                report(f'[Cinter {phase}] {args.platform}')
+                report(f'[Cinter {phase}] {"RuntimeEnv + Endstone / " if runtime_only else ""}{args.platform}')
                 if phase == 'setup':
                     bases = _environment_bases(args.platform, log)
                     report(json.dumps(bases, indent=2))
-                    results = _provision_python_wheels(bases, log)
+                    results = _provision_python_wheels(bases, log, **options)
+                    if not runtime_only:
+                        _provision_python_wheels(bases, log, runtime_only=True)
                     for result in results:
                         report('[Cinter setup] Python dependency acquisition complete for ' + result['inputs']['platform'])
-                    report('[Cinter setup] PASS: environment acquisition complete for current packaging scope')
+                    _run_if_producer('setup', args.platform, log, report)
+                    report('[Cinter setup] PASS: environment acquisition and IF update-data complete for current packaging scope')
                 elif phase == 'build':
-                    _build_environments(root, args.platform, log)
-                    report('[Cinter build] PASS: selected environment archives sealed')
-                    # Preserve candidate production for existing consumers, but
-                    # never make its independent integration block environments.
-                    try:
-                        _build_runtime_candidate(root, log)
-                        report(f'[Cinter build] Separate Endstone deployment candidate (not accepted): {output}')
-                    except Exception as exc:
-                        report(f'[Cinter build] Separate Endstone candidate FAILED (not published): {exc}')
+                    # Both scopes own the standalone deployment as well as
+                    # the selected environments. Fail before expensive IF work.
+                    report('[Cinter build] Building standalone Endstone deployment')
+                    _build_runtime_candidate(root, log)
+                    _verify_current_runtime_candidate(output)
+                    report(f'[Cinter build] PASS: standalone Endstone deployment built: {output}')
+                    _run_if_producer('build', args.platform, log, report)
+                    _build_environments(root, args.platform, log, **options)
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    for system, arch in _selected_environment_targets(args.platform):
+                        _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
+                        candidate = _environment_archive(root, system, arch, 'RuntimeEnv')
+                        story_pipeline.seal(candidate, system, arch, lambda path: _verify_environment_archive(path, data, 'RuntimeEnv'), report)
+                    report('[Cinter build] PASS: selected environment archives and IF products sealed')
                 elif phase == 'stage':
-                    _stage_environments(root, args.platform, report)
-                    report('[Cinter stage] PASS: selected environment archives staged')
-                    try:
-                        _verify_runtime_candidate(output)
-                        staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                        staged.parent.mkdir(parents=True, exist_ok=True)
+                    _verify_current_runtime_candidate(output)
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    for system, arch in _selected_environment_targets(args.platform):
+                        _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
+                        story_pipeline.validate_environment(_verify_environment_archive(_environment_archive(root, system, arch, 'RuntimeEnv'), data, 'RuntimeEnv'), system, arch)
+                    story_pipeline.stage(report)
+                    _stage_environments(root, args.platform, report, **options)
+                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    if staged.is_file() and _runtime_digest(staged) == _runtime_digest(output):
+                        report(f'[Cinter stage] Reusing verified Endstone deployment: {staged}')
+                    else:
                         with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
                             candidate = Path(tmp) / output.name
                             shutil.copy2(output, candidate)
-                            _verify_runtime_candidate(candidate)
+                            _verify_current_runtime_candidate(candidate)
+                            if _runtime_digest(candidate) != _runtime_digest(output):
+                                raise RuntimeError('Endstone Build and Stage archives differ')
                             candidate.replace(staged)
-                        report(f'[Cinter stage] Separate Endstone deployment candidate (not accepted): {staged}')
-                    except Exception as exc:
-                        report(f'[Cinter stage] Separate Endstone candidate FAILED (not published): {exc}')
+                        report(f'[Cinter stage] PASS: standalone Endstone deployment staged: {staged}')
+                    report('[Cinter stage] PASS: selected environment archives staged')
                 elif phase == 'test':
-                    _test_environments(root, args.platform, log)
+                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
+                    _verify_current_runtime_candidate(staged)
+                    if _runtime_digest(output) != _runtime_digest(staged):
+                        raise RuntimeError('Endstone Build and Stage archives differ; rerun Server Stage')
+                    report('[Cinter test] PASS: current standalone Endstone deployment archive and authored packs verified (not live server acceptance)')
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    story_pipeline.stage(report)
+                    _test_environments(root, args.platform, log, **options)
+                    report('[Cinter test] PASS: selected environments and current Endstone archive verified; live Endstone server acceptance is separate')
                 elif phase == 'publish':
-                    _publish_environments(root, args.platform, args.tail[-1], report)
-                    try:
-                        _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
-                    except Exception as exc:
-                        report(f'[Cinter publish] Separate Bedrock hosting candidate NOT published: {exc}')
+                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
+                    _verify_current_runtime_candidate(staged)
+                    if _runtime_digest(output) != _runtime_digest(staged):
+                        raise RuntimeError('Endstone Build and Stage archives differ; rerun Server Stage')
+                    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    story_pipeline.stage(report)
+                    _publish_environments(root, args.platform, args.tail[-1], report, **options)
+                    if args.tail[-1] != 'dryrun':
+                        _run_if_producer(args.tail[-1], args.platform, log, report)
+                    # The existing hosting publication is beta-only. A failed
+                    # hosting upload must fail the lifecycle, not report success.
+                    _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
         except Exception as exc:
             import traceback
             log.write(traceback.format_exc())

@@ -30,7 +30,7 @@ EXPLICIT_ASSET_FILES = (
 EXPLICIT_ASSET_DIRS = ('Animations/Default/slime', 'Weapons', 'HitPoints')
 REPRODUCIBLE_ROOTS = (
     'InteractiveFiction/Blockbench', 'InteractiveFiction/Bocfel',
-    'InteractiveFiction/CodeOSS', 'InteractiveFiction/GraphViz',
+    'InteractiveFiction/CodeOSS', 'InteractiveFiction/IFPlayerCodeOSS', 'InteractiveFiction/GraphViz',
     'InteractiveFiction/Collaboration', 'InteractiveFiction/Tools',
     'InteractiveFiction/Runtime',
 )
@@ -263,7 +263,8 @@ def _prepare_acquisition_offline_cache(repo: Path) -> tuple[Path | None, list[st
 
 def _prepare_codeoss_final_artifact(repo: Path) -> tuple[Path | None, str | None]:
     """Build and require the finished Code - OSS Web runtime; never transport build inputs."""
-    root = external_builds_root(repo) / 'InteractiveFiction/CodeOSS'
+    from cf.ifserver.engine.build_layout import codeoss_root
+    root = codeoss_root(repo)
     module_path = repo / 'CinterForgeServer/cf/ifserver/maintenance/install/codeoss_install.py'
     # Tiny preflight unit-test fixtures intentionally omit the real producer.
     # A real CinterForge checkout always contains it; if it is present, Code-OSS

@@ -335,8 +335,10 @@ def ensure_blockbench(
     # Resolve it from this installer's source checkout, independent of the mutable Builds root.
     bridge_source = (
         _project_root()
-        / "CinterForgeWebApp"
-        / "static"
+        / "CinterForgeServer"
+        / "cf"
+        / "ifserver"
+        / "resources"
         / "Code"
         / "IFPlayer"
         / "Authoring"

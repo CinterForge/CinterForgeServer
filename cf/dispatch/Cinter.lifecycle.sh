@@ -31,8 +31,23 @@ CINTER_DESKTOP_ROOT="${CINTER_DESKTOP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForge
 case "${1:-}" in
   setup|build|stage|test|all|publish)
     case "${2:-}" in
-      mac|win|linux|all)
-        exec python3 -B -c 'import sys; from cf.build_cinterforge.runtime.developer_runtime_bundle import server_lifecycle; sys.exit(server_lifecycle(sys.argv[1:]))' "$@" ;;
+      mac|win|linux|all|runtimeenv)
+        # Always execute this checkout's lifecycle, even when invoked from a
+        # sibling repository or a directory containing another cf package.
+        cd "$CINTER_SERVER_ROOT"
+        exec python3 -B -c '
+import os, sys
+from pathlib import Path
+root = Path(os.environ["CINTER_SERVER_ROOT"]).resolve()
+sys.path.insert(0, str(root))
+from cf.build_cinterforge.runtime import developer_runtime_bundle as lifecycle
+source = Path(lifecycle.__file__).resolve()
+expected = root / "cf/build_cinterforge/runtime/developer_runtime_bundle.py"
+if source != expected:
+    raise SystemExit(f"[Cinter] Wrong lifecycle module: {source}; expected {expected}")
+print(f"[Cinter] Lifecycle source: {source}", flush=True)
+sys.exit(lifecycle.server_lifecycle(sys.argv[1:]))
+' "$@" ;;
     esac ;;
 esac
 case "${2:-}" in

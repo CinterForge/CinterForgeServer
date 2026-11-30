@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CinterForge IFPlayer Browser Session Harness</title>
+<style>body{font:14px system-ui;margin:24px;max-width:1000px}pre{white-space:pre-wrap;border:1px solid #999;padding:12px;min-height:240px}input[type=text]{width:70%}</style>
+<h1>IFPlayer Browser Session</h1>
+<p>This harness uses the shipping browser runtime directly. Choose a Z-machine story when no packaged story URL is configured.</p>
+<label>Story <input id="story" type="file" accept=".z3,.z4,.z5,.z6,.z7,.z8,.zblorb"></label>
+<button id="new">New Game</button>
+<pre id="output"></pre>
+<form id="form"><input id="command" type="text" autocomplete="off" placeholder="LOOK"><button>Send</button></form>
+<script type="module">
+const out=document.querySelector('#output'), story=document.querySelector('#story'), command=document.querySelector('#command');
+async function installStory(){const file=story.files[0]; if(file){window.CINTERFORGE_IF_STORY_BYTES=new Uint8Array(await file.arrayBuffer());window.CINTERFORGE_IF_STORY_FILENAME=file.name;}}
+async function runtime(){await import('../runtime/CinterBocfelRuntime.js');}
+document.querySelector('#new').onclick=async()=>{try{await installStory();await runtime();const r=await window.cinterBocfelPlayerNew();out.textContent=(r.player_session.events||[]).map(e=>e.text).join('\n');command.focus();}catch(e){out.textContent=String(e.stack||e)}};
+document.querySelector('#form').onsubmit=async e=>{e.preventDefault();try{await runtime();const r=await window.cinterBocfelPlayerCommand(command.value);out.textContent=(r.player_session.events||[]).map(e=>e.text).join('\n');command.value='';command.focus();}catch(err){out.textContent+='\nERROR: '+String(err.stack||err)}};
+</script>

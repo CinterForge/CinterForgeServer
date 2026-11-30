@@ -2,7 +2,7 @@ from __future__ import annotations
 import argparse, json, os, subprocess, sys
 from pathlib import Path
 from . import update_data
-from cf.ifserver.maintenance.solution_validation import TARGETS as SOLUTION_TARGETS
+from cf.ifserver.maintenance.solution_validation import discover_solution_targets
 from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
 def _built_story_id(repo:Path, alias:str)->str:
@@ -23,7 +23,7 @@ def _built_story_id(repo:Path, alias:str)->str:
 
 def run(repo:Path, alias:str)->None:
     repo=repo.resolve(); alias=alias.strip().casefold()
-    workbook=Path('CinterForge IF Downloads')
+    workbook=repo/'CinterForgeServer/cf/build_cinterforge/input/Interactive Fiction.csv'
     print(f'[story-build] START alias={alias}',flush=True)
     os.environ['CINTERFORGE_IF_ZMACHINE_BACKEND']='javascript'
     # Editor/Player marks its selected Graphs/STORY tree immutable for runtime
@@ -36,13 +36,13 @@ def run(repo:Path, alias:str)->None:
     # than an Editor Build. Source-backed Editor stories such as Devours are
     # deliberately buildable even when they do not have a published solution
     # replay. Keep the validated Pack path only for registered solution stories.
-    solution_targets = {target.alias: target for target in SOLUTION_TARGETS}
-    spec = solution_targets.get(alias)
+    targets = discover_solution_targets(repo, selection=alias)
+    spec = targets[0] if targets else None
     if spec is None:
-        print(f'[story-build] source build complete; skipping deterministic solution validation because alias={alias} is not a registered Solution target',flush=True)
+        print(f'[story-build] source build complete; skipping deterministic solution validation because alias={alias} is has no discovered Solution',flush=True)
     else:
-        solution=repo/'CinterForgeServer/cinter/build_cinterforge/interactiveFiction/update_interactive_fiction_solutions.py'
-        subprocess.run([sys.executable,str(solution),'--repo-root',str(repo),'--target',alias,'--force','--zmachine-backend','javascript'],cwd=repo,check=True)
+        solution=repo/'CinterForgeServer/cf/build_cinterforge/interactiveFiction/update_interactive_fiction_solutions.py'
+        subprocess.run([sys.executable,str(solution),'--repo-root',str(repo),'--target',spec.alias,'--force','--zmachine-backend','javascript'],cwd=repo,check=True)
         # Surface the exact transcript artifact produced by the validator.  The Code
         # Z-Machine terminal consumes these marker lines verbatim; this is not a
         # second/cosmetic replay.
@@ -60,9 +60,9 @@ def run(repo:Path, alias:str)->None:
         for line in transcript.read_text(encoding='utf-8',errors='replace').splitlines():
             print(f'[story-build-replay] {line}',flush=True)
         print('[story-build-replay] END',flush=True)
-    stage=repo/'CinterForgeServer/cinter/build_cinterforge/interactiveFiction/stage_if_story_products.py'
+    stage=repo/'CinterForgeServer/cf/build_cinterforge/interactiveFiction/stage_if_story_products.py'
     subprocess.run([sys.executable,str(stage),'--repo-root',str(repo),'--story',alias],cwd=repo,check=True)
-    packs=repo/'CinterForgeServer/cinter/build_cinterforge/interactiveFiction/build_if_packs.py'
+    packs=repo/'CinterForgeServer/cf/build_cinterforge/interactiveFiction/build_if_packs.py'
     subprocess.run([sys.executable,str(packs),'--repo-root',str(repo),'--story',alias],cwd=repo,check=True)
     # Build ends at the local staged Product. Push is the only operation allowed
     # to publish to Cloudflare/R2. Keeping publication out of this process makes

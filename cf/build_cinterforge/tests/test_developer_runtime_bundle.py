@@ -1121,26 +1121,119 @@ def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path):
         d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
 
 
-def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_publish(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope", [[], ["runtimeenv"]])
+def test_server_lifecycle_requires_current_endstone_candidate(tmp_path, monkeypatch, scope):
     calls = []
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+    monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
+    monkeypatch.setattr(d, "_selected_environment_targets", lambda *args: [("mac", "arm64")])
+    monkeypatch.setattr(d, "_profile_inputs", lambda *args: (None,None,None,{}))
+    monkeypatch.setattr(d, "_verify_environment_archive", lambda *args: {})
+    monkeypatch.setattr(ifp, "seal", lambda *args: calls.append("seal-if"))
+    monkeypatch.setattr(ifp, "validate_environment", lambda *args: None)
+    monkeypatch.setattr(ifp, "stage", lambda *args: calls.append("stage-if"))
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
     monkeypatch.setattr(d, '_environment_bases', lambda target, log: calls.append('setup') or {})
-    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log: [{'inputs': {'platform': 'mac'}}])
-    monkeypatch.setattr(d, '_build_environments', lambda *args: calls.append('build'))
-    monkeypatch.setattr(d, '_stage_environments', lambda *args: calls.append('stage'))
-    monkeypatch.setattr(d, '_test_environments', lambda *args: calls.append('test'))
-    monkeypatch.setattr(d, '_publish_environments', lambda root, target, channel, report: calls.append(('publish',target,channel)))
-    def fail(*args):
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log, **kwargs: [{'inputs': {'platform': 'mac'}}])
+    monkeypatch.setattr(d, '_build_environments', lambda *args, **kw: calls.append('build'))
+    monkeypatch.setattr(d, '_stage_environments', lambda *args, **kw: calls.append('stage'))
+    monkeypatch.setattr(d, '_test_environments', lambda *args, **kw: calls.append('test'))
+    monkeypatch.setattr(d, '_publish_environments', lambda root, target, channel, report, **kw: calls.append(('publish',target,channel)))
+    monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *args: calls.append('hosting'))
+    def fail(*args, **kwargs):
         raise RuntimeError('standalone candidate unavailable')
     monkeypatch.setattr(d, '_build_runtime_candidate', fail)
-    monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
-    assert d.server_lifecycle(['all','mac','publish','beta']) == 0
-    assert calls == ['setup','build','stage','test',('publish','mac','beta')]
-    calls.clear()
-    monkeypatch.setattr(d, '_test_environments', fail)
-    assert d.server_lifecycle(['all','mac','publish','beta']) == 1
-    assert calls == ['setup','build','stage']
+    assert d.server_lifecycle(['all',*scope,'mac','publish','beta']) == 1
+    assert calls == ['setup','if-setup']
 
+    # A real manifest/hash fixture: changed, missing and additional authored pack
+    # members must be rejected by Stage/Test rather than reported as success.
+    craftmaster = tmp_path / 'craftmaster'
+    monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda name: craftmaster)
+    payload = {d.RUNTIME_WHEEL: b'wheel', 'prepare.py': b'prepare'}
+    for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
+        member = craftmaster / 'data' / pack / 'manifest.json'
+        member.parent.mkdir(parents=True)
+        member.write_bytes(b'{}')
+        payload[pack + '/manifest.json'] = member.read_bytes()
+    bridge = craftmaster / 'data/bedrock_status_bridge/scripts/main.js'
+    bridge.parent.mkdir(); bridge.write_bytes(b'original')
+    payload['bedrock_status_bridge/scripts/main.js'] = bridge.read_bytes()
+    built = tmp_path / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')
+    def build(*args):
+        calls.append('endstone')
+        manifest = {'schema': 'cinterforge.runtime.deployment.v1', 'version': d.RUNTIME_VERSION,
+                    'files': {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}}
+        with d.zipfile.ZipFile(built, 'w') as archive:
+            for name, data in payload.items(): archive.writestr(name, data)
+            archive.writestr('manifest.json', json.dumps(manifest))
+    monkeypatch.setattr(d, '_build_runtime_candidate', build)
+    calls.clear()
+    assert d.server_lifecycle(['all',*scope,'mac','publish','beta']) == 0
+    assert calls == ['setup','if-setup','endstone','if-build','build','seal-if','stage-if','stage','stage-if','test','stage-if',('publish','mac','beta'),'if-beta','hosting']
+    staged = tmp_path / 'Staged' / d.RUNTIME_VERSION / built.name
+    previous = staged.read_bytes()
+    bridge.write_bytes(b'changed')
+    calls.clear()
+    assert d.server_lifecycle(['stage',*scope,'mac']) == 1
+    assert d.server_lifecycle(['test',*scope,'mac']) == 1
+    assert d.server_lifecycle(['publish',*scope,'mac','beta']) == 1
+    assert calls == [] and staged.read_bytes() == previous
+    payload['bedrock_status_bridge/scripts/main.js'] = bridge.read_bytes()
+    assert d.server_lifecycle(['build',*scope,'mac']) == 0
+    assert d.server_lifecycle(['stage',*scope,'mac']) == 0
+    assert d.server_lifecycle(['test',*scope,'mac']) == 0
+    assert staged.read_bytes() == built.read_bytes() != previous
+    # A Stage failure or environment Test failure still prevents publication.
+    monkeypatch.setattr(d, '_verify_current_runtime_candidate', fail)
+    calls.clear()
+    assert d.server_lifecycle(['stage',*scope,'mac']) == 1
+    assert calls == []
+    monkeypatch.setattr(d, '_verify_current_runtime_candidate', lambda *args: {})
+    monkeypatch.setattr(d, '_test_environments', fail)
+    calls.clear()
+    assert d.server_lifecycle(['all',*scope,'mac','publish','beta']) == 1
+    assert not any(isinstance(call, tuple) and call[0] == 'publish' for call in calls)
+
+    # A beta hosting failure must propagate even if the environment upload passed.
+    monkeypatch.setattr(d, '_test_environments', lambda *args, **kwargs: None)
+    monkeypatch.setattr(d, '_publish_hosting_candidates', fail)
+    calls.clear()
+    assert d.server_lifecycle(['publish',*scope,'mac','beta']) == 1
+    assert ('publish','mac','beta') in calls
+
+
+def test_runtimeenv_scoped_lifecycle_includes_endstone_but_not_cinterenv(tmp_path, monkeypatch):
+    calls = []
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
+    monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
+    monkeypatch.setattr(d, "_selected_environment_targets", lambda *args: [("mac", "arm64")])
+    monkeypatch.setattr(d, "_profile_inputs", lambda *args: (None,None,None,{}))
+    monkeypatch.setattr(d, "_verify_environment_archive", lambda *args: {})
+    monkeypatch.setattr(ifp, "seal", lambda *args: calls.append("seal-if"))
+    monkeypatch.setattr(ifp, "validate_environment", lambda *args: None)
+    monkeypatch.setattr(ifp, "stage", lambda *args: calls.append("stage-if"))
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, '_environment_bases', lambda *args: {})
+    def setup(*args, runtime_only=False):
+        assert runtime_only
+        calls.append('setup')
+        return []
+    monkeypatch.setattr(d, '_provision_python_wheels', setup)
+    for phase in ('build', 'stage', 'test', 'publish'):
+        def scoped(*args, runtime_only=False, phase=phase):
+            assert runtime_only
+            calls.append(phase)
+        monkeypatch.setattr(d, '_' + phase + '_environments', scoped)
+    def build_endstone(root, log):
+        calls.append('endstone')
+        (root / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')).write_bytes(b'fixture')
+    monkeypatch.setattr(d, '_build_runtime_candidate', build_endstone)
+    monkeypatch.setattr(d, '_verify_current_runtime_candidate', lambda *args: {})
+    monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *args: calls.append('hosting'))
+    assert d.server_lifecycle(['all', 'runtimeenv', 'mac', 'publish', 'beta']) == 0
+    assert calls == ['setup','if-setup','endstone','if-build','build','seal-if','stage-if','stage','stage-if','test','stage-if','publish','if-beta','hosting']
+    assert d._selected_profiles(True) == ('RuntimeEnv',)
 
 def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeypatch):
     import sys, types, io
@@ -1187,6 +1280,14 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     manifest=json.loads(remote[uploaded[-1]])
     assert set(manifest['artifacts'])==set(d._ENVIRONMENT_PROFILES)
     assert all(not item['test']['standalone_endstone_accepted'] for item in manifest['artifacts'].values())
+    previous_cinter = manifest['artifacts']['CinterEnv']
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *args, **kwargs: (None, None, None, {}))
+    uploaded.clear()
+    d._publish_environments(tmp_path, 'mac', 'beta', lambda msg: None, runtime_only=True)
+    assert uploaded == [prefix + 'manifest.json']
+    merged = json.loads(remote[uploaded[0]])
+    assert merged['artifacts']['CinterEnv'] == previous_cinter
+    assert merged['artifacts']['RuntimeEnv'] == manifest['artifacts']['RuntimeEnv']
 
 
 def test_retained_successful_phase_reuses_bytes_and_preserves_failed_work(tmp_path):
@@ -1275,25 +1376,34 @@ def test_windows_recovery_links_match_previous_requirements(tmp_path):
     assert set(d._windows_recovery_links(tmp_path, current, req)) == {good / 'CinterEnv', cached}
 
 
-def test_all_platforms_finish_independently(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope", [[], ["runtimeenv"]])
+def test_all_platforms_finish_independently(tmp_path, monkeypatch, scope):
     calls = []
+    from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, '_run_if_producer', lambda *args: None)
+    monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None,None,None,{}))
+    monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
+    monkeypatch.setattr(ifp, 'seal', lambda *args: None)
+    monkeypatch.setattr(ifp, 'validate_environment', lambda *args: None)
+    monkeypatch.setattr(ifp, 'stage', lambda *args: None)
     def setup(target, log):
         calls.append((target, 'setup'))
         if target == 'win':
             raise RuntimeError('Windows acquisition failed')
         return {'target': target}
     monkeypatch.setattr(d, '_environment_bases', setup)
-    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log: [{'inputs': {'platform': bases['target']}}])
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log, **kw: [{'inputs': {'platform': bases['target']}}])
     for phase, name in (('build','_build_environments'), ('stage','_stage_environments'), ('test','_test_environments')):
-        monkeypatch.setattr(d, name, lambda root, target, *args, phase=phase: calls.append((target, phase)))
-    monkeypatch.setattr(d, '_publish_environments', lambda root, target, *args: calls.append((target, 'publish')))
-    def fail(*args):
-        raise RuntimeError('separate Endstone candidate unavailable')
-    monkeypatch.setattr(d, '_build_runtime_candidate', fail)
-    monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
-    assert d.server_lifecycle(['all','all','publish','beta']) == 1
-    assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
+        monkeypatch.setattr(d, name, lambda root, target, *args, phase=phase, **kwargs: calls.append((target, phase)))
+    monkeypatch.setattr(d, '_publish_environments', lambda root, target, *args, **kwargs: calls.append((target, 'publish')))
+    monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *args: None)
+    monkeypatch.setattr(d, '_build_runtime_candidate', lambda root, log: (root / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')).write_bytes(b'fixture'))
+    monkeypatch.setattr(d, '_verify_current_runtime_candidate', lambda *args: {})
+    assert d.server_lifecycle(['all',*scope,'all','publish','beta']) == 1
+    expected = [(system, phase) for system, _ in d._selected_environment_targets('all')
+                for phase in (('setup',) if system == 'win' else ('setup','build','stage','test','publish'))]
+    assert calls == expected
 
 
 def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, monkeypatch):

@@ -15,10 +15,11 @@ from typing import Any
 
 # The web runtime owns the settings. Source checkouts read it there; embedded
 # Python receives a build-staged copy from that exact file.
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
 _CINTER_ROOT = Path(__file__).resolve().parent.parent
 _SOURCE_SETTINGS = (
-    _CINTER_ROOT.parent.parent / "CinterForgeWebApp" / "static" / "Code"
-    / "IFPlayer" / "Runtime" / "Engine" / "settings" / "ifplayer_settings.json"
+    if_browser_code_root() / "IFPlayer" / "Runtime" / "Engine" / "settings" / "ifplayer_settings.json"
 )
 _PACKAGED_SETTINGS = _CINTER_ROOT / "Runtime" / "Engine" / "Settings" / "ifplayer_settings.json"
 SETTINGS_PATH = _SOURCE_SETTINGS if (_CINTER_ROOT.parent.name == "CinterForgeServer") else _PACKAGED_SETTINGS

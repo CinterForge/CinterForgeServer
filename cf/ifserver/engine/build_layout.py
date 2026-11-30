@@ -34,7 +34,9 @@ def blockbench_root(repo_root: Path) -> Path:
 
 
 def codeoss_root(repo_root: Path) -> Path:
-    return if_tool_root(repo_root, "CodeOSS")
+    # Terminal owns the maintained CinterForgeCode fork at CodeOSS. The
+    # historical IFPlayer browser adapter has different source and extensions.
+    return if_tool_root(repo_root, "IFPlayerCodeOSS")
 
 
 def graphviz_root(repo_root: Path) -> Path:
@@ -82,3 +84,12 @@ def if_runtime_root(repo_root: Path) -> Path:
 
 def craftmaster_server_root(repo_root: Path) -> Path:
     return builds_root(repo_root) / "CraftMaster" / "Server"
+
+
+def if_browser_code_root(repo_root: Path | None = None) -> Path:
+    """IF authoring browser inputs owned by Server; generated copies live in Builds."""
+    import os
+    configured = os.environ.get("CINTERFORGE_IF_BROWSER_CODE_ROOT", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return Path(__file__).resolve().parents[1] / "resources" / "Code"

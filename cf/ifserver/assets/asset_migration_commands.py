@@ -32,6 +32,8 @@ BLOCKIFY_RUNTIME_RECIPE_FINGERPRINT = hashlib.sha256(BLOCKIFY_RUNTIME_RECIPE.enc
 
 
 # Purpose: Internal helper for ok; keep this implementation detail behind the module’s public/domain boundary.
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
 def _ok(payload: Any = None, **extra: Any) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": True}
     if isinstance(payload, dict):
@@ -673,7 +675,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             background_width = 1536
             background_height = 864
 
-            runtime_root = project_root() / "CinterForgeWebApp" / "static" / "Code" / "IFPlayer" / "Runtime" / "Libs" / "vendor" / "babylon" / "9.26.1"
+            runtime_root = if_browser_code_root(project_root()) / "IFPlayer" / "Runtime" / "Libs" / "vendor" / "babylon" / "9.26.1"
             viewer_root = root / "_viewer"
             viewer_root.mkdir(parents=True, exist_ok=True)
             for library_name in ("babylon.js", "babylonjs.loaders.min.js"):

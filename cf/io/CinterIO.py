@@ -23,6 +23,12 @@ def cinterforgeSourceRootPath(repo_root=None):
     Source repositories are siblings of Builds.  Never infer a workspace from
     the retired CinterForgeSteam directory or generated state.
     """
+    packaged = os.environ.get("CINTERFORGE_IF_TOOLCHAIN_ROOT", "").strip()
+    if packaged:
+        source = Path(packaged).expanduser().resolve() / "CinterForgeServer"
+        if (source / "cf/io/CinterIO.py").is_file() and source == Path(__file__).resolve().parents[2]:
+            return source
+        raise RuntimeError("Invalid packaged IF toolchain root")
     starts = [repo_root, os.environ.get("CINTER_REPO_ROOT"),
               os.environ.get("CINTER_HOPE_ROOT"), __file__]
     for start in starts:
@@ -85,6 +91,11 @@ def cinterforgeBuildsRootPath(repo_root=None):
     a Terminal-managed checkout. Ordinary sibling builds retain their path.
     """
     source = cinterforgeSourceRootPath(repo_root)
+    if os.environ.get("CINTERFORGE_IF_TOOLCHAIN_ROOT"):
+        configured = os.environ.get("CINTERFORGE_STORAGE_ROOT", "").strip()
+        if not configured or not Path(configured).expanduser().is_absolute():
+            raise RuntimeError("Packaged IF tools require an explicit writable workspace storage root")
+        return Path(configured).expanduser().resolve()
     configured = os.environ.get("CINTER_BUILDS_ROOT", "").strip()
     if configured:
         root = Path(configured).expanduser()

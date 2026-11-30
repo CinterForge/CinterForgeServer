@@ -42,8 +42,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-SERVER_DIR = SCRIPT_DIR.parents[3]
-REPO_ROOT_DEFAULT = SCRIPT_DIR.parents[4]
+SERVER_DIR = SCRIPT_DIR.parents[2]
+REPO_ROOT_DEFAULT = SERVER_DIR.parent
 for candidate in (str(SERVER_DIR), str(REPO_ROOT_DEFAULT)):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
@@ -58,6 +58,8 @@ Z_SUFFIXES = {".z1", ".z2", ".z3", ".z4", ".z5", ".z6", ".z7", ".z8", ".zblorb",
 USER_AGENT = "CinterForge-InteractiveFiction-SolutionVerifier/1.0"
 REPLAY_CACHE_SCHEMA = "4"
 
+
+from cf.ifserver.engine.build_layout import if_browser_code_root
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -107,7 +109,7 @@ def _validation_fingerprint(repo_root: Path, target: SolutionTarget) -> dict[str
         backend_root = builds_root(repo_root) / "BocfelWASM" / "Web"
         backend_files = tuple(backend_root / name for name in ("bocfel.js", "bocfel.wasm", "asyncglk.js"))
     else:
-        backend_root = repo_root / "CinterForgeWebApp" / "static" / "Code" / "Libs" / "ZMachine" / "dist"
+        backend_root = if_browser_code_root(repo_root) / "Libs" / "ZMachine" / "dist"
         backend_files = (SCRIPT_DIR / "zmachine_browser_stdio.py",) + tuple(sorted(backend_root.rglob("*.js")))
     if not backend_files:
         raise RuntimeError(f"{backend} validation dependencies are missing under {backend_root}")
@@ -892,6 +894,77 @@ TARGETS: tuple[SolutionTarget, ...] = (
 )
 
 
+# Existing target declarations preserve the proven classic-game replay policies.
+# Membership comes from the built catalog, not this compatibility table.
+def _authored_target(project: Path, *, alias: str, title: str) -> SolutionTarget | None:
+    manifest = project / "Source" / "solution.json"
+    if not manifest.is_file():
+        return None
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != "cinterforge.if.authored-solution.v1":
+        raise RuntimeError(f"Invalid authored Solution manifest: {manifest}")
+    relative = Path(str(data.get("source") or ""))
+    source = (project / relative).resolve()
+    if (relative.is_absolute() or ".." in relative.parts or not relative.parts
+            or not source.is_relative_to(project.resolve()) or not source.is_file()):
+        raise RuntimeError(f"Invalid or missing authored Solution command file: {manifest}: {relative}")
+    count = data.get("expected_commands")
+    score = data.get("expected_score")
+    seed = data.get("random_seed", 1)
+    markers = data.get("completion_markers", [])
+    if (type(count) is not int or count < 1 or type(score) is not int or score < 0
+            or type(seed) is not int or seed < 1 or not isinstance(markers, list)
+            or any(not isinstance(m, str) or not m.strip() for m in markers)
+            or (not markers and score == 0)):
+        raise RuntimeError(f"Invalid authored Solution completion contract: {manifest}")
+    if len(_commands_from_text(source.read_text(encoding="utf-8"))) != count:
+        raise RuntimeError(f"Authored Solution command count differs from manifest: {source}")
+    return SolutionTarget(
+        alias=alias, story_id=project.name, title=title,
+        source_url=(Path("Builds/InteractiveFiction/Projects") / project.name / relative).as_posix(),
+        expected_commands=count, expected_score=score, random_seed=seed,
+        expected_completion_markers=tuple(markers),
+    )
+
+
+def discover_solution_targets(repo_root: Path, *, selection: str | None = None) -> tuple[SolutionTarget, ...]:
+    """Join authored Project solutions and legacy replay policies to staged story membership."""
+    from cf.ifserver.data.story_registry import BY_STORY_ID
+    root = builds_root(repo_root) / "InteractiveFiction"
+    catalog = root / "Intermediates" / "ProductStaging" / STARTER_PAYLOAD_FOLDER / "interactive_fiction.json"
+    if not catalog.is_file():
+        raise RuntimeError(f"Staged story catalog missing: {catalog}; run Setup first")
+    payload = json.loads(catalog.read_text(encoding="utf-8"))
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError(f"Invalid staged story catalog: {catalog}")
+    legacy = {target.story_id: target for target in TARGETS}
+    discovered: dict[str, SolutionTarget] = {}
+    seen_ids: set[str] = set()
+    aliases: set[str] = set()
+    for row in rows:
+        sid = str(row.get("story_id") or "") if isinstance(row, dict) else ""
+        if not sid.startswith("STORY-") or Path(sid).name != sid or "\\" in sid or sid in seen_ids:
+            raise RuntimeError(f"Invalid or duplicate staged story identity: {sid!r}")
+        seen_ids.add(sid)
+        spec = BY_STORY_ID.get(sid)
+        alias = spec.alias if spec else str(row.get("alias") or sid).strip().casefold()
+        if selection is not None and selection.casefold() not in {alias, sid.casefold(), sid[6:].casefold()}:
+            continue
+        title = str(row.get("title") or (spec.title if spec else sid[6:].replace("-", " ")))
+        target = legacy.get(sid)
+        if target is None:
+            target = _authored_target(root / "Projects" / sid, alias=alias, title=title)
+        if target is not None:
+            if target.alias in aliases:
+                raise RuntimeError(f"Duplicate discovered Solution alias: {target.alias}")
+            aliases.add(target.alias)
+            discovered[sid] = target
+    # Preserve classic replay order and all existing fingerprint inputs.
+    ordered = [discovered.pop(target.story_id) for target in TARGETS if target.story_id in discovered]
+    return tuple(ordered + sorted(discovered.values(), key=lambda target: target.story_id.casefold()))
+
+
 def log(message: str) -> None:
     print(f"[interactive_fiction_solution] {message}", flush=True)
 
@@ -914,7 +987,19 @@ def _solution_source_text(repo_root: Path, target: SolutionTarget) -> str:
     """
     source = str(target.source_url or "").strip()
     if re.match(r"^https?://", source, flags=re.IGNORECASE):
-        return _download_text(source)
+        cache = builds_root(repo_root) / "InteractiveFiction" / "Downloads" / "Solutions" / (hashlib.sha256(source.encode()).hexdigest() + ".txt")
+        if os.environ.get("CINTERFORGE_IF_OFFLINE") == "1":
+            if not cache.is_file():
+                raise RuntimeError(f"Retained Solution source missing: {cache}; run Setup")
+            return cache.read_text(encoding="utf-8")
+        if cache.is_file():
+            return cache.read_text(encoding="utf-8")
+        contents = _download_text(source)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        temporary = cache.with_suffix(".pending")
+        temporary.write_text(contents, encoding="utf-8")
+        temporary.replace(cache)
+        return contents
     if not source:
         raise RuntimeError(f"{target.title}: Solution source is empty")
 
@@ -3570,6 +3655,14 @@ def target_for_story_id(story_id: str) -> SolutionTarget:
     for target in TARGETS:
         if target.story_id == wanted:
             return target
+    from cf.ifserver.data.project_paths import project_root_for_story_id
+    from cf.ifserver.data.story_registry import BY_STORY_ID
+    spec = BY_STORY_ID.get(wanted)
+    target = _authored_target(project_root_for_story_id(wanted),
+                              alias=spec.alias if spec else wanted.casefold(),
+                              title=spec.title if spec else wanted[6:].replace("-", " "))
+    if target is not None:
+        return target
     raise KeyError(f"no verified Solution target for story {wanted!r}")
 
 
@@ -4059,15 +4152,20 @@ def _verify_target(
         runtime_sha256=runtime_digest, random_seed=selected_seed,
     )
     metadata["verified_replay_relative_path"] = replay_trace_path.name
+    def artifact_relative(value):
+        path = Path(value).resolve()
+        if path.is_relative_to(repo_root):
+            return str(path.relative_to(repo_root))
+        return str(Path("Builds") / path.relative_to(builds_root(repo_root).resolve()))
     metadata["deterministic_atlas"] = {
-        "graph_relative_path": str(Path(atlas_report["atlas"]).relative_to(repo_root)),
+        "graph_relative_path": artifact_relative(atlas_report["atlas"]),
         "resolved_observations": int(atlas_report["resolved_observations"]),
         "unresolved_observations": int(atlas_report["unresolved_observations"]),
         "verified_transitions": int(atlas_report["verified_transitions"]),
-        "dungeon_map_relative_path": str(Path(atlas_report["dungeon_json"]).relative_to(repo_root)),
-        "dungeon_svg_relative_path": str(Path(atlas_report["dungeon_svg"]).relative_to(repo_root)),
-        "dungeon_gltf_relative_path": str(Path(atlas_report["dungeon_gltf"]).relative_to(repo_root)),
-        "current_gltf_relative_path": str(Path(atlas_report["current_gltf"]).relative_to(repo_root)),
+        "dungeon_map_relative_path": artifact_relative(atlas_report["dungeon_json"]),
+        "dungeon_svg_relative_path": artifact_relative(atlas_report["dungeon_svg"]),
+        "dungeon_gltf_relative_path": artifact_relative(atlas_report["dungeon_gltf"]),
+        "current_gltf_relative_path": artifact_relative(atlas_report["current_gltf"]),
     }
     (target_root / "solution.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     log(
@@ -4083,6 +4181,7 @@ def _verify_target(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Acquire and prove deterministic IF Solution command streams.")
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT_DEFAULT)
+    parser.add_argument("--prepare-sources", action="store_true", help="Setup: retain remote Solution sources without replaying them.")
     parser.add_argument("--force", action="store_true", help="Replay all selected Solution targets even when cached proofs are valid.")
     parser.add_argument(
         "--zmachine-backend", choices=("javascript", "bocfel"), default="javascript",
@@ -4091,7 +4190,6 @@ def main(argv: list[str] | None = None) -> int:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
         "--target",
-        choices=[target.alias for target in TARGETS],
         help=(
             "Validate only one story. This is intended for focused maintainer iteration "
             "after the staged runtime already exists; it does not perform a seed sweep."
@@ -4099,7 +4197,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     selection.add_argument(
         "--calibrate-seeds",
-        choices=[target.alias for target in TARGETS],
         help=(
             "Diagnostic only: restart the selected story across its declared seed candidates. "
             "Normal --update-data never performs this sweep."
@@ -4109,20 +4206,21 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = args.repo_root.expanduser().resolve()
     os.environ["CINTERFORGE_IF_ZMACHINE_BACKEND"] = args.zmachine_backend
-    calibration_target = next(
-        (target for target in TARGETS if target.alias == args.calibrate_seeds),
-        None,
-    )
-    selected_target = next(
-        (target for target in TARGETS if target.alias == args.target),
-        None,
-    )
-    if calibration_target is not None:
-        targets = (calibration_target,)
-    elif selected_target is not None:
-        targets = (selected_target,)
-    else:
-        targets = TARGETS
+    selection_value = args.calibrate_seeds or args.target
+    try:
+        targets = discover_solution_targets(repo_root, selection=selection_value)
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))
+    if selection_value and len(targets) != 1:
+        parser.error(f"No unique discovered Solution for {selection_value!r}")
+    if args.prepare_sources:
+        for target in targets:
+            if re.match(r"^https?://", target.source_url or "", flags=re.IGNORECASE):
+                _solution_source_text(repo_root, target)
+        log("Retained declared remote Solution sources")
+        return 0
+    calibration_target = targets[0] if args.calibrate_seeds else None
+    selected_target = targets[0] if args.target else None
     output_name = "SolutionSeedCalibration" if calibration_target is not None else "SolutionValidation"
     output_root = builds_root(repo_root) / "InteractiveFiction" / "Intermediates" / output_name
     staging = output_root.with_name(output_root.name + ".staging")

@@ -78,7 +78,8 @@ def editor_project_ids(*, ifplayer_root: Path | None = None) -> set[str]:
 
 
 def _ifplayer_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    from cf.ifserver.engine.build_layout import if_browser_code_root
+    return if_browser_code_root() / "IFPlayer"
 
 
 def _display_name(story_id: str) -> str:
@@ -126,7 +127,8 @@ def sync_authored_thumbnails(*, ifplayer_root: Path | None = None) -> list[Path]
     """Refresh Project launcher thumbnails from the newest Agatha-authored Pack art."""
     root = Path(ifplayer_root or _ifplayer_root()).resolve()
     project_root = _project_story_root(ifplayer_root)
-    repo = root.parents[2]
+    from cf.io.CinterIO import cinterforgeWorkspaceRootPath
+    repo = cinterforgeWorkspaceRootPath()
     assistant_pack_roots = _agatha_pack_roots(repo)
     if not assistant_pack_roots:
         print(f"[ifplayer] Agatha thumbnail source not found under {repo} or {repo.parent}", flush=True)

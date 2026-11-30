@@ -13,7 +13,9 @@ SERVER=Path(__file__).resolve().parents[4]
 REPO=SERVER.parent
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
-EXTENSION=REPO/'CinterForgeWebApp'/'static'/'Code'/'IFPlayer'/'Authoring'/'codeoss_extension'/'extension.js'
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
+EXTENSION=if_browser_code_root(REPO)/'IFPlayer'/'Authoring'/'codeoss_extension'/'extension.js'
 HARNESS=Path(__file__).with_name('codeoss_extension_acceptance.js')
 def _compile(body:dict)->dict:
     return {'compiled':True,'artifact':'story.zblorb','diagnostics':[{'path':str(body.get('path') or '/story.ni'),'line':2,'column':3,'message':'fixture diagnostic'}]}

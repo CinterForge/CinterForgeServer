@@ -1,7 +1,7 @@
 """Build and stage the pinned Code - OSS browser workbench for CinterForge.
 
 Only the maintainer ``--update-data`` producer path may acquire/build upstream
-Code - OSS. Consumer machines receive ``Builds/InteractiveFiction/CodeOSS/Web`` through the shared
+Code - OSS. Consumer machines receive ``Builds/InteractiveFiction/IFPlayerCodeOSS/Web`` through the shared
 third-party-web-tool package and never require Git, Node, npm, or node_modules.
 """
 from __future__ import annotations
@@ -36,6 +36,8 @@ CODEOSS_BUILD_CACHE_SCHEMA = "cinterforge.codeoss-build-cache.v9"
 CODEOSS_TEST_WEB_VERSION = "0.0.81"
 
 
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
 def _log(message: str) -> None:
     print(f"[codeoss] {message}", flush=True)
 
@@ -58,7 +60,7 @@ def codeoss_build_root(repo_root: Path | None = None) -> Path:
     from cf.io.CinterFileIO import cinterforgeInstallStorageRootPath
 
     storage_root = Path(cinterforgeInstallStorageRootPath()).expanduser().resolve()
-    return storage_root / "InteractiveFiction" / "CodeOSS"
+    return storage_root / "InteractiveFiction" / "IFPlayerCodeOSS"
 
 
 def codeoss_web_root(repo_root: Path | None = None) -> Path:
@@ -160,9 +162,12 @@ def _sync_checkout(source: Path, *, refresh: bool, ref: str) -> str:
         raise RuntimeError("Code - OSS maintainer setup requires git")
     if not (source / ".git").is_dir():
         if source.exists():
-            shutil.rmtree(source)
+            raise RuntimeError(f"IFPlayer Code - OSS source exists without Git metadata; preserving {source}")
         source.parent.mkdir(parents=True, exist_ok=True)
         _run_checked([git, "clone", "--filter=blob:none", "--no-checkout", CODEOSS_REPOSITORY, str(source)])
+    origin = run_process([git, "config", "--get", "remote.origin.url"], cwd=str(source), capture_output=True, text=True, timeout=15)
+    if origin.returncode or origin.stdout.strip() != CODEOSS_REPOSITORY:
+        raise RuntimeError(f"IFPlayer Code - OSS source has a different owner; preserving {source}")
     if refresh:
         _run_checked([git, "fetch", "origin", ref, "--depth", "1"], cwd=source)
     _run_checked([git, "checkout", "--detach", ref], cwd=source)
@@ -373,7 +378,7 @@ def _download(url: str, destination: Path) -> None:
 def _ensure_pinned_node(source: Path, root: Path) -> tuple[Path, Path, str]:
     """Return the exact Node/npm toolchain pinned by upstream Code - OSS.
 
-    This is a maintainer-only build dependency stored under Builds/InteractiveFiction/CodeOSS; it is
+    This is a maintainer-only build dependency stored under Builds/InteractiveFiction/IFPlayerCodeOSS; it is
     deliberately not part of the distributed Web runtime.
     """
     version = _required_node_version(source)
@@ -863,7 +868,7 @@ def _ensure_extension_nls_files(web: Path) -> int:
 
 def _stage_cinterforge_extension(web: Path) -> None:
     """Refresh the CinterForge-owned extension without rebuilding upstream Code - OSS."""
-    extension_source = _project_root() / "CinterForgeWebApp" / "static" / "Code" / "IFPlayer" / "Authoring" / "codeoss_extension"
+    extension_source = if_browser_code_root(_project_root()) / "IFPlayer" / "Authoring" / "codeoss_extension"
     extension_target = web / "extensions" / "cinterforge-if"
     if not (extension_source / "package.json").is_file() or not (extension_source / "extension.js").is_file():
         raise RuntimeError(f"CinterForge Code - OSS extension is incomplete: {extension_source}")
@@ -1568,6 +1573,95 @@ def _stage_web(source: Path, web: Path) -> None:
         raise
 
 
+def _matches_ifplayer_web(root: Path, repo: Path, ref: str) -> dict[str, Any] | None:
+    """Accept an existing, matching legacy browser artifact without rebuilding it."""
+    try:
+        manifest = json.loads((root / "codeoss.json").read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or any(manifest.get(key) != value for key, value in {
+            "schema": CODEOSS_SCHEMA, "repository": CODEOSS_REPOSITORY,
+            "ref": ref, "commit": ref,
+        }.items()):
+            return None
+        web = root / "Web"
+        validate_codeoss_web(web)
+        _validate_required_browser_extensions(web)
+        from cf.build_cinterforge.runtime.third_party_web_tools import _validate_tool_root
+        _validate_tool_root(root, "CodeOSS")
+        authored = if_browser_code_root(repo) / "IFPlayer/Authoring/codeoss_extension"
+        staged = web / "extensions/cinterforge-if"
+        if not (authored / "package.json").is_file() or not (authored / "extension.js").is_file():
+            return None
+        for item in authored.rglob("*"):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(authored)
+            if any(part in {"__pycache__", ".DS_Store"} for part in rel.parts) or item.name.startswith("._"):
+                continue
+            target = staged / rel
+            if rel.as_posix() == "package.json":
+                expected = json.loads(item.read_text(encoding="utf-8"))
+                expected["browser"] = "./extension.bundle.js"
+                if expected != json.loads(target.read_text(encoding="utf-8")):
+                    return None
+            elif not target.is_file() or item.read_bytes() != target.read_bytes():
+                return None
+        if not (staged / "extension.bundle.js").is_file():
+            return None
+        return manifest
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+
+
+def _restore_ifplayer_web(repo: Path, root: Path, ref: str) -> dict[str, Any] | None:
+    """Reuse finished old IFPlayer outputs only; never modify Terminal's CodeOSS."""
+    existing = _matches_ifplayer_web(root, repo, ref)
+    if existing is not None:
+        return existing
+    legacy = root.with_name("CodeOSS")
+    from cf.build_cinterforge.runtime.third_party_web_tools import archive_name, _safe_extract
+    name = archive_name("CodeOSS")
+    builds = root.parent.parent
+    archives = (
+        root.parent / "Intermediates/Publish/ThirdPartyWebTools" / name,
+        builds / "Intermediates/Publish/ThirdPartyWebTools/CodeOSS" / name,
+        builds / "Intermediates/Download/ThirdPartyWebTools/CodeOSS" / name,
+    )
+    # Only a matching old IFPlayer manifest is eligible. Terminal's newer fork
+    # is deliberately not a source for this different historical adapter.
+    if _matches_ifplayer_web(legacy, repo, ref) is not None:
+        candidate = legacy
+    else:
+        candidate = None
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ifplayer-codeoss-", dir=root.parent) as tmp:
+        staging = Path(tmp)
+        if candidate is None:
+            for archive in archives:
+                if not archive.is_file():
+                    continue
+                try:
+                    unpacked = staging / str(archives.index(archive))
+                    _safe_extract(archive, unpacked)
+                    source = unpacked / "CodeOSS"
+                    if _matches_ifplayer_web(source, repo, ref) is not None:
+                        candidate = source
+                        break
+                except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+                    _log(f"cannot reuse cached IFPlayer package {archive}: {exc}")
+        if candidate is None:
+            return None
+        from cf.build_cinterforge.runtime.third_party_web_tools import _replace_directory
+        _replace_directory(candidate / "Web", root / "Web")
+        shutil.copy2(candidate / "codeoss.json", root / "codeoss.json")
+        manifest = _matches_ifplayer_web(root, repo, ref)
+        if manifest is None:
+            raise RuntimeError(f"Restored IFPlayer Code - OSS runtime failed validation: {root}")
+        manifest["web"] = str(root / "Web")
+        (root / "codeoss.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _log(f"reused matching legacy IFPlayer browser runtime from {candidate}")
+        return manifest
+
+
 def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, force: bool = False) -> dict[str, Any]:
     """Ensure the staged Code - OSS web runtime exists.
 
@@ -1592,6 +1686,11 @@ def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, forc
     ref = str(os.environ.get("CINTERFORGE_CODEOSS_REF") or CODEOSS_REF).strip() or CODEOSS_REF
     source = root / "Source"
     root.mkdir(parents=True, exist_ok=True)
+    if not force and not source.exists():
+        restored = _restore_ifplayer_web(repo, root, ref)
+        if restored is not None:
+            _log(f"validated cached IFPlayer browser runtime={web}; no upstream build")
+            return restored
     _log(f"maintainer build ref={ref} source={source} web={web}")
     commit = _sync_checkout(source, refresh=True, ref=ref)
     _patch_cinterforge_bootstrap_provider(source)
@@ -1678,7 +1777,15 @@ def ensure_codeoss_test_node(repo_root: Path | None = None) -> Path:
     root = codeoss_build_root(repo)
     source = root / "Source"
     if not source.is_dir():
-        raise RuntimeError(f"Code - OSS source checkout is required before acceptance: {source}")
+        # The deterministic bridge harness needs Node, not the upstream build
+        # checkout. A verified finished browser artifact can be accepted with
+        # the native Node already installed by the maintainer.
+        if _matches_ifplayer_web(root, repo, str(os.environ.get("CINTERFORGE_CODEOSS_REF") or CODEOSS_REF).strip() or CODEOSS_REF) is not None:
+            existing_node = shutil.which("node")
+            if existing_node:
+                _log(f"using existing Node for cached IFPlayer bridge acceptance: {existing_node}")
+                return Path(existing_node).resolve()
+        raise RuntimeError(f"Code - OSS acceptance needs native Node (or CINTERFORGE_CODEOSS_TEST_NODE) for the verified browser runtime: {root}")
     node, _npm_cli, _version = _ensure_pinned_node(source, root)
     return node
 

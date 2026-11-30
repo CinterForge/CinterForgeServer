@@ -1,0 +1,815 @@
+{
+  "schema": "cinterforge.if.settings.v3",
+  "documentation": {
+    "purpose": "Authoritative IFPlayer settings domain. ifplayer_settings.json owns presentation/runtime policy and all default physical keyboard/mouse bindings. The settings directory is copied intact into staged/runtime IFPlayer content.",
+    "paths": "Keep asset paths relative to the staged STORY viewer; never store machine-specific absolute paths.",
+    "agents": "Controls presentation order and portrait references for Player, Agatha, and the specialist agents.",
+    "map_categories": "Defines the first row of Map palette tabs.",
+    "map_context_controls": "Maps each first-row category to the controls shown in the second row.",
+    "defaults": "default_theme, default_stage, default_agent, and default_map_category select initial UI state only.",
+    "strings": "Dictionary for viewer-owned UI strings added by the Interactive Fiction presentation.",
+    "rpg": "RPG host policy. allow_pointer_lock_embedded controls whether OpenRPGTools may capture the mouse when IFPlayer is embedded inside CinterForge; standalone browser IFPlayer is unchanged.",
+    "input": "input.modes is the sole default physical key/mouse binding table. CIFPlayerInput is the only browser gameplay-input owner; browser/user overrides are applied by CIFPlayerInput only.",
+    "runtime": "runtime defines the shared Starter Pack/source layout and validation rules used by launcher, build/update-data, setup, and packaged runtime."
+  },
+  "default_theme": "dark",
+  "default_stage": "session",
+  "default_agent": "Player",
+  "agents": [
+    {
+      "name": "Player",
+      "portrait": "./agent_player.png"
+    },
+    {
+      "name": "Agatha",
+      "portrait": "./agent_agatha.png"
+    },
+    {
+      "name": "Perot",
+      "portrait": "./agent_perot.png"
+    },
+    {
+      "name": "Holmes",
+      "portrait": "./agent_holmes.png"
+    },
+    {
+      "name": "Watson",
+      "portrait": "./agent_watson.png"
+    }
+  ],
+  "map_categories": [
+    {
+      "key": "floors",
+      "label": "Floors"
+    },
+    {
+      "key": "3d",
+      "label": "3D"
+    },
+    {
+      "key": "agents",
+      "label": "Agents"
+    },
+    {
+      "key": "complications",
+      "label": "Complications"
+    }
+  ],
+  "map_context_controls": {
+    "floors": [
+      "map-section-buttons",
+      "map-floor-authoring-control",
+      "map-shell-axis",
+      "map-shell-slice-wrap",
+      "map-shell-flip",
+      "map-floor-offset-control",
+      "map-floor-scale-x-control",
+      "map-floor-scale-z-control"
+    ],
+    "3d": [
+      "map-floor-spacing-control",
+      "map-shell-axis",
+      "map-shell-slice-wrap",
+      "map-shell-flip",
+      "map-terrain-transform",
+      "map-build-blocks",
+      "map-build-inventory"
+    ],
+    "agents": [
+      "map-mode-player",
+      "map-mode-agatha",
+      "map-mode-perot",
+      "map-mode-holmes",
+      "map-mode-watson"
+    ],
+    "complications": [
+      "map-room-labels",
+      "map-character-labels",
+      "map-agent-floor",
+      "map-checkerboards",
+      "map-connections"
+    ]
+  },
+  "default_map_category": "3d",
+  "strings": {
+    "run_time_label": "Time",
+    "solution_panel_label": "Solution",
+    "solution_empty": "No preloaded solution. Agents must discover it.",
+    "solutions_loaded_label": "Solutions loaded",
+    "solution_requires_label": "Requires",
+    "solution_at_label": "At",
+    "solution_when_label": "When",
+    "solution_do_label": "Do",
+    "puzzle_actuation": "Use a Control",
+    "puzzle_banking": "Store Things",
+    "puzzle_break_barrier": "Break Through",
+    "puzzle_capture": "Catch Something",
+    "puzzle_climb": "Climb Up",
+    "puzzle_consumption": "Eat or Drink to Change",
+    "puzzle_containment": "Put Something Inside",
+    "puzzle_creature_blocker": "Get Past a Creature",
+    "puzzle_darkness": "Need Light",
+    "puzzle_dig": "Dig Something Up",
+    "puzzle_environment_change": "Change the Area",
+    "puzzle_exchange": "Trade Something",
+    "puzzle_explosive": "Set Off an Explosion",
+    "puzzle_force_open": "Force It Open",
+    "puzzle_growth": "Grow Something",
+    "puzzle_helper_command": "Tell a Helper What to Do",
+    "puzzle_ignition": "Light Something",
+    "puzzle_liquid_transport": "Carry Liquid",
+    "puzzle_lock": "Unlock Something",
+    "puzzle_lubrication": "Unstick Something",
+    "puzzle_magic_word": "Say a Magic Word",
+    "puzzle_pacify": "Calm a Creature",
+    "puzzle_payment": "Pay Someone",
+    "puzzle_placement": "Put It in the Right Place",
+    "puzzle_pressure": "Pump Something Up",
+    "puzzle_protection": "Protect Yourself",
+    "puzzle_reading": "Read and Learn",
+    "puzzle_retrieval": "Get Something Out",
+    "puzzle_reveal": "Find Something Hidden",
+    "puzzle_ritual": "Do the Steps in Order",
+    "puzzle_state_machine": "Set the Controls",
+    "puzzle_tether": "Tie Something Down",
+    "puzzle_transformation": "Change Something",
+    "puzzle_transport": "Use Transportation",
+    "puzzle_type_discovery": "Find Things",
+    "puzzle_type_traversal": "Get There",
+    "puzzle_type_access": "Get Through",
+    "puzzle_type_light": "Need Light",
+    "puzzle_type_power": "Turn It On",
+    "puzzle_type_acquisition": "Get Something",
+    "puzzle_type_containment": "Put / Carry Things",
+    "puzzle_type_exchange_value": "Trade / Pay",
+    "puzzle_type_character": "Deal With Someone",
+    "puzzle_type_device": "Use Something",
+    "puzzle_type_resource": "Use Supplies",
+    "puzzle_type_transformation": "Change Something",
+    "puzzle_type_combat_hazard": "Fight / Danger",
+    "puzzle_type_information": "Learn Something",
+    "puzzle_type_sequence_state": "Do Things in Order",
+    "puzzle_type_general": "Other Puzzle",
+    "puzzle_group_discovery": "Find Something",
+    "puzzle_group_access": "Get Through",
+    "puzzle_group_darkness": "Need Light",
+    "puzzle_group_prerequisite": "Need Something First",
+    "puzzle_group_character": "Someone's in the Way",
+    "puzzle_group_hazard": "Danger / Obstacle",
+    "puzzle_group_conditional": "Special Way Through",
+    "puzzle_group_navigation": "Find the Way",
+    "puzzle_group_other": "Other Puzzle",
+    "puzzle_guarded_item": "Get a Guarded Item",
+    "run_mode_play": "Play",
+    "run_mode_solve": "Solve",
+    "run_mode_play_title": "Play the verified solution from the beginning",
+    "run_mode_solve_title": "Let Agatha and the specialists solve autonomously",
+    "run_mode_play_status": "PLAY",
+    "run_mode_solve_status": "SOLVE",
+    "player_welcome": "Welcome to CinterForge Interactive Fiction Player. You have loaded \u201c{story}\u201d.",
+    "run_mode_pause": "Pause",
+    "active_game_title": "Active Interactive Fiction game",
+    "room_browser_loading": "Rooms",
+    "room_browser_unavailable": "Unified spatial map unavailable",
+    "room_browser_title": "Room Browser",
+    "canonical_room_id": "Canonical room ID",
+    "game_label": "Game",
+    "world_xyz_label": "World",
+    "group_label": "Group",
+    "game_cca_agent": "CCA \u2014 Agatha",
+    "game_zork1_agent": "Zork I \u2014 Holmes",
+    "game_zork2_agent": "Zork II \u2014 Perot",
+    "game_zork3_agent": "Zork III \u2014 Watson",
+    "active_game_status": "Active",
+    "spatial_edit_failed": "Spatial edit failed",
+    "new_group_button": "+ Group",
+    "new_group_prompt": "New spatial group name",
+    "create_group_title": "Create Group",
+    "group_name_label": "Group Name",
+    "group_selection_none": "No rooms currently selected",
+    "group_selection_count": "Current selection: {count} {noun} selected",
+    "cancel_button": "Cancel",
+    "create_group_empty_button": "Create Group",
+    "create_group_selected_button": "Create Group with Selected",
+    "groups_label": "Groups",
+    "room_camera_button": "Camera",
+    "room_camera_status": "Room camera",
+    "room_camera_failed": "Room camera unavailable",
+    "world_editor_title": "CinterForge IF World Editor",
+    "save_world_button": "Save",
+    "world_category_label": "Category",
+    "world_category_title": "Assign category",
+    "save_world_saved": "World saved",
+    "save_world_failed": "Save World failed",
+    "save_world_dirty": "Unsaved world changes",
+    "spatial_grid_mode": "Grid",
+    "spatial_fine_mode": "Fine Tune",
+    "grid_x_label": "Grid X",
+    "grid_floor_label": "Floor",
+    "grid_z_label": "Grid Z",
+    "grid_xyz_label": "Grid",
+    "spatial_collision": "Grid box occupied by",
+    "reset_room_loaded_button": "Reset to Loaded",
+    "reset_room_loaded_title": "Restore this room to its position when map.json was loaded, preserving current group offsets.",
+    "reset_room_loaded_status": "Room reset to loaded position",
+    "reset_room_canonical_button": "Reset to Canonical",
+    "reset_room_canonical_title": "Restore this room to its generated canonical position, preserving current group offsets.",
+    "reset_room_canonical_status": "Room reset to canonical position",
+    "grid_position_label": "Grid Position",
+    "grid_x_minus": "X \u2212",
+    "grid_x_plus": "X +",
+    "grid_z_minus": "Z \u2212",
+    "grid_z_plus": "Z +",
+    "grid_floor_up": "Floor \u2191",
+    "grid_floor_down": "Floor \u2193",
+    "grid_x_minus_title": "Move one checker square in negative X",
+    "grid_x_plus_title": "Move one checker square in positive X",
+    "grid_z_minus_title": "Move one checker square in negative Z",
+    "grid_z_plus_title": "Move one checker square in positive Z",
+    "grid_floor_up_title": "Move up one shared floor",
+    "grid_floor_down_title": "Move down one shared floor",
+    "editable_grid_label": "Editable Grid",
+    "editable_world_label": "Editable World",
+    "canonical_button": "Canonical",
+    "reset_button": "Reset",
+    "snap_button": "Snap",
+    "tune_button": "Tune",
+    "snap_room_title": "Snap this room to the nearest checker grid box.",
+    "tune_room_title": "Edit raw world-space coordinates.",
+    "grid_floor_y_up": "Floor (Y) \u2191",
+    "grid_floor_y_down": "Floor (Y) \u2193",
+    "floors_label": "Floors",
+    "rooms_label": "Rooms",
+    "all_group_name": "ALL",
+    "delete_group_button": "Delete Group",
+    "delete_group_confirm": "Delete this group? Rooms and their contents will be kept.",
+    "delete_group_status": "Group deleted; rooms and contents kept.",
+    "map_floor_spacing_label": "Floor Spacing",
+    "map_floor_spacing_title": "Scale vertical spacing upward between floors",
+    "quit_button": "Quit",
+    "quit_title": "Shut down IFPlayer and close this window",
+    "quit_status": "Shutting down IFPlayer\u2026",
+    "quit_failed": "Quit failed",
+    "objaverse_tab": "Objaverse \u00b7 F4",
+    "objaverse_title": "Objaverse",
+    "objaverse_index_status": "Local CC0 / CC-BY index",
+    "objaverse_search_placeholder": "Search 3D assets\u2026",
+    "objaverse_search_button": "Search",
+    "objaverse_searching": "Searching local index for \u201c{query}\u201d\u2026",
+    "objaverse_results_status": "{count} results \u00b7 local CC0 / CC-BY index",
+    "objaverse_index_unavailable": "Objaverse index unavailable",
+    "objaverse_searching_row": "Searching\u2026",
+    "objaverse_empty": "No matching CC0 / CC-BY assets.",
+    "objaverse_no_thumbnail": "No thumbnail",
+    "objaverse_unknown_creator": "Unknown",
+    "objaverse_preview": "Preview 3D",
+    "objaverse_3d_unavailable": "3D unavailable",
+    "objaverse_download": "Download",
+    "objaverse_not_downloadable": "Not downloadable",
+    "objaverse_source": "Source",
+    "objaverse_ready": "Ready",
+    "objaverse_downloading": "Downloading\u2026",
+    "objaverse_preparing_preview": "Preparing 3D preview\u2026",
+    "objaverse_preview_ready": "Interactive 3D preview ready",
+    "objaverse_failed": "Failed: {error}",
+    "objaverse_faces": "Faces",
+    "objaverse_vertices": "Vertices",
+    "objaverse_animations": "Anim",
+    "objaverse_likes": "Likes",
+    "asset_library_tab": "Assets \u00b7 F3",
+    "asset_library_title": "Asset Library",
+    "asset_objaverse_tab": "Objaverse",
+    "asset_images_tab": "PD12M",
+    "asset_animations_tab": "Mixamo",
+    "asset_images_status": "PD12M public-domain / CC0 image index",
+    "asset_images_placeholder": "Search PD12M images\u2026",
+    "asset_animations_status": "Mixamo animation index",
+    "asset_animations_placeholder": "Search Mixamo animations\u2026",
+    "asset_searching": "Searching local index for \u201c{query}\u201d\u2026",
+    "asset_results_status": "{count} {kind} results \u00b7 local index",
+    "asset_index_unavailable": "Asset index unavailable",
+    "asset_images_empty": "No matching images.",
+    "asset_animations_empty": "No matching animations.",
+    "asset_character_picker_label": "Character",
+    "asset_character_picker_unavailable": "Characters unavailable",
+    "asset_animation_preview": "Preview",
+    "asset_animation_download_fbx": "Download FBX",
+    "rpg_tab": "Play \u00b7 F5",
+    "rpg_title": "RPG",
+    "rpg_mode_build": "Build",
+    "rpg_mode_combat": "Combat",
+    "rpg_mode_play": "Play",
+    "rpg_status_embedded": "Embedded upstream runtime",
+    "rpg_status_loading_scene": "Loading {mode} scene\u2026",
+    "rpg_status_ready": "{mode} ready",
+    "rpg_status_error": "RPG error: {error}",
+    "input_tab": "Input \u00b7 F6",
+    "input_title": "Input",
+    "input_subtitle": "Configure IFPlayer keyboard and mouse actions. Changes are saved locally.",
+    "input_reset_all": "Reset All",
+    "input_reset_mode": "Reset",
+    "input_action": "Action",
+    "input_keyboard": "Keyboard",
+    "input_mouse": "Mouse",
+    "input_rpg_command": "RPG",
+    "input_unbound": "Unbound",
+    "input_press_key": "Press a key\u2026",
+    "input_mouse_none": "None",
+    "input_mouse_left": "Left Click",
+    "input_mouse_middle": "Middle Click",
+    "input_mouse_right": "Right Click",
+    "input_mouse_drag_left": "Left Drag",
+    "input_mouse_drag_middle": "Middle Drag",
+    "input_mouse_drag_right": "Right Drag",
+    "input_mouse_wheel": "Wheel",
+    "input_navigation": "Navigation",
+    "input_mode_fly": "Fly",
+    "input_mode_walk": "Walk",
+    "input_mode_fly_desc": "Minecraft Creative-style free flight",
+    "input_mode_walk_desc": "Minecraft Survival-style walking + RPG actions",
+    "input_action_forward": "Forward",
+    "input_action_backward": "Backward",
+    "input_action_left": "Strafe Left",
+    "input_action_right": "Strafe Right",
+    "input_action_look": "Look",
+    "input_action_jump": "Jump",
+    "input_action_sprint": "Sprint",
+    "input_action_roll": "Roll / Dodge",
+    "input_action_attack_combo": "Attack / Combo",
+    "input_action_heavy_attack": "Heavy Attack",
+    "input_action_interact": "Interact / Use",
+    "input_action_place_structure": "Place / Remove Structure",
+    "player_autosave_unavailable": "Player autosave unavailable",
+    "interactive_fiction_title": "CinterForge Interactive Fiction",
+    "game_cca_title": "Colossal Cave Adventure",
+    "game_zork1_title": "Zork I: The Great Underground Empire",
+    "game_zork2_title": "Zork II: The Wizard of Frobozz",
+    "game_zork3_title": "Zork III: The Dungeon Master",
+    "session_display_profile_label": "Look",
+    "session_display_profile_modern": "Modern",
+    "session_display_profile_apple_ii": "Apple II",
+    "session_display_profile_commodore_pet": "Commodore PET",
+    "session_display_profile_commodore_vic20": "Commodore VIC-20",
+    "session_display_profile_commodore_64": "Commodore 64",
+    "session_display_profile_atari_400_800": "Atari 400/800",
+    "session_display_profile_zx_spectrum": "ZX Spectrum",
+    "session_display_profile_bbc_micro": "BBC Micro",
+    "session_display_profile_msx1": "MSX1",
+    "session_display_profile_amstrad_cpc": "Amstrad CPC",
+    "session_display_profile_ibm_pc_cga": "IBM PC with CGA",
+    "session_display_profile_ibm_pc_ega": "IBM PC with EGA",
+    "session_display_profile_ibm_pc_vga": "IBM PC with VGA",
+    "session_display_profile_vt100_terminal": "DEC VT100 Terminal",
+    "session_display_profile_unix_ansi_terminal": "Unix ANSI Terminal",
+    "session_display_profile_macintosh_128k": "Macintosh 128K",
+    "session_display_profile_atari_st": "Atari ST",
+    "session_display_profile_amiga_ocs": "Amiga OCS",
+    "session_display_profile_trs_80": "TRS-80",
+    "run_mode_follow": "Follow",
+    "run_mode_lead": "Lead",
+    "run_mode_follow_title": "Player leads; click to let {agent} lead",
+    "run_mode_lead_title": "{agent} is leading; click to return control to Player",
+    "run_mode_follow_status": "Player leads; {agent} follows.",
+    "run_mode_lead_status": "{agent} leads; Player follows.",
+    "player_new_game": "New Game",
+    "player_new_game_status": "New Player game started",
+    "player_new_game_failed": "New Player game failed",
+    "all_mode_transition_status": "Entering {story} with {agent} leading.",
+    "all_mode_transition_back_status": "Returning to {story}; {agent} resumes the lead.",
+    "all_mode_new_game_status": "New unified game started; all four Player/agent sessions reset and synchronized.",
+    "all_mode_new_game_failed": "New unified game failed",
+    "all_mode_total_score_label": "Score",
+    "all_mode_total_rooms_label": "Rooms",
+    "all_mode_total_objects_label": "Objects",
+    "all_mode_total_label": "All Games",
+    "player_sync_synced": "Synced",
+    "player_sync_reattaching": "Reattaching",
+    "player_sync_catching_up": "Catching Up",
+    "player_sync_title": "Cinter \u00b7 {status}",
+    "asset_saved_tab": "Saved",
+    "asset_sync_button": "Sync",
+    "asset_saved_images": "Images",
+    "asset_saved_objects": "Objects",
+    "asset_saved_animated": "Animated",
+    "asset_saved_mixamo": "Mixamo",
+    "asset_saved_fixed": "Fixed",
+    "asset_saved_status": "Saved Assets",
+    "asset_saved_placeholder": "Saved Assets",
+    "asset_saved_loading": "Loading saved assets\u2026",
+    "asset_saved_count": "{count} saved asset folders",
+    "asset_saved_empty": "No saved assets in this category.",
+    "asset_default_animation_none": "Default animation\u2026",
+    "asset_test_mixamo": "Test",
+    "asset_delete": "Delete",
+    "asset_syncing": "Syncing official assets\u2026",
+    "asset_sync_complete": "Asset sync complete.",
+    "asset_sync_failed": "Sync failed: {error}",
+    "asset_promoted": "Promoted to Mixamo.",
+    "asset_test_requires_animation": "Save a Mixamo animation first so the rig can be tested.",
+    "asset_test_running": "Testing Mixamo retarget\u2026",
+    "asset_test_failed": "Mixamo test failed: {error}",
+    "asset_mixamo_animations": "Animations",
+    "asset_mixamo_characters": "Characters",
+    "asset_characters_status": "Mixamo character index",
+    "asset_characters_placeholder": "Search Mixamo characters\u2026",
+    "asset_characters_empty": "No matching characters.",
+    "asset_animation_picker_label": "Animation",
+    "asset_animation_picker_unavailable": "Animations unavailable",
+    "asset_character_preview": "Preview",
+    "asset_character_save": "Save",
+    "asset_character_default_animation": "Default animation: {animation}",
+    "asset_character_saving": "Saving Mixamo character\u2026",
+    "asset_character_saving_animation": "Saving default animation\u2026",
+    "asset_character_saved": "Character saved to CinterForge Cloud Assets.",
+    "asset_character_preview_tpose": "T-pose preview",
+    "asset_character_preview_frame0": "Default animation \u00b7 frame 0",
+    "asset_attribution_label": "Attribution",
+    "asset_attribution_unknown": "Not supplied by provider",
+    "asset_license_link": "License",
+    "asset_mixamo_character_byline": "Mixamo \u00b7 character",
+    "asset_character_id_missing": "Mixamo character id is missing.",
+    "asset_animation_category_label": "Category",
+    "asset_animation_category_all": "All",
+    "asset_animation_category_idle": "Idle & Poses",
+    "asset_animation_category_locomotion": "Locomotion",
+    "asset_animation_category_combat": "Combat",
+    "asset_animation_category_actions": "Actions & Gestures",
+    "asset_animation_category_dance": "Dance",
+    "asset_animation_category_sports": "Sports",
+    "asset_animation_category_other": "Other"
+  },
+  "asset_objaverse_tab": "Objaverse",
+  "asset_3d_status": "Objaverse 3D index",
+  "asset_3d_placeholder": "Search Objaverse 3D assets\u2026",
+  "asset_animation_character_required": "Select a Mixamo character first.",
+  "asset_animation_preparing": "Preparing animation preview\u2026",
+  "asset_animation_retarget_failed": "Animation bones did not match the selected character rig.",
+  "asset_animation_preview_ready": "Playing on selected character",
+  "asset_animation_download_rpg": "GLB",
+  "asset_animation_preview_required": "Preview could not be prepared for RPG export.",
+  "asset_animation_exporting_rpg": "Building RPG GLB\u2026",
+  "asset_animation_rpg_ready": "RPG GLB downloaded \u00b7 character + animation",
+  "asset_animation_fullview_status": "Full view \u00b7 double-click or Esc to return",
+  "rpg": {
+    "allow_pointer_lock_embedded": false
+  },
+  "input": {
+    "default_map_mode": "orbit",
+    "default_rpg_mode": "walk",
+    "modes": {
+      "walk": {
+        "forward": {
+          "key": "KeyW",
+          "mouse": "none"
+        },
+        "backward": {
+          "key": "KeyS",
+          "mouse": "none"
+        },
+        "left": {
+          "key": "KeyA",
+          "mouse": "none"
+        },
+        "right": {
+          "key": "KeyD",
+          "mouse": "none"
+        },
+        "jump": {
+          "key": "Space",
+          "mouse": "none"
+        },
+        "sprint": {
+          "key": "",
+          "mouse": "none"
+        },
+        "use": {
+          "key": "ShiftLeft",
+          "mouse": "none"
+        },
+        "sneak": {
+          "key": "KeyU",
+          "mouse": "none"
+        },
+        "look_left": {
+          "key": "ArrowLeft",
+          "mouse": "none"
+        },
+        "look_right": {
+          "key": "ArrowRight",
+          "mouse": "none"
+        },
+        "look_up": {
+          "key": "ArrowUp",
+          "mouse": "none"
+        },
+        "look_down": {
+          "key": "ArrowDown",
+          "mouse": "none"
+        },
+        "primary_action": {
+          "key": "",
+          "mouse": "left"
+        },
+        "secondary_action": {
+          "key": "",
+          "mouse": "right"
+        },
+        "pick": {
+          "key": "KeyV",
+          "mouse": "middle"
+        },
+        "hotbar_1": {
+          "key": "Digit1",
+          "mouse": "none"
+        },
+        "hotbar_2": {
+          "key": "Digit2",
+          "mouse": "none"
+        },
+        "hotbar_3": {
+          "key": "Digit3",
+          "mouse": "none"
+        },
+        "hotbar_4": {
+          "key": "Digit4",
+          "mouse": "none"
+        },
+        "hotbar_5": {
+          "key": "Digit5",
+          "mouse": "none"
+        },
+        "hotbar_6": {
+          "key": "Digit6",
+          "mouse": "none"
+        },
+        "hotbar_7": {
+          "key": "Digit7",
+          "mouse": "none"
+        },
+        "hotbar_8": {
+          "key": "Digit8",
+          "mouse": "none"
+        },
+        "hotbar_9": {
+          "key": "Digit9",
+          "mouse": "none"
+        },
+        "hotbar_0": {
+          "key": "Digit0",
+          "mouse": "none"
+        },
+        "cycle_hotbar": {
+          "key": "",
+          "mouse": "wheel"
+        },
+        "cycle_hotbar_mode": {
+          "key": "Backquote",
+          "mouse": "none"
+        },
+        "inventory": {
+          "key": "KeyE",
+          "mouse": "none"
+        },
+        "time_back_hour": {
+          "key": "BracketLeft",
+          "mouse": "none"
+        },
+        "time_forward_hour": {
+          "key": "BracketRight",
+          "mouse": "none"
+        },
+        "drop": {
+          "key": "KeyQ",
+          "mouse": "none"
+        },
+        "offhand": {
+          "key": "KeyF",
+          "mouse": "none"
+        },
+        "roll": {
+          "key": "KeyR",
+          "mouse": "none"
+        },
+        "slide": {
+          "key": "KeyX",
+          "mouse": "none"
+        },
+        "toggle_view": {
+          "key": "KeyB",
+          "mouse": "none"
+        },
+        "toggle_runtime_ui": {
+          "key": "F8",
+          "mouse": "none"
+        },
+        "jump_to_inspected": {
+          "key": "F9",
+          "mouse": "none"
+        },
+        "navmesh_debug": {
+          "key": "KeyL",
+          "mouse": "none"
+        },
+        "reset_spawn": {
+          "key": "Equal",
+          "mouse": "none"
+        },
+        "jump_origin": {
+          "key": "Minus",
+          "mouse": "none"
+        },
+        "attack_combo": {
+          "key": "KeyC",
+          "mouse": "none"
+        },
+        "heavy_attack": {
+          "key": "KeyH",
+          "mouse": "none"
+        },
+        "toggle_spell_builder": {
+          "key": "KeyM",
+          "mouse": "none"
+        },
+        "toggle_skill_tree": {
+          "key": "KeyN",
+          "mouse": "none"
+        },
+        "interact": {
+          "key": "KeyG",
+          "mouse": "none"
+        },
+        "place_structure": {
+          "key": "KeyP",
+          "mouse": "none"
+        },
+        "chat": {
+          "key": "KeyT",
+          "mouse": "none"
+        },
+        "command": {
+          "key": "Slash",
+          "mouse": "none"
+        },
+        "if_command": {
+          "key": "KeyI",
+          "mouse": "none"
+        },
+        "toggle_hud": {
+          "key": "F1",
+          "mouse": "none"
+        },
+        "toggle_builder_tools": {
+          "key": "F7",
+          "mouse": "none"
+        },
+        "screenshot": {
+          "key": "F2",
+          "mouse": "none"
+        },
+        "debug": {
+          "key": "F3",
+          "mouse": "none"
+        },
+        "fullscreen": {
+          "key": "F11",
+          "mouse": "none"
+        },
+        "look": {
+          "key": "",
+          "mouse": "move"
+        }
+      },
+      "orbit": {
+        "orbit_left": {
+          "key": "ArrowLeft",
+          "mouse": "none"
+        },
+        "orbit_right": {
+          "key": "ArrowRight",
+          "mouse": "none"
+        },
+        "orbit_up": {
+          "key": "ArrowUp",
+          "mouse": "none"
+        },
+        "orbit_down": {
+          "key": "ArrowDown",
+          "mouse": "none"
+        },
+        "pan_left": {
+          "key": "KeyA",
+          "mouse": "none"
+        },
+        "pan_right": {
+          "key": "KeyD",
+          "mouse": "none"
+        },
+        "pan_forward": {
+          "key": "KeyW",
+          "mouse": "none"
+        },
+        "pan_back": {
+          "key": "KeyS",
+          "mouse": "none"
+        },
+        "orbit_drag": {
+          "key": "",
+          "mouse": "left"
+        },
+        "pan_drag": {
+          "key": "",
+          "mouse": "right"
+        },
+        "zoom": {
+          "key": "",
+          "mouse": "wheel"
+        },
+        "reset_view": {
+          "key": "Home",
+          "mouse": "none"
+        }
+      }
+    }
+  },
+  "all_mode_game_transitions": [
+    {
+      "from": "cca",
+      "to": "zork1",
+      "back_command": "west",
+      "back_location_contains": "forest",
+      "from_map_room": "CCA:object:273",
+      "to_map_room": "Zork I:object:87",
+      "forward_command": "blast",
+      "forward_location_contains": "sw end of repository"
+    },
+    {
+      "from": "zork1",
+      "to": "zork2",
+      "back_command": "west",
+      "back_location_contains": "inside the barrow",
+      "from_map_room": "Zork I:object:244",
+      "to_map_room": "Zork II:object:51",
+      "forward_command": "enter barrow",
+      "forward_location_contains": "stone barrow"
+    },
+    {
+      "from": "zork2",
+      "to": "zork3",
+      "back_command": "west",
+      "back_location_contains": "endless stair",
+      "from_map_room": "Zork II:object:125",
+      "to_map_room": "Zork III:object:211",
+      "forward_command": "south",
+      "forward_location_contains": "crypt"
+    }
+  ],
+  "quit_no_runtimes": "No IFPlayer runtimes are available to shut down",
+  "quit_shutdown_failed_games": "IFPlayer shutdown failed for {games}",
+  "quit_runtime_unavailable": "IFPlayer runtime is unavailable",
+  "asset_mixamo_animations": "Animations",
+  "asset_mixamo_characters": "Characters",
+  "asset_characters_status": "Mixamo character index",
+  "asset_characters_placeholder": "Search Mixamo characters\u2026",
+  "asset_characters_empty": "No matching characters.",
+  "asset_animation_picker_label": "Animation",
+  "asset_animation_picker_unavailable": "Animations unavailable",
+  "asset_character_preview": "Preview",
+  "asset_character_save": "Save",
+  "asset_character_default_animation": "Default animation: {animation}",
+  "asset_character_saving": "Saving Mixamo character\u2026",
+  "asset_character_saving_animation": "Saving default animation\u2026",
+  "asset_character_saved": "Character saved to CinterForge Cloud Assets.",
+  "asset_character_preview_tpose": "T-pose preview",
+  "asset_character_preview_frame0": "Default animation \u00b7 frame 0",
+  "asset_attribution_label": "Attribution",
+  "asset_attribution_unknown": "Not supplied by provider",
+  "asset_license_link": "License",
+  "asset_mixamo_character_byline": "Mixamo \u00b7 character",
+  "asset_character_id_missing": "Mixamo character id is missing.",
+  "runtime": {
+    "starter_pack_folder": "Interactive Fiction Starter Pack",
+    "catalog_file": "interactive_fiction.json",
+    "stories_folder": "Stories",
+    "graphs_folder": "Graphs",
+    "settings_folder": "settings",
+    "source_checkout_content_root": ".",
+    "required_graph_files": [
+      "canonical_graph.json",
+      "dungeon_map.json"
+    ],
+    "zmachine_suffixes": [
+      ".z1",
+      ".z2",
+      ".z3",
+      ".z4",
+      ".z5",
+      ".z6",
+      ".z7",
+      ".z8",
+      ".zblorb",
+      ".zlb"
+    ]
+  },
+  "asset_cloudflare_status": "Cloudflare Assets",
+  "asset_cloudflare_placeholder": "Cloudflare Assets"
+}

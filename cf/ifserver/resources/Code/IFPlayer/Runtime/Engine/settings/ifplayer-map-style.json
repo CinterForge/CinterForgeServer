@@ -1,0 +1,43 @@
+{
+  "castle": {
+    "blockSize": 1.0,
+    "edgeWidth": 1.0,
+    "edgeColor": [
+      0.03,
+      0.03,
+      0.03
+    ],
+    "edgeAlpha": 0.72
+  },
+  "transformCage": {
+    "lineColor": [
+      0.2,
+      0.72,
+      1.0
+    ],
+    "lineAlpha": 0.9,
+    "lineThickness": 0.045,
+    "cornerColor": [
+      0.92,
+      0.97,
+      1.0
+    ],
+    "cornerAlpha": 0.96,
+    "cornerSize": 0.18,
+    "moveColor": [
+      0.25,
+      1.0,
+      0.66
+    ],
+    "moveAlpha": 0.95,
+    "moveSize": 0.22,
+    "rotateColor": [
+      1.0,
+      0.7,
+      0.22
+    ],
+    "rotateAlpha": 0.98,
+    "rotateSize": 0.24,
+    "panelOpacity": 0.92
+  }
+}

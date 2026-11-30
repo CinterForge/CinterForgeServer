@@ -1,0 +1,539 @@
+<!--
+  CINTERFORGE MODULE PURPOSE
+  Open World Builder VFXEditor editor
+  Purpose: Implements the specialized authoring UI and preview behavior for this editor.
+  Ownership boundary: The editor consumes the shared OWB runtime; it must not become a second owner of IFPlayer navigation or application input.
+  Maintenance rule: preserve runtime behavior and keep the document focused on this editor/presentation responsibility.
+-->
+
+<!doctype html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CinterForge VFX Editor</title>
+  <style>
+    html,
+    body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+
+      background: #07080b;
+      color: #fff;
+
+      font-family:
+        system-ui,
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+    }
+
+    #renderCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+
+      touch-action: none;
+      outline: none;
+    }
+
+    #editor-title {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      z-index: 20;
+
+      padding: 7px 10px;
+
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 9px;
+
+      background: rgba(8, 10, 14, 0.72);
+      backdrop-filter: blur(10px);
+
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+
+      pointer-events: none;
+    }
+
+    #export {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      z-index: 20;
+
+      padding: 9px 12px;
+
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 10px;
+
+      background: rgba(8, 10, 14, 0.78);
+      color: #fff;
+
+      cursor: pointer;
+    }
+  </style>
+  <!-- Exact Babylon 9.26.1 merged runtime: core + GUI + loaders + materials + serializers + inspector. -->
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.js"></script>
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.gui.min.js"></script>
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.loaders.min.js"></script>
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.materials.min.js"></script>
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.serializers.min.js"></script>
+  <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.inspector-v2.bundle.js"></script>
+  <script src="/rpg/lib/lil-gui.umd.min.js"></script>
+</head>
+
+<body>
+  <canvas id="renderCanvas"></canvas>
+  <div id="editor-title">VFX Editor</div>
+  <button id="export" type="button">Copy Preset</button>
+  <script type="module">
+    import { downloadVFXPreset } from "/rpg/editors/VFXEditor.js";
+
+    (() => {
+      const canvas = document.getElementById('renderCanvas');
+
+      const engine = new BABYLON.Engine(
+        canvas,
+        true,
+        {
+          powerPreference: 'low-power'
+        }
+      );
+
+      // These editors run in an embedded document with their own canvas and
+      // Babylon engine. Dispose the engine as soon as the document is removed
+      // so closing an editor cannot leave a WebGL context or render loop alive
+      // behind the RPG runtime.
+      window.addEventListener(
+        'pagehide',
+        () => {
+          try {
+            engine.stopRenderLoop();
+          } catch (_) {
+            // Engine may already be stopped.
+          }
+
+          try {
+            const scenes = engine.scenes?.slice?.() ?? [];
+
+            for (const scene of scenes) {
+              scene?.dispose?.();
+            }
+          } catch (_) {
+            // Scenes may already be disposed.
+          }
+
+          try {
+            engine.dispose();
+          } catch (_) {
+            // Engine may already be disposed.
+          }
+        },
+        {
+          once: true
+        }
+      );
+
+      const scene = new BABYLON.Scene(engine);
+
+      scene.clearColor = new BABYLON.Color4(
+        0.015,
+        0.018,
+        0.027,
+        1
+      );
+
+      const camera = new BABYLON.ArcRotateCamera(
+        'camera',
+        Math.PI / 2,
+        Math.PI / 2.35,
+        3.2,
+        BABYLON.Vector3.Zero(),
+        scene
+      );
+
+      camera.lowerRadiusLimit = 1.6;
+      camera.upperRadiusLimit = 8;
+      camera.attachControl(canvas, true);
+
+      const fillLight = new BABYLON.HemisphericLight(
+        'fill',
+        new BABYLON.Vector3(0, 1, 0),
+        scene
+      );
+
+      fillLight.intensity = 0.65;
+
+      BABYLON.Effect.ShadersStore['cinterOrbVertexShader'] = `
+            precision highp float;
+
+            attribute vec3 position;
+            attribute vec3 normal;
+            attribute vec2 uv;
+
+            uniform mat4 worldViewProjection;
+            uniform mat4 world;
+
+            varying vec3 vPosition;
+            varying vec3 vNormal;
+            varying vec2 vUV;
+
+            void main() {
+                vec4 worldPosition = world * vec4(position, 1.0);
+
+                vPosition = worldPosition.xyz;
+                vNormal = normalize(mat3(world) * normal);
+                vUV = uv;
+
+                gl_Position = worldViewProjection * vec4(position, 1.0);
+            }
+        `;
+
+      BABYLON.Effect.ShadersStore['cinterOrbFragmentShader'] = `
+            precision highp float;
+
+            uniform float time;
+            uniform vec3 cameraPosition;
+
+            uniform vec3 darkCore;
+            uniform vec3 outerAura;
+            uniform vec3 energyColor;
+
+            uniform float pulseSpeed;
+            uniform float energyIntensity;
+
+            varying vec3 vPosition;
+            varying vec3 vNormal;
+            varying vec2 vUV;
+
+            float hash(vec2 point) {
+                return fract(
+                    sin(
+                        dot(
+                            point,
+                            vec2(12.9898, 78.233)
+                        )
+                    ) * 43758.5453
+                );
+            }
+
+            float noise(vec2 point) {
+                vec2 integerPart = floor(point);
+                vec2 fractionalPart = fract(point);
+
+                float a = hash(integerPart);
+                float b = hash(integerPart + vec2(1.0, 0.0));
+                float c = hash(integerPart + vec2(0.0, 1.0));
+                float d = hash(integerPart + vec2(1.0, 1.0));
+
+                vec2 interpolation =
+                    fractionalPart *
+                    fractionalPart *
+                    (3.0 - 2.0 * fractionalPart);
+
+                return
+                    mix(a, b, interpolation.x) +
+                    (c - a) * interpolation.y * (1.0 - interpolation.x) +
+                    (d - b) * interpolation.x * interpolation.y;
+            }
+
+            void main() {
+                vec3 viewDirection = normalize(
+                    cameraPosition - vPosition
+                );
+
+                float fresnel = pow(
+                    1.0 - max(
+                        0.0,
+                        dot(
+                            normalize(vNormal),
+                            viewDirection
+                        )
+                    ),
+                    3.0
+                );
+
+                float noiseValue = (
+                    noise(
+                        vUV * 10.0 +
+                        vec2(
+                            time * 0.18,
+                            -time * 0.14
+                        )
+                    ) +
+                    noise(
+                        vUV * 17.0 +
+                        vec2(
+                            -time * 0.1,
+                            time * 0.22
+                        )
+                    )
+                ) * 0.5;
+
+                float pulse =
+                    sin(time * pulseSpeed) * 0.5 +
+                    0.5;
+
+                vec3 color = mix(
+                    darkCore,
+                    outerAura,
+                    fresnel
+                );
+
+                color += energyColor * (
+                    noiseValue * energyIntensity +
+                    pulse * 0.18 +
+                    fresnel * 0.45
+                );
+
+                float alpha = clamp(
+                    0.58 +
+                    fresnel * 0.4 +
+                    noiseValue * 0.22,
+                    0.0,
+                    1.0
+                );
+
+                gl_FragColor = vec4(
+                    color,
+                    alpha
+                );
+            }
+        `;
+
+      const params = {
+        pulseSpeed: 2,
+        energyIntensity: 0.3,
+        rotationSpeed: 0.003,
+        darkCore: '#8000ff',
+        outerAura: '#cc00e6',
+        energyColor: '#ff33ff'
+      };
+
+      const material = new BABYLON.ShaderMaterial(
+        'cinterOrbMaterial',
+        scene,
+        {
+          vertex: 'cinterOrb',
+          fragment: 'cinterOrb'
+        },
+        {
+          attributes: [
+            'position',
+            'normal',
+            'uv'
+          ],
+          uniforms: [
+            'world',
+            'worldViewProjection',
+            'time',
+            'cameraPosition',
+            'darkCore',
+            'outerAura',
+            'energyColor',
+            'pulseSpeed',
+            'energyIntensity'
+          ],
+          needAlphaBlending: true
+        }
+      );
+
+      material.backFaceCulling = false;
+
+      const sphere = BABYLON.MeshBuilder.CreateSphere(
+        'orb',
+        {
+          diameter: 2,
+          segments: 64
+        },
+        scene
+      );
+
+      sphere.material = material;
+
+      const glow = new BABYLON.GlowLayer(
+        'orbGlow',
+        scene,
+        {
+          blurKernelSize: 32
+        }
+      );
+
+      glow.intensity = 0.7;
+
+      function setMaterialColor(name, value) {
+        const color = BABYLON.Color3.FromHexString(value);
+
+        material.setColor3(name, color);
+      }
+
+      setMaterialColor(
+        'darkCore',
+        params.darkCore
+      );
+
+      setMaterialColor(
+        'outerAura',
+        params.outerAura
+      );
+
+      setMaterialColor(
+        'energyColor',
+        params.energyColor
+      );
+
+      material.setFloat(
+        'pulseSpeed',
+        params.pulseSpeed
+      );
+
+      material.setFloat(
+        'energyIntensity',
+        params.energyIntensity
+      );
+
+      const gui = new lil.GUI({
+        title: 'Orb Effect'
+      });
+
+      gui.add(
+        params,
+        'pulseSpeed',
+        0,
+        5,
+        0.01
+      ).onChange((value) => {
+        material.setFloat(
+          'pulseSpeed',
+          value
+        );
+      });
+
+      gui.add(
+        params,
+        'energyIntensity',
+        0,
+        1,
+        0.01
+      ).onChange((value) => {
+        material.setFloat(
+          'energyIntensity',
+          value
+        );
+      });
+
+      gui.add(
+        params,
+        'rotationSpeed',
+        0,
+        0.02,
+        0.0001
+      );
+
+      gui.addColor(
+        params,
+        'darkCore'
+      ).onChange((value) => {
+        setMaterialColor(
+          'darkCore',
+          value
+        );
+      });
+
+      gui.addColor(
+        params,
+        'outerAura'
+      ).onChange((value) => {
+        setMaterialColor(
+          'outerAura',
+          value
+        );
+      });
+
+      gui.addColor(
+        params,
+        'energyColor'
+      ).onChange((value) => {
+        setMaterialColor(
+          'energyColor',
+          value
+        );
+      });
+
+      gui.add(
+        glow,
+        'intensity',
+        0,
+        2,
+        0.01
+      ).name('glow');
+
+      let time = 0;
+
+      engine.runRenderLoop(() => {
+        const deltaTimeSeconds =
+          engine.getDeltaTime() / 1000;
+
+        time += deltaTimeSeconds;
+
+        material.setFloat(
+          'time',
+          time
+        );
+
+        material.setVector3(
+          'cameraPosition',
+          camera.position
+        );
+
+        sphere.rotation.y += params.rotationSpeed;
+        sphere.rotation.x += params.rotationSpeed / 3;
+
+        scene.render();
+      });
+
+      window.addEventListener(
+        'resize',
+        () => {
+          engine.resize();
+        },
+        {
+          passive: true
+        }
+      );
+
+      document
+        .getElementById('export')
+        .addEventListener('click', async () => {
+          const preset = {
+            type: 'orb',
+            ...params,
+            glow: glow.intensity
+          };
+
+          const presetJson = JSON.stringify(
+            preset,
+            null,
+            2
+          );
+
+          try {
+            await navigator.clipboard.writeText(
+              presetJson
+            );
+          } catch (_) {
+            downloadVFXPreset(preset);
+          }
+        });
+    })();
+  </script>
+</body>
+
+</html>

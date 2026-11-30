@@ -20,7 +20,11 @@ from playwright.sync_api import sync_playwright
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
-IFPLAYER_ROOT = REPO_ROOT / "CinterForgeWebApp" / "static" / "Code" / "IFPlayer"
+SERVER_ROOT = SCRIPT_DIR.parents[2]
+if str(SERVER_ROOT) not in sys.path: sys.path.insert(0, str(SERVER_ROOT))
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
+IFPLAYER_ROOT = if_browser_code_root(REPO_ROOT) / "IFPlayer"
 
 
 def _args() -> argparse.Namespace:

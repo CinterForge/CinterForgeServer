@@ -2,7 +2,6 @@ import os
 import gc
 import time, shutil,urllib
 import mimetypes
-import torch
 import platform
 import re
 
@@ -23,7 +22,6 @@ from cf.io.CinterUCI import writeEXIF
 from cf.io.CinterSteam import get_current_steam_id
 from cf.io.CinterLog import print_log
 from cf.io.CinterSession import save_cinter
-from cf.imaging.cinter_psd import psd_to_json
 
 global ps_plugin_path
 ps_plugin_path = ""
@@ -2398,6 +2396,9 @@ def _cinterforgeSourceCheckoutRootPath(*starts):
   No retired Desktop launcher, private Steam app, generated asset directory or
   optional Plugins checkout is required to resolve source paths.
   """
+  if os.environ.get("CINTERFORGE_IF_TOOLCHAIN_ROOT"):
+    from cf.io.CinterIO import cinterforgeWorkspaceRootPath
+    return str(cinterforgeWorkspaceRootPath())
   starts = (*starts, os.environ.get("CINTER_REPO_ROOT"), __file__)
   for start in starts:
     if not start:

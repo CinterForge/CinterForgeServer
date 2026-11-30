@@ -1,0 +1,69 @@
+<!--
+  CINTERFORGE MODULE PURPOSE
+  Open World Builder CharacterEditor editor
+  Purpose: Implements the specialized authoring UI and preview behavior for this editor.
+  Ownership boundary: The editor consumes the shared OWB runtime; it must not become a second owner of IFPlayer navigation or application input.
+  Maintenance rule: preserve runtime behavior and keep the document focused on this editor/presentation responsibility.
+-->
+
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CinterForge Character Editor</title>
+  <style>
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0a0b0d;color:#fff;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    #renderCanvas{width:100%;height:100%;display:block;touch-action:none;outline:none}
+    #editor-title{position:fixed;top:14px;left:18px;z-index:20;padding:7px 10px;border-radius:8px;background:rgba(9,11,14,.72);backdrop-filter:blur(8px);font-size:12px;letter-spacing:.06em;text-transform:uppercase;pointer-events:none}
+
+    .character-editor{position:fixed;left:18px;top:58px;z-index:30;width:min(360px,calc(100vw - 36px));pointer-events:auto}
+    .character-editor-card{background:rgba(8,10,14,.82);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:16px;box-shadow:0 18px 60px rgba(0,0,0,.36)}
+    .character-editor-card h2{margin:2px 0 14px;font-size:20px}.character-editor-card h3{margin:12px 0 7px;font-size:11px;text-transform:uppercase;letter-spacing:.08em;opacity:.72}
+    .character-editor-kicker{font-size:11px;opacity:.62}.character-editor-options{display:flex;gap:7px;flex-wrap:wrap}
+    .character-editor-option,.character-editor-save{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);color:#fff;border-radius:10px;padding:8px 10px;cursor:pointer}
+    .character-editor-option:hover,.character-editor-option.selected{background:rgba(255,255,255,.17);border-color:rgba(255,255,255,.32)}
+    .character-editor-field{display:grid;gap:6px;margin-top:14px;font-size:11px;text-transform:uppercase;letter-spacing:.07em;opacity:.86}.character-editor-field input{font:inherit;text-transform:none;letter-spacing:0;color:#fff;background:rgba(0,0,0,.32);border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:10px;outline:none}
+    .character-editor-stats{font-size:11px;opacity:.7;margin:12px 0}.character-editor-save{width:100%;font-weight:650;background:rgba(255,255,255,.13)}
+  </style>
+  <!-- Exact Babylon 9.26.1 merged runtime: core + GUI + loaders + materials + serializers + inspector. -->
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.js"></script>
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.gui.min.js"></script>
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.loaders.min.js"></script>
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.materials.min.js"></script>
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.serializers.min.js"></script>
+    <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.inspector-v2.bundle.js"></script>
+  <script src="/rpg/lib/HavokPhysics_umd.js"></script>
+</head>
+<body>
+  <canvas id="renderCanvas" tabindex="0"></canvas>
+  <div id="editor-title">Character Editor</div>
+  <script>window.CINTERFORGE_RPG_BABYLON=window.BABYLON;</script>
+  <script type="module">
+    window.CINTERFORGE_RPG_BABYLON=window.BABYLON;
+    await import('/rpg/Play/CIFRPGRuntime.js?cinterforge_editor=1');
+    const {createCharacterEditor}=await import('/rpg/editors/CharacterEditor.js?cinterforge_editor=1');
+    const canvas=document.getElementById('renderCanvas');
+    const engine=new BABYLON.Engine(canvas,true,{powerPreference:'low-power'});
+    // cinterforge editor engine cleanup: these editors run in an embedded
+    // document with their own canvas/engine. Dispose it as soon as the
+    // document is removed so closing an editor cannot leave a WebGL context
+    // or render loop alive behind the RPG runtime.
+    window.addEventListener("pagehide", () => {
+    try { engine.stopRenderLoop(); } catch (_) {}
+    try { engine.scenes?.slice?.().forEach(scene => scene?.dispose?.()); } catch (_) {}
+    try { engine.dispose(); } catch (_) {}
+    }, { once: true });
+    const params=new URLSearchParams(location.search);
+    const modelUrl=String(params.get('model')||'').trim();
+    const animationManifestUrl=String(params.get('animations')||'').trim();
+    if(!modelUrl) throw new Error('Character Editor requires a selected Mixamo character from IFPlayer Assets.');
+    if(!animationManifestUrl) throw new Error('Character Editor requires the CinterForge humanoid animation contract.');
+    const scene=await createCharacterEditor(engine,{modelUrl,animationManifestUrl,characterId:String(params.get('character')||''),characterLabel:String(params.get('label')||'Mixamo character')});
+    window.SCENE_MANAGER={engine,activeScene:scene};
+    engine.runRenderLoop(()=>scene.render());
+    window.addEventListener('resize',()=>engine.resize(),{passive:true});
+    canvas.focus();
+  </script>
+</body>
+</html>

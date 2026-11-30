@@ -1,0 +1,530 @@
+<!doctype html>
+<!--
+  CinterForge Interactive Fiction static viewer shell
+  ==================================================
+
+  This document defines structure only. Runtime game/model state is loaded from
+  relative JSON/SVG/glTF assets through CIFUIState.js. Solver logic and story-specific
+  facts do not belong in this file. Keep IDs stable because CIFUIState.js treats them
+  as the public DOM contract for the presentation layer.
+-->
+<html>
+ <head>
+  <link rel="icon" href="data:,">
+  <meta charset="utf-8"/>
+  <meta content="width=device-width,initial-scale=1" name="viewport"/>
+  <meta content="presentation-configured" name="cinterforge-if-pipeline"/>
+  <title>
+   CinterForge Interactive Fiction Traversal
+  </title>
+  <link href="Style/ifplayer.css?presentation-layers-20260930-1" rel="stylesheet"/>
+ </head>
+ <body data-if-pipeline-revision="presentation-configured">
+  <div id="if_root" class="if_dark-ui if_game-mode if_editor-starting">
+  <section id="editor-startup" class="if-catalog" aria-label="CinterForge Interactive Fiction Editor catalog">
+   <div class="if-catalog-brand"><img src="Media/cinterforge-logo.png" alt=""/><div><strong>CINTERFORGE</strong><span>INTERACTIVE FICTION</span></div></div>
+   <div class="if-catalog-mode">EDITOR MODE</div><div class="if-catalog-prompt">CHOOSE A STORY TO EDIT</div>
+   <div id="editor-startup-status" class="if-catalog-status">Loading projects…</div>
+   <div id="editor-startup-pack-list" class="if-project-grid" role="listbox" aria-label="Projects"></div>
+   <div class="if-catalog-assets"><span>📁</span><div><strong>Assets Library</strong><small id="editor-assets-status">Not assigned</small></div><button id="editor-choose-assets" type="button">Choose…</button></div>
+   <button class="if-catalog-quit" data-catalog-quit type="button">Quit</button><div class="if-catalog-footer"><strong>CINTERFORGE, INC.</strong><span>CREATE • PLAY • EXPLORE</span><em>Interactive Stories for Infinite Worlds</em><div><b>A</b> Select&nbsp;&nbsp; <b>↵</b> Select</div></div>
+   <div id="editor-startup-offline"><div id="editor-startup-actions"><button id="editor-choose-project" type="button" hidden>Open Project…</button><button id="editor-cancel-project" type="button" hidden>Cancel</button></div></div>
+   <input id="editor-project-picker" type="file" webkitdirectory directory multiple hidden/>
+   <input id="editor-assets-picker" type="file" webkitdirectory directory multiple hidden/>
+   <span id="editor-startup-heading" hidden>CinterForge Interactive Fiction</span>
+  </section>
+  <div id="top-status-bar">
+   <div id="top-progress-status">
+    <div class="progress-owner-row player-progress-row">
+     <span class="progress-owner-label">Player</span>
+     <span id="top-player-objects-progress">Objects: 0/0</span>
+     <span id="top-player-rooms-progress">Rooms: 0/0</span>
+     <span id="top-player-score-progress">Score: ?/?</span>
+    </div>
+    <div class="progress-owner-row agatha-progress-row">
+     <span class="progress-owner-label" id="top-world-progress-label">Agatha</span>
+     <span id="top-objects-progress">Objects: 0/0</span>
+     <span id="top-rooms-progress">Rooms: 0/0</span>
+     <span id="top-score-progress">Score: ?/?</span>
+    </div>
+    <div class="progress-owner-row run-time-progress-row">
+     <span id="top-run-time-progress">Time: 00:00:00</span>
+    </div>
+   </div>
+   <div id="story-title">
+    <div id="application-title">CinterForge Interactive Fiction</div>
+    <div id="playing-story-title">Interactive Fiction</div>
+    <div id="if-project-loading-status" role="status" aria-live="polite">Waiting for project…</div>
+   </div>
+   <div id="top-current-room">
+    <input id="open-world-picker" type="file" webkitdirectory directory multiple hidden/>
+    <div class="top-editor-row command-source-row local-command-row">
+     <span class="command-source-label">Local</span>
+     <button id="save-world" type="button">Save</button>
+     <button id="build-story" type="button" disabled title="Waiting for Map/Test scene to finish loading">Build</button>
+     <button id="test-local" type="button" data-cinterforge-command="test" disabled title="Waiting for Map/Test scene to finish loading">Test</button>
+     <button id="play-built-player" type="button">Play</button>
+     <button id="quit-ifplayer" type="button">Quit</button>
+    </div>
+    <div class="top-editor-row command-source-row cloud-command-row">
+     <span class="command-source-label">Cloud</span>
+     <button id="asset-push-button" type="button" disabled title="Waiting for Map/Test scene to finish loading">↑ Push</button>
+     <button id="asset-pull-button" type="button" disabled title="Waiting for Map/Test scene to finish loading">↓ Pull</button>
+     <button id="prune-cloud" type="button" disabled title="Cloud Prune will be implemented with the cloud command path">Prune</button>
+     <button id="test-cloud" type="button" disabled title="Cloud Test will be implemented with explicit cloud authority">Test</button>
+     <button id="play-cloud" type="button" disabled title="Cloud Play will be implemented with explicit cloud authority">Play</button>
+    </div>
+   </div>
+  </div>
+  <nav id="stage-tabs">
+   <button class="stage-tab" id="code-tab" type="button">
+    Project &middot; F1
+   </button>
+   <button class="stage-tab" id="graph-tab" type="button">
+    Graph · F2
+   </button>
+   <button class="stage-tab" id="objaverse-tab" type="button"></button>
+   <button class="stage-tab" id="map-tab" type="button" disabled title="Waiting for Map/Test scene to finish loading">
+    Map · F4
+   </button>
+   <button class="stage-tab" id="rpg-tab" type="button"></button>
+  </nav>
+  <aside id="left-column">
+   <div class="column-title">
+    Agents
+    <div class="column-keyhint" id="inventory-keyhint">
+     Agatha · 0 carried
+    </div>
+   </div>
+   <nav aria-label="Agent tools" class="agent-tool-rail" id="inventory-tabs">
+    <button class="inventory-tab agent-tool active" data-inventory-character="Player" title="Player" type="button">
+     <img alt="" src="Media/agents/player.png"/>
+     <span>
+      0
+     </span>
+    </button>
+    <button class="inventory-tab agent-tool" data-inventory-character="Agatha" title="Agatha" type="button">
+     <img alt="" src="Media/agents/agatha.png"/>
+     <span>
+      0
+     </span>
+    </button>
+    <button class="inventory-tab agent-tool" data-inventory-character="Perot" title="Perot" type="button">
+     <img alt="" src="Media/agents/perot.png"/>
+     <span>
+      0
+     </span>
+    </button>
+    <button class="inventory-tab agent-tool" data-inventory-character="Holmes" title="Holmes" type="button">
+     <img alt="" src="Media/agents/holmes.png"/>
+     <span>
+      0
+     </span>
+    </button>
+    <button class="inventory-tab agent-tool" data-inventory-character="Watson" title="Watson" type="button">
+     <img alt="" src="Media/agents/watson.png"/>
+     <span>
+      0
+     </span>
+    </button>
+   </nav>
+   <div class="panel-frame" id="inventory-frame">
+    <div class="html-panel" id="inventory-panel">
+    </div>
+   </div>
+   <div class="column-legend-shell" id="inventory-legend">
+   </div>
+  </aside>
+  <div id="viewport">
+   <nav aria-label="3D map view controls" id="map-controls">
+    <button disabled="" id="undo-spatial" type="button" title="Nothing to undo">Undo</button>
+    <nav aria-label="Map categories" class="map-tab-strip" id="map-category-tabs">
+    </nav>
+    <div aria-label="Map category choices" class="map-tab-strip" id="map-context-tabs">
+    </div>
+    <div aria-label="Map authoring options" class="map-tab-strip map-terrain-row" id="map-terrain-tabs">
+    </div>
+    <div hidden="" id="map-control-bank">
+     <span id="map-section-buttons">
+     </span>
+     <select class="map-control" id="map-shell-axis" hidden aria-label="Dollhouse cross section axis"><option value="x">Cut X</option><option value="y">Cut Y</option><option value="z" selected>Cut Z</option></select>
+     <label class="map-spacing-control" id="map-shell-slice-wrap"><span id="map-shell-slice-value">Z</span><input id="map-shell-slice" type="range" min="0" max="128" step="1" value="64" hidden></label>
+     <button class="map-control" id="map-shell-flip" type="button" hidden>Keep −</button>
+     <button class="map-control" id="map-terrain-transform" type="button" title="Move, rotate, and uniformly scale selected Terrain (T)">Transform</button>
+     <button class="map-control" id="map-build-blocks" type="button" title="Open Creative block palette (B)">Blocks</button>
+     <button class="map-control" id="map-build-inventory" type="button" title="Open Build inventory (I)">Inventory</button>
+     <label class="map-spacing-control" id="map-floor-spacing-control">
+      <span id="map-floor-spacing-label">Floor Spacing</span>
+      <input aria-label="Floor spacing slider" id="map-floor-spacing-slider" max="500" min="1" step="1" type="range" value="100"/>
+      <input aria-label="Floor spacing value" id="map-floor-spacing" max="500" min="1" step="1" type="number" value="100"/>
+     </label>
+     <label class="map-spacing-control" id="map-floor-authoring-control" hidden>
+      <span>Floor</span><select class="map-control" id="map-floor-selector" aria-label="Selected floor"></select>
+      <input aria-label="Floor name" id="map-floor-name" type="text" value="" placeholder="Floor name"/>
+      <button class="map-control" id="map-floor-add" type="button" title="Add floor above selected floor">+</button>
+      <button class="map-control" id="map-floor-remove" type="button" title="Remove selected floor">−</button>
+     </label>
+     <label class="map-spacing-control" id="map-floor-offset-control" hidden>
+      <span id="map-floor-offset-label">Floor ΔY</span>
+      <input aria-label="Selected floor relative offset slider" id="map-floor-offset-slider" max="200" min="-200" step="0.25" type="range" value="0"/>
+      <input aria-label="Selected floor relative offset value" id="map-floor-offset" step="0.25" type="number" value="0"/>
+     </label>
+     <label class="map-spacing-control" id="map-floor-scale-x-control" hidden>
+      <span>Grid X Cells</span><input aria-label="Checkerboard X cell count" id="map-floor-scale-x" min="1" step="1" type="number" value="4"/>
+     </label>
+     <label class="map-spacing-control" id="map-floor-scale-z-control" hidden>
+      <span>Grid Z Cells</span><input aria-label="Checkerboard Z cell count" id="map-floor-scale-z" min="1" step="1" type="number" value="4"/>
+     </label>
+     <button class="map-control" id="map-mode-player" type="button">
+      Player
+     </button>
+     <button class="map-control" id="map-mode-agatha" type="button">
+      Agatha
+     </button>
+     <button class="map-control" id="map-mode-perot" type="button">
+      Perot
+     </button>
+     <button class="map-control" id="map-mode-holmes" type="button">
+      Holmes
+     </button>
+     <button class="map-control" id="map-mode-watson" type="button">
+      Watson
+     </button>
+     <button class="map-control active" id="map-connections" type="button">
+      Connections
+     </button>
+     <button class="map-control active" id="map-room-labels" type="button">
+      Room Labels
+     </button>
+     <button class="map-control active" id="map-character-labels" type="button">
+      Character Labels
+     </button>
+     <button class="map-control active" id="map-agent-floor" type="button">
+      Castle On
+     </button>
+     <button class="map-control active" id="map-checkerboards" type="button">
+      Checkerboard On
+     </button>
+    </div>
+   </nav>
+   <svg id="graph-placeholder" viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg">
+    <rect fill="white" height="100%" width="100%">
+    </rect>
+    <text font-family="sans-serif" font-size="24" x="40" y="70">
+     Loading graph…
+    </text>
+   </svg>
+   <canvas aria-label="3D dungeon map" id="map-canvas" tabindex="0">
+   </canvas>
+   <section aria-label="Project" id="code-browser">
+    <iframe id="code-workbench" title="CinterForge Project" src="about:blank" allow="clipboard-read; clipboard-write"></iframe>
+    <div id="code-offline" hidden>
+     <div id="code-offline-menubar"><button id="code-offline-file" type="button">File</button></div>
+     <div id="code-offline-menu" hidden><button id="code-offline-load-story" type="button">Load Story…</button></div>
+     <div id="code-offline-empty">CinterForge Project</div>
+    </div>
+   </section>
+   <section aria-label="CinterForge asset search" id="objaverse-browser">
+    <header id="objaverse-head">
+     <div id="asset-head-row-primary">
+      <div id="asset-head-title">
+       <strong id="objaverse-title"></strong>
+       <span id="objaverse-status"></span>
+      </div>
+      <div id="asset-head-actions">
+       <select id="asset-world-picker" aria-label="Minecraft world" title="Minecraft world"></select>
+       <select id="asset-pack-picker" aria-label="Minecraft asset pack" title="Minecraft asset pack"></select>
+       <button id="asset-server-button" type="button">Start Server</button>
+       <button id="asset-blockify-button" type="button">Blockify All</button>
+      </div>
+     </div>
+     <div class="asset-head-tab-row" id="asset-head-row-secondary">
+      <nav aria-label="Mixamo asset types" id="mixamo-search-tabs" hidden>
+       <button class="asset-saved-tab active" data-mixamo-kind="animation" type="button"></button>
+       <button class="asset-saved-tab" data-mixamo-kind="character" type="button"></button>
+      </nav>
+      <nav aria-label="Saved asset categories" id="saved-assets-tabs" hidden>
+       <button class="asset-saved-tab active" data-saved-category="Images" type="button"></button>
+       <button class="asset-saved-tab" data-saved-category="Objects" type="button"></button>
+       <button class="asset-saved-tab" data-saved-category="Animated" type="button"></button>
+       <button class="asset-saved-tab" data-saved-category="Unassigned" type="button"></button>
+      </nav>
+     </div>
+     <div class="asset-head-tab-row" id="asset-head-row-tertiary">
+      <nav aria-label="Mixamo animation categories" id="mixamo-animation-categories" hidden></nav>
+      <nav aria-label="Saved animated asset types" id="saved-animated-tabs" hidden>
+       <button class="asset-saved-tab active" data-saved-animated="Mixamo" type="button"></button>
+       <button class="asset-saved-tab" data-saved-animated="Fixed" type="button"></button>
+      </nav>
+     </div>
+     <div id="asset-head-row-search">
+      <form id="objaverse-search-form">
+       <input autocomplete="off" id="objaverse-search-input" spellcheck="false" type="search" value="lantern"/>
+       <button id="objaverse-search-button" type="submit"></button>
+      </form>
+      <label id="asset-character-picker-wrap" hidden>
+       <span id="asset-character-picker-label"></span>
+       <select aria-label="Mixamo preview character" id="asset-character-picker"></select>
+      </label>
+      <label id="asset-animation-category-picker-wrap" hidden>
+       <span id="asset-animation-category-picker-label"></span>
+       <select aria-label="Mixamo animation category" id="asset-animation-category-picker"></select>
+      </label>
+      <label id="asset-animation-picker-wrap" hidden>
+       <span id="asset-animation-picker-label"></span>
+       <select aria-label="Mixamo default animation" id="asset-animation-picker"></select>
+      </label>
+     </div>
+    </header>
+    <div id="objaverse-results"></div>
+   </section>
+   <section aria-label="RPG" id="rpg-browser">
+    <div id="rpg-runtime" tabindex="-1" aria-label="RPG runtime">
+     <canvas id="ifplayer-rpg-canvas" tabindex="0" touch-action="none"></canvas>
+     <div id="rpg-tool-palette" aria-label="RPG editors">
+      <nav aria-label="RPG editors" id="rpg-editor-tools">
+       <button class="rpg-editor-tool" data-rpg-editor="character" data-tooltip="Character Editor · Ctrl+1" title="Character Editor · Ctrl+1" type="button" aria-label="Character Editor"><img alt="" src="Media/editor-buttons/Character_CTRL+1.png"/></button>
+       <button class="rpg-editor-tool" data-rpg-editor="physics" data-tooltip="Physics Editor · Ctrl+2" title="Physics Editor · Ctrl+2" type="button" aria-label="Physics Editor"><span class="rpg-editor-tool-text">Physics<br><small>Editor</small><br><kbd>CTRL+2</kbd></span></button>
+       <button class="rpg-editor-tool" data-rpg-editor="npc-dialog" data-tooltip="NPC Dialog · Ctrl+3" title="NPC Dialog Editor · Ctrl+3" type="button" aria-label="NPC Dialog Editor"><img alt="" src="Media/editor-buttons/NPC_Dialog_CTRL+3.png"/></button>
+       <button class="rpg-editor-tool rpg-editor-combat-start" data-rpg-editor="skill" data-tooltip="Skill Editor · Ctrl+4" title="Skill Editor · Ctrl+4" type="button" aria-label="Skill Editor"><img alt="" src="Media/editor-buttons/Skill_CTRL+4.png"/></button>
+       <button class="rpg-editor-tool" data-rpg-editor="projectile" data-tooltip="Projectile Editor · Ctrl+5" title="Projectile Editor · Ctrl+5" type="button" aria-label="Projectile Editor"><img alt="" src="Media/editor-buttons/Projectile_CTRL+5.png"/></button>
+       <button class="rpg-editor-tool" data-rpg-editor="effect" data-tooltip="Effect Editor · Ctrl+6" title="Effect Editor · Ctrl+6" type="button" aria-label="Effect Editor"><img alt="" src="Media/editor-buttons/Effect_CTRL+6.png"/></button>
+       <button class="rpg-editor-tool" data-rpg-editor="vfx" data-tooltip="VFX Editor · Ctrl+7" title="VFX Editor · Ctrl+7" type="button" aria-label="VFX Editor"><img alt="" src="Media/editor-buttons/VFX_CTRL+7.png"/></button>
+      </nav>
+     </div>
+     <div id="rpg-status" role="status" aria-live="polite"></div>
+    </div>
+    <div aria-hidden="true" id="rpg-crosshair"></div>
+   </section>
+   <section aria-label="Input configuration" id="input-browser">
+    <header id="input-head">
+     <div>
+      <strong id="input-title">Input</strong>
+      <span id="input-subtitle">Configure IFPlayer keyboard and mouse actions. Changes are saved locally.</span>
+     </div>
+     <button id="input-reset-all" type="button">Reset All</button>
+    </header>
+    <div id="input-profile-panels"></div>
+   </section>
+   <section aria-label="Interactive Fiction agent sessions" id="session-console">
+    <div id="session-console-head">
+     <div id="session-lead-controls">
+      <button class="run-mode-control" id="run-mode-play" type="button"></button>
+      <span id="session-lead-status"></span>
+     </div>
+     <span id="session-connection">
+      Waiting for traversal…
+     </span>
+     <label class="session-display-profile-label" for="session-display-profile">
+      <span id="session-display-profile-label"></span>
+      <select aria-label="Session display style" id="session-display-profile"></select>
+     </label>
+    </div>
+    <nav id="session-agent-tabs">
+     <button class="session-agent-tab active" data-session-agent="Player" type="button">
+      Player
+     </button>
+     <button class="session-agent-tab" data-session-agent="Agatha" type="button">
+      Agatha
+     </button>
+     <button class="session-agent-tab" data-session-agent="Perot" type="button">
+      Perot
+     </button>
+     <button class="session-agent-tab" data-session-agent="Holmes" type="button">
+      Holmes
+     </button>
+     <button class="session-agent-tab" data-session-agent="Watson" type="button">
+      Watson
+     </button>
+    </nav>
+    <div id="player-save-controls">
+     <button id="player-new-game" type="button"></button>
+     <select aria-label="Player save slot" id="player-save-select"></select>
+     <button id="player-save-create" type="button">Save</button>
+     <button id="player-save-restore" type="button">Restore</button>
+     <button id="player-save-delete" type="button">Delete</button>
+    </div>
+    <nav aria-label="Agent session selectors" id="specialist-session-controls">
+     <button class="specialist-session-toggle active" data-session-agent="Player" type="button">Player</button>
+     <button class="specialist-session-toggle" data-session-agent="Agatha" type="button">Agatha</button>
+     <button class="specialist-session-toggle" data-session-agent="Perot" type="button">Perot</button>
+     <button class="specialist-session-toggle" data-session-agent="Holmes" type="button">Holmes</button>
+     <button class="specialist-session-toggle" data-session-agent="Watson" type="button">Watson</button>
+    </nav>
+    <div aria-live="polite" id="session-history" role="log">
+    </div>
+    <div id="session-questions">
+    </div>
+    <form id="session-form">
+     <input autocomplete="off" id="session-input" placeholder="Enter a game command…" spellcheck="true" type="text"/>
+     <button id="session-send" type="submit">
+      Send
+     </button>
+    </form>
+    <div id="session-help">
+     All agent sessions are saved. Each agent keeps working while you type. There is at most one pending human question across the team.
+    </div>
+   </section>
+   <div id="player-overlay">
+    <div id="player-marker">
+     <div id="player-marker-label">
+      ▶ AGATHA
+     </div>
+     <div id="player-marker-dot">
+     </div>
+    </div>
+    <div id="specialist-overlay">
+    </div>
+   </div>
+  </div>
+  <aside id="right-column">
+   <div class="column-title">
+    World
+    <div class="world-title-row">
+     <div class="column-keyhint">
+      Navigation: Prop: click tabs   Sub: SHIFT+0-9
+     </div>
+     <div class="world-title-actions">
+      <button data-cinterforge-command="new-room" type="button">New Room</button>
+      <button data-cinterforge-command="new-entity" type="button">New Entity</button>
+     </div>
+    </div>
+   </div>
+   <nav id="properties-tabs">
+    <button class="property-tab active" data-panel="status">
+     Status
+    </button>
+    <button class="property-tab" data-panel="rooms">
+     Rooms
+    </button>
+    <button class="property-tab" data-panel="objects">
+     Objects
+    </button>
+    <button class="property-tab" data-panel="saves">
+     Game Saves
+    </button>
+    <button class="property-tab" data-panel="puzzles">
+     Puzzles
+    </button>
+    <button class="property-tab" data-panel="grammar">
+     Grammar
+    </button>
+    <button class="property-tab" data-panel="vocabulary">
+     Vocabulary
+    </button>
+    <button class="property-tab" data-panel="learnings">
+     Learnings
+    </button>
+   </nav>
+   <nav id="property-subtabs">
+   </nav>
+   <div class="panel-frame" id="property-frame">
+    <div class="html-panel" id="property-panel">
+    </div>
+   </div>
+   <div class="column-legend-shell" id="property-legend">
+   </div>
+  </aside>
+  <footer id="bottom-strip">
+   <div id="bottom-row">
+    <span id="live-indicator">
+     Waiting…
+    </span>
+    <span id="bottom-explorer-status">
+     RUNNING / NORMAL STAGNATION - Attempts: 0
+    </span>
+    <span id="hint">
+     Tab: game mode · WASD / arrows: pan · + / -: zoom · Ctrl+1-9: floor · Ctrl+0: 3D Chess · C: connections · 3D modes: toolbar · L: light/dark · double-click / Esc: reset
+    </span>
+   </div>
+   <div id="bottom-response">
+   </div>
+  </footer>
+  </div>
+  <script>
+   function CinterForgeIFPlayerCloseWindow() {
+    if (window.parent && window.parent !== window) {
+     window.parent.postMessage({type: "cinterforge.ifplayer.close", source: "ifplayer"}, "*");
+     return;
+    }
+    // Safari may refuse window.close() for a tab launched by an external
+    // process. Try the real close first; if the browser keeps the tab alive,
+    // dismiss IFPlayer deterministically instead of leaving a dead Quit button.
+    window.close();
+    window.setTimeout(function () {
+     try { window.location.replace('about:blank'); } catch (_) {}
+    }, 80);
+   }
+  </script>
+  <script src="Runtime/projects.js"></script>
+  <script src="Runtime/Engine/Play/CIFPlayBootstrap.js">
+  </script>
+  <!-- One shared Babylon runtime for IFPlayer Map + OWB/RPG. Keep every Babylon package on the exact same release. -->
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylon.js"></script>
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylon.gui.min.js"></script>
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylonjs.loaders.min.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFGltf21ExternalAssets.js?live-master-20260930-2"></script>
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylonjs.materials.min.js"></script>
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylonjs.serializers.min.js"></script>
+  <script defer="" src="Runtime/Libs/vendor/babylon/9.26.1/babylon.inspector-v2.bundle.js"></script>
+  <script defer="" src="Runtime/Libs/HavokPhysics_umd.js"></script>
+  <script defer="" src="Runtime/Libs/pep.js"></script>
+  <script defer="" src="Runtime/Libs/vue.global.prod.min.js"></script>
+  <script defer="" src="Runtime/Engine/UI/CIFUIState.js"></script>
+  <script defer="" src="Runtime/Engine/Play/CIFRuntime.js"></script>
+  <script defer="" src="Runtime/Engine/Session/CinterZMachineSmoke.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldEditorSpatial.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorld.js?live-components-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldData.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldObject.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldCharacter.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldPhysics.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldSpatial.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldRepository.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMap.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapShell.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapTransformCage.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapSelection.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapPlacement.js?live-spatial-sync-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapCamera.js"></script>
+  <script defer="" src="Runtime/Engine/World/CIFWorldStore.js"></script>
+<script defer="" src="Runtime/Engine/UI/CIFRoomBrowser.js"></script>
+  <script defer="" src="Runtime/Engine/UI/CIFPanels.js"></script>
+  <script defer="" src="Runtime/Engine/Graph/CIFAgents.js"></script>
+  <script defer="" src="Runtime/Engine/Graph/CIFGraph.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIFPlayerInput.js?test-directional-sprint-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerCameraRig.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerCombatController.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerMovement.js?persistent-world-view-profile-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerInventory.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerInteraction.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIPlayerTime.js"></script>
+  <script defer="" src="Runtime/Engine/Test/CITestRegressionWorld.js?project-bootstrap-preload-20260930-1-test-view-single-authority-1"></script>
+  <script defer="" src="Runtime/Engine/Session/CIGameState.js"></script>
+  <script defer="" src="Runtime/Engine/Test/CITestRuntime.js?live-components-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Play/CIPlayRuntime.js"></script>
+  <script defer="" src="Runtime/Engine/Test/CITestStoryWorld.js?terrain-physics-edit-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapTerrainTransformCage.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapTerrain.js?persistent-view-fix-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAsset.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetLibrary.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetDownload.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetPreview.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetThumbnail.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetAssignment.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Providers/CIFAssetObjaverse.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Providers/CIFAssetPD12M.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Providers/CIFAssetMixamo.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Providers/CIFAssetCloudflare.js"></script>
+  <script defer="" src="Runtime/Engine/Map/CIFMapRuntime.js?test-view-single-authority-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Asset/Blockify/CIFBlockify.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Blockify/CIFBlockifyPreview.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Blockify/CIFBlockifyBatch.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/Blockify/CIFBlockifyMinecraftServer.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetEditor.js"></script>
+  <script defer="" src="Runtime/Engine/Asset/CIFAssetBrowser.js"></script>
+  <script defer="" src="Runtime/Engine/Player/CIFPlayerRPG.js?project-bootstrap-preload-20260930-1"></script>
+  <script defer="" src="Runtime/Engine/Play/CIFCommands.js"></script>
+  <script defer="" src="Runtime/Engine/UI/CIFLobby.js?persistent-world-immutable-20260930-1"></script>
+ </body>
+</html>

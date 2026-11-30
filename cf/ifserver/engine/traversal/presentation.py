@@ -862,23 +862,11 @@ SOURCE = r'''    def _live_object_progress() -> tuple[int, int]:
         # assembled traversal module rather than this presentation component.
         # Resolve by the canonical directory name instead of fragile parent-depth
         # arithmetic; this remains correct when the component loader changes depth.
-        _runtime_source_file = Path(__file__).resolve()
-        ifplayer_source_root = next(
-            (ancestor for ancestor in _runtime_source_file.parents if ancestor.name == "ifplayer"),
-            None,
-        )
-        if ifplayer_source_root is None:
-            raise RuntimeError(
-                f"[ifplayer] cannot resolve canonical IFPlayer source root from {_runtime_source_file}"
-            )
-        # Babylon itself is now owned by the IFPlayer host as one shared 9.26.1
-        # runtime.  OWB must not carry a second local Babylon core.  The local
-        # RPG-specific dependencies that remain source-owned are Havok and its
-        # WASM payload.
-        _repo_root = next((a for a in ifplayer_source_root.parents if (a / "CinterForgeWebApp").is_dir()), None)
-        if _repo_root is None:
-            raise RuntimeError(f"[ifplayer] cannot resolve repository root from {ifplayer_source_root}")
-        _if_libs = _repo_root / "CinterForgeWebApp" / "static" / "Code" / "Libs"
+        from cf.ifserver.engine.build_layout import if_browser_code_root
+        _code_root = if_browser_code_root()
+        ifplayer_source_root = _code_root / "IFPlayer"
+        _if_libs = _code_root / "Libs"
+        _repo_root = Path(__file__).resolve().parents[5]
         _required_source_files = (
             _if_libs / "Havok" / "HavokPhysics_umd.js",
             _if_libs / "Havok" / "HavokPhysics.wasm",

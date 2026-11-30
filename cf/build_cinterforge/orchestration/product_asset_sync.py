@@ -1368,7 +1368,7 @@ def download_developer_runtime(repo_root: Path, config: Path) -> None:
     result=install_directory(repo_root,cache); log(f"Installed published developer runtime: roots={','.join(x['path'] for x in result.get('roots', []))}")
 
 def download_third_party_web_tools(repo_root: Path, config: Path) -> None:
-    from runtime.third_party_web_tools import WEB_TOOLS, _validate_tool_root, archive_name, install_tool_archive
+    from runtime.third_party_web_tools import WEB_TOOLS, _validate_tool_root, archive_name, install_tool_archive, tool_root
     cache_root = builds_root(repo_root) / "Intermediates" / "Download" / "ThirdPartyWebTools"
     provider = _third_party_web_tools_provider(); base_prefix = _third_party_web_tools_prefix()
     installed = []
@@ -1387,7 +1387,7 @@ def download_third_party_web_tools(repo_root: Path, config: Path) -> None:
         # Plain Setup must be able to bootstrap from that package before the new
         # independently-published Cloudflare component exists.  This is a binary
         # consumer restore only: it never acquires source or invokes Git/npm/Node.
-        existing_root = builds_root(repo_root) / "InteractiveFiction" / tool_name
+        existing_root = tool_root(repo_root, tool_name)
         vendor_restore_error = None
         try:
             _validate_tool_root(existing_root, tool_name)

@@ -1,0 +1,269 @@
+<!--
+  CINTERFORGE MODULE PURPOSE
+  Open World Builder EffectEditor editor
+  Purpose: Implements the specialized authoring UI and preview behavior for this editor.
+  Ownership boundary: The editor consumes the shared OWB runtime; it must not become a second owner of IFPlayer navigation or application input.
+  Maintenance rule: preserve runtime behavior and keep the document focused on this editor/presentation responsibility.
+-->
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>CinterForge Effect Editor</title>
+    <style>
+      body,
+      html {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+
+      #app {
+        height: 100%;
+      }
+
+      #renderCanvas {
+        flex: 1;
+        width: 100%;
+        height: 100%;
+      }
+
+      #controls {
+        width: 240px;
+        padding: 10px;
+        background: #222;
+        color: #eee;
+        font-family: sans-serif;
+        position: absolute;
+        top: 0px;
+      }
+
+      button {
+        width: 100%;
+        margin: 5px 0;
+        padding: 8px;
+        background: #444;
+        border: none;
+        color: #eee;
+        cursor: pointer;
+      }
+
+      input[type="range"] {
+        width: 100%;
+      }
+
+      label {
+        font-size: 0.9em;
+        display: block;
+        margin-top: 10px;
+      }
+
+      .search-box {
+        width: 92%;
+        padding: 8px;
+        margin: 10px 0;
+        background: #333;
+        border: 1px solid #555;
+        color: #eee;
+      }
+
+      .preset-list {
+        max-height: 200px;
+        overflow-y: auto;
+      }
+
+      button.selected {
+        background: #666;
+        border-left: 4px solid #4caf50;
+      }
+    </style>
+    <!-- Exact Babylon 9.26.1 merged runtime: core + GUI + loaders + materials + serializers + inspector. -->
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.js"></script>
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.gui.min.js"></script>
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.loaders.min.js"></script>
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.materials.min.js"></script>
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylonjs.serializers.min.js"></script>
+      <script src="/rpg/lib/vendor/babylon/9.26.1/babylon.inspector-v2.bundle.js"></script>
+    <script src="/rpg/lib/vue.global.prod.min.js"></script>
+  </head>
+
+  <body>
+    <canvas id="renderCanvas"></canvas>
+
+    <div id="app">
+      <div id="controls">
+        <h3>Presets</h3>
+        <input type="text" v-model="search" placeholder="Search presets..." class="search-box" />
+
+        <div class="preset-list">
+          <button v-for="preset in filteredPresets" :key="preset.name" @click="applyPreset(preset)" :class="{ 'selected': currentPreset === preset.name }">{{ preset.name }}</button>
+        </div>
+        <br /><br />
+        <div>
+          <label> <input type="checkbox" v-model="circularMotion" /> Enable Circular Motion </label>
+        </div>
+        <div v-if="circularMotion" class="parameter-controls">
+          <label>Radius: {{ radius.toFixed(1) }}</label>
+          <input type="range" v-model.number="radius" min="1" max="10" step="0.1" />
+        </div>
+        <br /><br />
+        <button @click="exportPS">Export Effects</button>
+
+        <div v-if="activePreset" class="parameter-controls">
+          <div>
+            <label>Emit Rate: {{ activePreset.emitRate }}</label>
+            <input type="range" v-model.number="activePreset.emitRate" min="100" max="1000" @input="rebuild" />
+          </div>
+
+          <div>
+            <label>Size: {{ activePreset.size.toFixed(2) }}</label>
+            <input type="range" v-model.number="activePreset.size" min="0.2" max="2" step="0.1" @input="rebuild" />
+          </div>
+
+          <div>
+            <label>Lifetime: {{ activePreset.lifetime.toFixed(2) }}</label>
+            <input type="range" v-model.number="activePreset.lifetime" min="0.2" max="2" step="0.1" @input="rebuild" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>window.CINTERFORGE_RPG_BABYLON=window.BABYLON;</script>
+    <script type="module">
+      import { createParticlePreset, particlePresetDefaults, particlePresetNames } from "/rpg/combat/visual/ParticlePresets.js";
+
+      window.addEventListener("DOMContentLoaded", async function () {
+        // 2) init Babylon
+        const canvas = document.getElementById("renderCanvas");
+        const engine = new BABYLON.Engine(canvas, true);
+        // cinterforge editor engine cleanup: these editors run in an embedded
+        // document with their own canvas/engine. Dispose it as soon as the
+        // document is removed so closing an editor cannot leave a WebGL context
+        // or render loop alive behind the RPG runtime.
+        window.addEventListener("pagehide", () => {
+        try { engine.stopRenderLoop(); } catch (_) {}
+        try { engine.scenes?.slice?.().forEach(scene => scene?.dispose?.()); } catch (_) {}
+        try { engine.dispose(); } catch (_) {}
+        }, { once: true });
+        const scene = new BABYLON.Scene(engine);
+        const camera = new BABYLON.ArcRotateCamera("cam", -Math.PI / 2, 1.2, 30, BABYLON.Vector3.Zero(), scene);
+        camera.target = new BABYLON.Vector3(0, 2, 0);
+        camera.lowerRadiusLimit = 1;
+        camera.wheelDeltaPercentage = 0.02;
+        camera.attachControl(canvas, true);
+        new BABYLON.HemisphericLight("light", new BABYLON.Vector3(0, 1, 0), scene);
+        engine.runRenderLoop(() => scene.render());
+        window.addEventListener("resize", () => engine.resize());
+
+        // Add debug layer toggle on Tab key
+
+        const presets = particlePresetNames().map((name) => particlePresetDefaults(name));
+
+        // Initialize Vue app
+        const app = Vue.createApp({
+          data() {
+            return {
+              presets,
+              activePreset: null,
+              name: "New Effect",
+              currentSet: null,
+              search: "",
+              currentPreset: null,
+              circularMotion: false,
+              angle: 0,
+              radius: 5,
+            };
+          },
+          computed: {
+            filteredPresets() {
+              return this.search ? this.presets.filter((p) => p.name.toLowerCase().includes(this.search.toLowerCase())) : this.presets;
+            },
+          },
+          methods: {
+            applyPreset(preset) {
+              this.currentPreset = preset.name;
+              this.activePreset = { ...particlePresetDefaults(preset.name), ...preset };
+              this.rebuild();
+            },
+            rebuild() {
+              if (!this.currentPreset || !this.activePreset) return;
+              if (this.currentSet) this.currentSet.dispose();
+              this.currentSet = createParticlePreset(scene, this.currentPreset, this.activePreset);
+              this.currentSet.start();
+            },
+            setupPostProcess() {
+              // Standalone VFX preview is intentionally self-contained.  Do not
+              // depend on the removed OWB demo environment, skybox or LUT.
+              scene.clearColor = new BABYLON.Color4(0.025, 0.03, 0.045, 1);
+              const ground = BABYLON.MeshBuilder.CreateGround("effectEditorGround", { width: 36, height: 36 }, scene);
+              const groundMaterial = new BABYLON.PBRMaterial("effectEditorGroundMaterial", scene);
+              groundMaterial.albedoColor = new BABYLON.Color3(0.07, 0.08, 0.10);
+              groundMaterial.metallic = 0;
+              groundMaterial.roughness = 0.94;
+              ground.material = groundMaterial;
+
+              const pipeline = new BABYLON.DefaultRenderingPipeline("effectEditorPipeline", true, scene, [camera]);
+              pipeline.samples = 4;
+              pipeline.fxaaEnabled = true;
+              pipeline.bloomEnabled = true;
+              pipeline.bloomThreshold = 0.08;
+              pipeline.bloomWeight = 0.35;
+              const imgProc = pipeline.imageProcessing;
+              imgProc.contrast = 1.2;
+              imgProc.exposure = 1.1;
+              imgProc.toneMappingEnabled = true;
+              imgProc.toneMappingType = BABYLON.ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
+            },
+            exportPS() {
+              const systems = scene.particleSystems;
+              if (!systems.length) {
+                alert("No effects to export");
+                return;
+              }
+
+              try {
+                // Use Babylon's SerializationHelper to properly serialize the particle systems
+                const exportData = {
+                  systems: systems.map((ps) => {
+                    return ps.serialize();
+                  }),
+                };
+
+                const json = JSON.stringify(exportData, null, 2);
+                const link = document.createElement("a");
+                link.href = "data:text/json;charset=utf-8," + encodeURIComponent(json);
+                link.download = this.name + ".json";
+                link.click();
+              } catch (error) {
+                console.error("Export failed:", error);
+                alert("Failed to export effects");
+              }
+            },
+          },
+          mounted() {
+            this.applyPreset(this.presets.filter((p) => p.name === "blueFire")[0]);
+
+            scene.onBeforeRenderObservable.add(() => {
+              if (this.currentSet) {
+                const offset = this.circularMotion ? { x: this.radius * Math.cos(this.angle), z: this.radius * Math.sin((this.angle += 0.01)) } : { x: 0, z: 0 };
+
+                this.currentSet.systems.forEach((system) => {
+                  if (system.emitter && typeof system.emitter === "object" && "x" in system.emitter) {
+                    system.emitter.x = offset.x;
+                    system.emitter.z = offset.z;
+                  } else if (system.worldOffset) {
+                    system.worldOffset.x = offset.x;
+                    system.worldOffset.z = offset.z;
+                  }
+                });
+              }
+            });
+
+            this.setupPostProcess();
+          },
+        }).mount("#app");
+      });
+    </script>
+  </body>
+</html>

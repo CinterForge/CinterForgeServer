@@ -1,0 +1,9 @@
+<!--
+  CINTERFORGE MODULE PURPOSE
+  Open World Builder NPCDialogEditor editor
+  Purpose: Implements the specialized authoring UI and preview behavior for this editor.
+  Ownership boundary: The editor consumes the shared OWB runtime; it must not become a second owner of IFPlayer navigation or application input.
+  Maintenance rule: preserve runtime behavior and keep the document focused on this editor/presentation responsibility.
+-->
+
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CinterForge NPC Dialog Editor</title><style>html,body{margin:0;height:100%;background:#0d1015;color:#eee;font-family:system-ui}#host{position:relative;height:100%}</style></head><body><div id="host"></div><script type="module">import {createNPCDialogEditor} from '/rpg/editors/NPCDialogEditor.js';const demo={name:'NPC',conversationTopics:[{topic:'Greeting',response:'Hello.',if_node:''}]};createNPCDialogEditor({host:document.getElementById('host'),npcs:[demo],selectedNPC:demo});</script></body></html>

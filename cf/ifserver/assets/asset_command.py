@@ -61,6 +61,8 @@ from .asset_test_server import (
 _ASSET_COMMAND_JOBS: dict[str, dict[str, Any]] = {}
 
 
+from cf.ifserver.engine.build_layout import if_browser_code_root
+
 def _migration_asset_category(source_path: str) -> str:
     """Map the authored source grouping to the public gallery category."""
     parts = {part.casefold() for part in Path(str(source_path or "").replace("\\", "/")).parts}
@@ -829,7 +831,7 @@ def execute_asset_command(body: dict[str, Any], *, presentation_dir: Path) -> di
         background_width = 1536
         background_height = 864
 
-        runtime_root = project_root() / "CinterForgeWebApp" / "static" / "Code" / "IFPlayer" / "Runtime" / "Libs" / "vendor" / "babylon" / "9.26.1"
+        runtime_root = if_browser_code_root(project_root()) / "IFPlayer" / "Runtime" / "Libs" / "vendor" / "babylon" / "9.26.1"
         viewer_root = root / "_viewer"
         viewer_root.mkdir(parents=True, exist_ok=True)
         for library_name in ("babylon.js", "babylonjs.loaders.min.js"):
