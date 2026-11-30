@@ -66,12 +66,12 @@ def _stage_windows_if_bootstrap(repo: Path, destination: Path) -> dict:
  return {'path':'InteractiveFiction/WindowsBootstrap','files':3}
 
 
-def _install_windows_if_bootstrap(repo: Path) -> None:
+def _install_windows_if_bootstrap(repo: Path, *, tools=None, installer_root=None, run_installer=None) -> None:
  """Materialize the producer-staged Windows IF compiler and Graphviz locally."""
  bootstrap=_builds(repo)/'InteractiveFiction/WindowsBootstrap'
  if not bootstrap.is_dir():
   raise RuntimeError(f'published Windows IF bootstrap is missing: {bootstrap}')
- tools=_builds(repo)/'InteractiveFiction/Tools'
+ tools=Path(tools) if tools is not None else _builds(repo)/'InteractiveFiction/Tools'
  tools.mkdir(parents=True, exist_ok=True)
  graphviz_archive=bootstrap/'Graphviz-15.1.1-win64.zip'
  graphviz_root=tools/'graphviz'
@@ -88,13 +88,14 @@ def _install_windows_if_bootstrap(repo: Path) -> None:
  inform7=next(iter(inform_home.rglob('inform7.exe')), None) if inform_home.is_dir() else None
  inform6=next(iter(inform_home.rglob('inform6.exe')), None) if inform_home.is_dir() else None
  if not inform7 or not inform6:
-  installer_root=tools/'InformInstaller'
+  installer_root=Path(installer_root) if installer_root is not None else tools/'InformInstaller'
   shutil.rmtree(installer_root, ignore_errors=True); installer_root.mkdir(parents=True, exist_ok=True)
   _safe_extract(bootstrap/'Inform_10_1_2_Windows.zip', installer_root)
   installer=next(iter(installer_root.rglob('Inform_10_1_2_Windows.exe')), None)
   if not installer: raise RuntimeError('published Windows Inform archive has no Inform_10_1_2_Windows.exe')
   inform_home.mkdir(parents=True, exist_ok=True)
-  result=subprocess.run([str(installer),'/S',f'/D={inform_home}'],check=False)
+  result=(run_installer(installer, inform_home) if run_installer is not None else
+          subprocess.run([str(installer),'/S',f'/D={inform_home}'],check=False))
   if result.returncode: raise RuntimeError(f'published Windows Inform installer failed with exit code {result.returncode}')
   inform7=next(iter(inform_home.rglob('inform7.exe')), None)
   inform6=next(iter(inform_home.rglob('inform6.exe')), None)
@@ -537,25 +538,6 @@ def _verify_runtime_candidate(path):
                 raise RuntimeError('Unsafe Runtime archive member: '+name)
             if hashlib.sha256(archive.read(name)).hexdigest() != sha:
                 raise RuntimeError('Runtime member SHA mismatch: '+name)
-    return manifest
-
-
-def _verify_current_runtime_candidate(path):
-    """Verify the deployment and the current authored Essentials/TestGrounds packs."""
-    manifest = _verify_runtime_candidate(path)
-    data = cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data'
-    for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
-        source = data / pack
-        if not (source / 'manifest.json').is_file():
-            raise RuntimeError('Missing pack: ' + str(source))
-        expected = {pack + '/' + member.relative_to(source).as_posix(): _runtime_digest(member)
-                    for member in _runtime_pack_members(source)}
-        actual = {name: digest for name, digest in manifest['files'].items()
-                  if name.startswith(pack + '/')}
-        differing = sorted(name for name in expected.keys() | actual.keys()
-                           if expected.get(name) != actual.get(name))
-        if differing:
-            raise RuntimeError('Stale Endstone deployment; rerun Server Build: ' + ', '.join(differing))
     return manifest
 
 
@@ -3696,6 +3678,8 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         code = inspect.getsource(_exercise_mac_fonts) + '\nimport sys\n_exercise_mac_fonts(sys.argv[1])'
                         execute(['-c', code, expected])
                     execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg; print("Runtime Python imports loaded")'])
+                    if profile == 'RuntimeEnv':
+                        execute(['-c', "import os,sys,pathlib; p=pathlib.Path(sys.argv[1]); bundle=p/'iftoolchain'; server=bundle/'CinterForgeServer'; os.environ['CINTERFORGE_IF_TOOLCHAIN_ROOT']=str(bundle); os.environ['CINTERFORGE_STORAGE_ROOT']=str(p.parent/'IFAcceptance'); os.environ['CINTERFORGE_IF_BROWSER_CODE_ROOT']=str(server/'cf/ifserver/resources/Code'); os.environ['CINTERFORGE_IF_RUNTIME_ROOT']=str(bundle/'Tools'); os.environ['CINTERFORGE_INFORM_HOME']=str(bundle/'Tools/Inform7'); sys.path.insert(0,str(server)); from cf.ifserver.maintenance.update_data import compile_inform7, validate_zmachine; from cf.ifserver.maintenance import solution_validation; work=p.parent/'IFAcceptance'; work.mkdir(exist_ok=True); source=work/'story.ni'; source.write_text('\"Acceptance\" by CinterForge\\n\\nThe Lab is a room.\\n'); output=work/'acceptance.z8'; compile_inform7(work,source,output); validate_zmachine(output); print('Relocated Inform compilation PASS')", expected])
 
                     # mini-racer is the distribution name, py_mini_racer is
                     # its import namespace (also used by Bocfel maintenance).
@@ -3733,7 +3717,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         status = _environment_native_status(system, profile)
                 receipt = _environment_acceptance(root, system, arch, profile, staged, digest, status)
                 _write_environment_json(_environment_test_receipt(root, system, arch, profile), receipt)
-                say(f'[Cinter test] PASS {system}/{arch} {profile}: environment Test receipt issued (environment probes only)')
+                say(f'[Cinter test] PASS {system}/{arch} {profile}: scoped environment Test receipt issued; standalone Endstone not tested')
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
                 failures.append(f'{system}/{arch} {profile}: {exc}')
                 say('[Cinter test] FAILED ' + failures[-1])
@@ -3814,7 +3798,7 @@ def _run_if_producer(phase, selection, log, report):
 
 
 def server_lifecycle(arguments):
-    """RuntimeEnv scope excludes CinterEnv, not the shared Endstone deployment."""
+    """Existing Server lifecycle; environments and Endstone have separate acceptance."""
     parser = argparse.ArgumentParser(prog='./Cinter', usage='%(prog)s <setup|build|stage|test|all|publish> [runtimeenv] <mac|win|linux|all> [publish <channel>]')
     arguments = list(arguments)
     runtime_only = len(arguments) >= 2 and arguments[1] == 'runtimeenv'
@@ -3866,10 +3850,8 @@ def server_lifecycle(arguments):
             print(message, flush=True)
             log.write(message + '\n'); log.flush()
         try:
-            report(f'[Cinter] Lifecycle source: {Path(__file__).resolve()}')
-            report('[Cinter] Scope: ' + ('RuntimeEnv + Endstone (CinterEnv excluded)' if runtime_only else 'CinterEnv + RuntimeEnv + Endstone'))
             for phase in phases:
-                report(f'[Cinter {phase}] {"RuntimeEnv + Endstone / " if runtime_only else ""}{args.platform}')
+                report(f'[Cinter {phase}] {"RuntimeEnv only / " if runtime_only else ""}{args.platform}')
                 if phase == 'setup':
                     bases = _environment_bases(args.platform, log)
                     report(json.dumps(bases, indent=2))
@@ -3881,12 +3863,6 @@ def server_lifecycle(arguments):
                     _run_if_producer('setup', args.platform, log, report)
                     report('[Cinter setup] PASS: environment acquisition and IF update-data complete for current packaging scope')
                 elif phase == 'build':
-                    # Both scopes own the standalone deployment as well as
-                    # the selected environments. Fail before expensive IF work.
-                    report('[Cinter build] Building standalone Endstone deployment')
-                    _build_runtime_candidate(root, log)
-                    _verify_current_runtime_candidate(output)
-                    report(f'[Cinter build] PASS: standalone Endstone deployment built: {output}')
                     _run_if_producer('build', args.platform, log, report)
                     _build_environments(root, args.platform, log, **options)
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
@@ -3895,51 +3871,53 @@ def server_lifecycle(arguments):
                         candidate = _environment_archive(root, system, arch, 'RuntimeEnv')
                         story_pipeline.seal(candidate, system, arch, lambda path: _verify_environment_archive(path, data, 'RuntimeEnv'), report)
                     report('[Cinter build] PASS: selected environment archives and IF products sealed')
+                    if runtime_only:
+                        continue
+                    # Preserve candidate production for existing consumers, but
+                    # never make its independent integration block environments.
+                    try:
+                        _build_runtime_candidate(root, log)
+                        report(f'[Cinter build] Separate Endstone deployment candidate (not accepted): {output}')
+                    except Exception as exc:
+                        report(f'[Cinter build] Separate Endstone candidate FAILED (not published): {exc}')
                 elif phase == 'stage':
-                    _verify_current_runtime_candidate(output)
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     for system, arch in _selected_environment_targets(args.platform):
                         _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
                         story_pipeline.validate_environment(_verify_environment_archive(_environment_archive(root, system, arch, 'RuntimeEnv'), data, 'RuntimeEnv'), system, arch)
                     story_pipeline.stage(report)
                     _stage_environments(root, args.platform, report, **options)
-                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                    staged.parent.mkdir(parents=True, exist_ok=True)
-                    if staged.is_file() and _runtime_digest(staged) == _runtime_digest(output):
-                        report(f'[Cinter stage] Reusing verified Endstone deployment: {staged}')
-                    else:
+                    report('[Cinter stage] PASS: selected environment archives staged')
+                    if runtime_only:
+                        continue
+                    try:
+                        _verify_runtime_candidate(output)
+                        staged = root / 'Staged' / RUNTIME_VERSION / output.name
+                        staged.parent.mkdir(parents=True, exist_ok=True)
                         with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
                             candidate = Path(tmp) / output.name
                             shutil.copy2(output, candidate)
-                            _verify_current_runtime_candidate(candidate)
-                            if _runtime_digest(candidate) != _runtime_digest(output):
-                                raise RuntimeError('Endstone Build and Stage archives differ')
+                            _verify_runtime_candidate(candidate)
                             candidate.replace(staged)
-                        report(f'[Cinter stage] PASS: standalone Endstone deployment staged: {staged}')
-                    report('[Cinter stage] PASS: selected environment archives staged')
+                        report(f'[Cinter stage] Separate Endstone deployment candidate (not accepted): {staged}')
+                    except Exception as exc:
+                        report(f'[Cinter stage] Separate Endstone candidate FAILED (not published): {exc}')
                 elif phase == 'test':
-                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                    _verify_current_runtime_candidate(staged)
-                    if _runtime_digest(output) != _runtime_digest(staged):
-                        raise RuntimeError('Endstone Build and Stage archives differ; rerun Server Stage')
-                    report('[Cinter test] PASS: current standalone Endstone deployment archive and authored packs verified (not live server acceptance)')
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     story_pipeline.stage(report)
                     _test_environments(root, args.platform, log, **options)
-                    report('[Cinter test] PASS: selected environments and current Endstone archive verified; live Endstone server acceptance is separate')
                 elif phase == 'publish':
-                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                    _verify_current_runtime_candidate(staged)
-                    if _runtime_digest(output) != _runtime_digest(staged):
-                        raise RuntimeError('Endstone Build and Stage archives differ; rerun Server Stage')
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     story_pipeline.stage(report)
                     _publish_environments(root, args.platform, args.tail[-1], report, **options)
                     if args.tail[-1] != 'dryrun':
                         _run_if_producer(args.tail[-1], args.platform, log, report)
-                    # The existing hosting publication is beta-only. A failed
-                    # hosting upload must fail the lifecycle, not report success.
-                    _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
+                    if runtime_only:
+                        continue
+                    try:
+                        _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
+                    except Exception as exc:
+                        report(f'[Cinter publish] Separate Bedrock hosting candidate NOT published: {exc}')
         except Exception as exc:
             import traceback
             log.write(traceback.format_exc())

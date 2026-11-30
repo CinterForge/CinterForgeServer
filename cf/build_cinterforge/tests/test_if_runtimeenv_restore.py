@@ -312,3 +312,136 @@ def test_source_only_inform_project_requests_release_seed(tmp_path, monkeypatch)
     with pytest.raises(RuntimeError, match='fixture compile failure'):
         u._select_assistant_story_rows(tmp_path, [])
     assert seed.read_bytes() == b'release fixture'
+
+
+@pytest.mark.parametrize('system,arch,key', [('linux','x64','linux-x86_64'), ('win','x64','windows-x86_64')])
+def test_foreign_if_setup_restores_target_bundle_without_mutating_host(tmp_path, monkeypatch, system, arch, key):
+    import json
+    import subprocess
+    import sys
+    import tarfile
+    from contextlib import contextmanager
+    from cf.build_cinterforge.runtime import developer_runtime_bundle as d
+    import cf.io.CinterIO as cio
+
+    root = tmp_path/'Builds/InteractiveFiction'
+    host = root/'Tools'; host.mkdir(parents=True)
+    (host/'keep').write_text('macOS authority')
+    host_before = i._inventory(host)
+    monkeypatch.setattr(i, 'root', lambda: root)
+    monkeypatch.setattr(i, 'native_target', lambda: ('mac','arm64'))
+    terminal = Path(__file__).resolve().parents[4]/'CinterForgeTerminal'
+    monkeypatch.setattr(cio, 'cinterforgeSiblingRepoPath', lambda *a: terminal)
+    monkeypatch.syspath_prepend(str(terminal))
+    from host.lifecycle import amd64_backend
+    from host.windows import windows_environment
+    events=[]
+    @contextmanager
+    def managed(builds, *, setup):
+        assert builds == root.parent and setup
+        events.append('guest'); yield
+    monkeypatch.setattr(amd64_backend, 'managed_amd64_backend', managed)
+    class Cross:
+        def __init__(self, builds): assert builds == root.parent
+        def ensure_portable_image(self): return self
+        def prepare_wine_runtime(self): events.append('wine')
+        def path(self, path): return str(path)
+        def execute(self, command, **kwargs):
+            events.append(command)
+            assert ('wine' in command) == (system == 'win')
+            return subprocess.CompletedProcess(command, 0, 'fixture compiler version')
+    monkeypatch.setattr(windows_environment, 'WindowsCrossEnvironment', Cross)
+    source = tmp_path/'fixture/Tools'
+    (source/'Inform7/Internal').mkdir(parents=True)
+    (source/'Inform7/Internal/Standard Rules.i7x').write_text('fixture')
+    suffix = '.exe' if system == 'win' else ''
+    for name in ('bin/dot','Inform7/inform7','Inform7/inform6','Inform7/inblorb'):
+        p=source/(name+suffix); p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text(key+name); p.chmod(0o755)
+    (source/'manifest.json').write_text(json.dumps({'schema':'cinterforge.if.runtime-tools.v1','platform':key,'tools':{'dot':'bin/dot'+suffix}}))
+    cache=root/'ToolBundles'; cache.mkdir()
+    archive=cache/f'CinterForge-InteractiveFictionRuntime-v2-{key}.tar.gz'
+    with tarfile.open(archive,'w:gz') as tar: tar.add(source,arcname='Tools')
+    monkeypatch.setattr(d, '_download', lambda *a: pytest.fail('unexpected network acquisition'))
+    target=i.tools_target(system,arch)
+    assert not target.exists()
+    i._acquire_foreign_tools(tmp_path,system,arch,lambda _:None)
+    assert i._inventory(host)==host_before
+    assert i._validate_tools(target,system,arch)['inform7'].read_text()==key+'Inform7/inform7'
+    receipt=json.loads((target/'Inform/inform.json').read_text())
+    assert receipt['platform']==('windows-x64' if system=='win' else 'linux-x64')
+    assert len(receipt['tools'])==2
+    assert events.count('guest')==1 and events.count('wine')==(system=='win')
+    # Exact acquired target is reused without a second guest or network request.
+    before=list(events)
+    i._acquire_foreign_tools(tmp_path,system,arch,lambda _:None)
+    assert events==before
+    # Corrupt a receipted member; restore exact bytes from the retained archive.
+    tool=target/'Inform7'/('inform7'+suffix)
+    tool.write_text('corrupt')
+    i._acquire_foreign_tools(tmp_path,system,arch,lambda _:None)
+    assert tool.read_text()==key+'Inform7/inform7'
+    assert events.count('guest')==2
+    assert i._inventory(host)==host_before
+
+
+def test_setup_acquires_missing_foreign_tools_before_running_producers(tmp_path, monkeypatch):
+    monkeypatch.setattr(i,'root',lambda:tmp_path)
+    monkeypatch.setattr(i,'native_target',lambda:('mac','arm64'))
+    events=[]
+    monkeypatch.setattr(i,'_ensure_projects',lambda report:None)
+    monkeypatch.setattr(i,'_native_tools',lambda *args:events.append('native') or {})
+    monkeypatch.setattr(i,'_acquire_foreign_tools',lambda repo,system,arch,report:events.append((system,arch)))
+    monkeypatch.setattr(i,'_copy',lambda *args:None)
+    monkeypatch.setattr(i,'_run',lambda python,module,*args:events.append(module))
+    i.setup('python',lambda _:None,target=('linux','x64'))
+    assert events[:2]==['native',('linux','x64')]
+    assert 'cf.ifserver.maintenance.update_data' in events[2:]
+    events.clear()
+    i.setup('python',lambda _:None,target=('mac','arm64'))
+    assert events[0]=='native' and ('linux','x64') not in events
+
+
+def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path, monkeypatch):
+    """Package-manager fixtures; verify the actual staging path/alias logic."""
+    import json
+    import subprocess
+    import shutil
+    cache=tmp_path/'apt'; archives=cache/'archives'; archives.mkdir(parents=True)
+    packages={'graphviz':'1','libgvc6':'1','libc6':'1'}
+    for name in packages: (archives/(name+'.deb')).write_text(name)
+    inform=tmp_path/'inform.deb'; inform.write_text('official fixture')
+    def write(root, relative, value):
+        p=root/relative; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(value); p.chmod(0o755); return p
+    commands=[]
+    def check_output(command, **kwargs):
+        if command[0]=='apt-get': return '\n'.join('Inst '+name+' ('+version+' Debian)' for name,version in packages.items())
+        assert command[:2]==['dpkg-deb','-f']
+        return Path(command[2]).stem if command[-1]=='Package' else '1'
+    def run(command, **kwargs):
+        commands.append(command)
+        if command[:2]==['dpkg-deb','-x']:
+            name=Path(command[2]).stem; out=Path(command[3])
+            if name=='graphviz':
+                (out/'usr/bin').mkdir(parents=True)
+                (out/'usr/bin/dot').symlink_to('../sbin/libgvc6-config-update')
+                (out/'usr/bin/neato').symlink_to('dot')
+            elif name=='libgvc6':
+                write(out,'usr/sbin/libgvc6-config-update','graphviz fixture')
+                write(out,'usr/lib/x86_64-linux-gnu/graphviz/libgvplugin_core.so.6','plugin fixture')
+            elif name=='inform':
+                for exe in ('inform7','inform6','inblorb'): write(out,'usr/lib/x86_64-linux-gnu/inform7-ide/'+exe,exe)
+                write(out,'usr/share/inform7-ide/Languages/English/English Language.i7x','resource fixture')
+            else: pytest.fail('glibc must not be extracted into runtime')
+        return subprocess.CompletedProcess(command,0,'<svg/>' if '-Tsvg' in command else '')
+    monkeypatch.setattr(subprocess,'check_output',check_output)
+    monkeypatch.setattr(subprocess,'run',run)
+    dest=tmp_path/'candidate/Tools'
+    dest.parent.mkdir()
+    i._linux_if_packages(dest,inform,cache)
+    assert (dest/'bin/dot').read_text() == (dest/'bin/neato').read_text() == 'graphviz fixture'
+    assert not (dest/'bin/dot').is_symlink()
+    assert (dest/'Inform7/Internal/Languages/English/English Language.i7x').is_file()
+    assert (dest/'Inform7/Compilers/inform6').is_file()
+    assert set(json.loads((dest/'licenses/debian-packages.json').read_text())) == set(packages)
+    assert any('--download-only' in cmd for cmd in commands)

@@ -30,6 +30,21 @@ import tempfile
 from pathlib import Path
 
 
+def distribution_destination(channel: str) -> tuple[str, str, str]:
+    """Use the existing Server environment distribution channel layout."""
+    if channel == "internal":
+        bucket, domain = "cdn-assets-dev", "https://cdn-dev.ucreg.io"
+    elif channel in ("beta", "release"):
+        bucket, domain = "cinterforge", "https://cinterforge.ucreg.io"
+    else:
+        raise ValueError(f"Unsupported IF distribution channel: {channel!r}")
+    prefix = "CinterForgeServer/Distribution"
+    if channel == "beta":
+        prefix += "/beta"
+    prefix += "/InteractiveFiction"
+    return bucket, prefix, f"{domain}/{prefix}"
+
+
 def _run(command: list[str]) -> None:
     """Run one required publish step and fail immediately on any error."""
     print("[if-publish] exec: " + " ".join(command), flush=True)
@@ -41,6 +56,7 @@ def _upload_one(
     cloudflare_sync: Path,
     config: Path,
     provider: str,
+    bucket: str,
     prefix: str,
     archive: Path,
 ) -> None:
@@ -56,6 +72,8 @@ def _upload_one(
                 str(config),
                 "--provider",
                 provider,
+                "--require-bucket",
+                bucket,
                 "--prefix",
                 prefix.strip("/"),
                 "--local",
@@ -77,15 +95,15 @@ def main() -> int:
         help="Also rebuild/upload the monolithic Starter Pack bootstrap archive. Normal publishes are incremental-only.",
     )
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--provider", default=os.environ.get("CINTERFORGE_IF_PUBLISH_PROVIDER", "cloudflare_r2_usdz"))
-    parser.add_argument(
-        "--starter-prefix",
-        default=os.environ.get(
-            "CINTERFORGE_IF_STARTER_PUBLISH_PREFIX",
-            "interactive-fiction",
-        ),
-    )
+    parser.add_argument("--channel", choices=("internal", "beta", "release"), default="internal")
+    parser.add_argument("--provider", default="auto", help="Configured R2 provider for the selected channel bucket")
+    parser.add_argument("--starter-prefix", help="Must match the selected Server distribution channel prefix")
     args = parser.parse_args()
+    bucket, prefix, _ = distribution_destination(args.channel)
+    if args.starter_prefix and args.starter_prefix.strip("/") != prefix:
+        parser.error(f"IF distribution prefix for {args.channel} must be {prefix}")
+    args.starter_prefix = prefix
+    print(f"[if-publish] Channel {args.channel}: {bucket}/{prefix}", flush=True)
 
     repo = args.repo_root.resolve()
     script_root = Path(__file__).resolve().parent.parent
@@ -141,24 +159,24 @@ def main() -> int:
     # unless manifest.json and every referenced archive exist.
     _run([str(python), str(story_pack_builder), "validate-bundle", "--bundle-root", str(story_packs_root)])
 
-    print("[if-publish] Building incremental Starter Pack resource manifest (reusing canonical shared Assets)...", flush=True)
+    print("[if-publish] Building incremental Starter Pack resource manifest (self-contained channel objects)...", flush=True)
     _run([
         str(python), str(resource_sync), "build",
         "--root", str(starter_root),
         "--publish-root", str(resource_publish_root),
-        "--asset-root", str(builds / "Assets"),
-        "--asset-prefix", "assets",
+        # The legacy canonical Assets may be in another bucket. Keep this
+        # channel manifest self-contained rather than emitting broken R2 keys.
     ])
 
     if args.bootstrap_starter:
         print(f"[if-publish] Uploading Starter Pack bootstrap bundle: {starter_archive.name}", flush=True)
-        _upload_one(python, cloudflare_sync, args.config, args.provider, args.starter_prefix, starter_archive)
+        _upload_one(python, cloudflare_sync, args.config, args.provider, bucket, args.starter_prefix, starter_archive)
 
     print("[if-publish] Uploading individual story Pack deltas...", flush=True)
-    _run([str(python), str(cloudflare_sync), "upload-sync", "--config", str(args.config), "--provider", args.provider, "--prefix", args.starter_prefix.strip("/") + "/story-packs", "--local", str(story_packs_root), "--extension", "", "--no-delete", "--allow-upload"])
+    _run([str(python), str(cloudflare_sync), "upload-sync", "--config", str(args.config), "--provider", args.provider, "--require-bucket", bucket, "--prefix", args.starter_prefix.strip("/") + "/story-packs", "--local", str(story_packs_root), "--extension", "", "--no-delete", "--allow-upload"])
 
     print("[if-publish] Uploading incremental Starter Pack resources...", flush=True)
-    _run([str(python), str(cloudflare_sync), "upload-sync", "--config", str(args.config), "--provider", args.provider, "--prefix", args.starter_prefix.strip("/") + "/resources", "--local", str(resource_publish_root), "--extension", "", "--no-delete", "--allow-upload"])
+    _run([str(python), str(cloudflare_sync), "upload-sync", "--config", str(args.config), "--provider", args.provider, "--require-bucket", bucket, "--prefix", args.starter_prefix.strip("/") + "/resources", "--local", str(resource_publish_root), "--extension", "", "--no-delete", "--allow-upload"])
 
     mode = "bootstrap + incremental" if args.bootstrap_starter else "incremental"
     print(f"[if-publish] Interactive Fiction publish complete ({mode}).", flush=True)

@@ -124,7 +124,7 @@ def build(root: Path, publish_root: Path, asset_root: Path | None = None, asset_
     return payload
 
 
-def _r2_client(config: Path, provider: str):
+def _r2_client(config: Path, provider: str, required_bucket: str = ""):
     # Use the exact authenticated Cloudflare transport used by Publish.  This is
     # the internal/setup path when the public custom domain does not expose the
     # collaboration resource prefix.
@@ -132,12 +132,12 @@ def _r2_client(config: Path, provider: str):
         from cf.build_cinterforge.publishing import cloudflare_r2_sync as r2
     except ModuleNotFoundError:
         from publishing import cloudflare_r2_sync as r2
-    cache_key = (str(Path(config).expanduser()), str(provider))
+    cache_key = (str(Path(config).expanduser()), str(provider), required_bucket)
     cached = getattr(_r2_client, "_cache", {}).get(cache_key)
     if cached is not None:
         return cached
     with contextlib.redirect_stdout(io.StringIO()):
-        cfg = r2._load_config(config, provider)
+        cfg = r2._load_config(config, provider, required_bucket=required_bucket)
     result = (r2, cfg)
     cache = getattr(_r2_client, "_cache", {})
     cache[cache_key] = result
@@ -145,14 +145,14 @@ def _r2_client(config: Path, provider: str):
     return result
 
 
-def _r2_get(config: Path, provider: str, key: str) -> bytes:
-    r2, cfg = _r2_client(config, provider)
+def _r2_get(config: Path, provider: str, key: str, required_bucket: str = "") -> bytes:
+    r2, cfg = _r2_client(config, provider, required_bucket)
     _status, _headers, body = r2._request(cfg, "GET", key=key.strip("/"))
     return body
 
 
-def load_r2_manifest(config: Path, provider: str, prefix: str) -> dict:
-    data = json.loads(_r2_get(config, provider, f"{prefix.strip('/')}/{MANIFEST}").decode("utf-8"))
+def load_r2_manifest(config: Path, provider: str, prefix: str, required_bucket: str = "") -> dict:
+    data = json.loads(_r2_get(config, provider, f"{prefix.strip('/')}/{MANIFEST}", required_bucket).decode("utf-8"))
     if data.get("schema") != SCHEMA or not isinstance(data.get("resources"), list):
         raise RuntimeError(f"unsupported IF Starter resource manifest: {data.get('schema')!r}")
     return data
@@ -169,9 +169,9 @@ def load_manifest(path_or_url: str) -> dict:
     return data
 
 
-def install(root: Path, manifest_ref: str, base_url: str | None, *, r2_config: Path | None = None, r2_provider: str = "cloudflare_r2_usdz", r2_prefix: str = "interactive-fiction/resources") -> dict:
+def install(root: Path, manifest_ref: str, base_url: str | None, *, r2_config: Path | None = None, r2_provider: str = "cloudflare_r2_usdz", r2_prefix: str = "interactive-fiction/resources", r2_bucket: str = "") -> dict:
     root = root.resolve(); root.mkdir(parents=True, exist_ok=True)
-    manifest = load_r2_manifest(r2_config, r2_provider, r2_prefix) if r2_config else load_manifest(manifest_ref)
+    manifest = load_r2_manifest(r2_config, r2_provider, r2_prefix, r2_bucket) if r2_config else load_manifest(manifest_ref)
     if base_url is None and "://" in manifest_ref:
         base_url = manifest_ref.rsplit("/", 1)[0]
     # Older manifests may contain Finder metadata (notably ``Icon\r``) that
@@ -210,7 +210,7 @@ def install(root: Path, manifest_ref: str, base_url: str | None, *, r2_config: P
             canonical_key = str(row.get("r2_key") or "").strip("/")
             if r2_config:
                 key = canonical_key or f"{r2_prefix.strip('/')}/{obj.lstrip('/')}"
-                staged.write_bytes(_r2_get(r2_config, r2_provider, key))
+                staged.write_bytes(_r2_get(r2_config, r2_provider, key, r2_bucket))
             elif base_url:
                 url = base_url.rstrip("/") + "/" + obj
                 with urllib.request.urlopen(url, timeout=120) as r, staged.open("wb") as f:

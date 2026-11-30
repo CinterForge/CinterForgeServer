@@ -86,7 +86,7 @@ def _validate_tools(path, system, arch):
         raise RuntimeError(f'Complete official Inform 7, Inform 6, Inblorb and Internal missing: {home}')
     for p in (dot,inform7,inform6,inblorb):
         if system!='win' and not os.access(p,os.X_OK): raise RuntimeError(f'IF executable permission missing: {p}')
-    return {'dot':dot,'inform6':inform6,'inform7':inform7,'home':home}
+    return {'dot':dot,'inform6':inform6,'inform7':inform7,'inblorb':inblorb,'home':home}
 
 def _native_tools(repo, report):
     """Reactivate the existing complete runtime bundle, not a second compiler."""
@@ -127,6 +127,11 @@ def _native_tools(repo, report):
                 _copy(source,canonical)
     build_if_inform_toolchain.build(repo,require_inform7=True)
     resolved=_validate_tools(canonical,system,arch)
+    _stage_tools(canonical,target,system,arch,report)
+    return resolved
+
+
+def _stage_tools(canonical,target,system,arch,report):
     # Separate target inventory: never ship Mac tools in Windows/Linux archives.
     # Reuse byte-identical validated trees without even staging a second copy.
     canonical_inventory=_inventory(canonical)
@@ -163,7 +168,232 @@ def _native_tools(repo, report):
                     # report the generated backup rather than fail Setup or purge caches.
                     report(f'[Cinter setup] Retained previous IF tool backup: {backup} ({exc})')
     report(f'[Cinter setup] Native IF tools ready: {target}')
-    return resolved
+
+
+def _target_archive(system,arch,report):
+    """Restore the original platform bundle, if published, into an independent candidate."""
+    from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
+    from urllib.error import HTTPError, URLError
+    key=platform_key(system,arch)
+    name=f'CinterForge-InteractiveFictionRuntime-v2-{key}.tar.gz'
+    archive=root()/'ToolBundles'/name
+    if not archive.is_file():
+        url=os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_BASE_URL','https://cdndev.ucreg.io/interactive-fiction/tools').rstrip('/')+'/'+name
+        report(f'[Cinter setup] Checking existing IF runtime bundle: {url}')
+        try:
+            env_bundle._download(url,archive)
+        except HTTPError as exc:
+            if exc.code not in (403,404,410): raise
+            report(f'[Cinter setup] No accessible published {key} IF runtime bundle ({exc.code}); acquiring upstream tools')
+            return None
+        except URLError as exc:
+            report(f'[Cinter setup] Existing IF bundle unavailable ({exc.reason}); acquiring upstream tools')
+            return None
+    return archive
+
+
+def _linux_if_packages(destination, inform_deb, cache):
+    """Acquire Graphviz from authenticated Debian packages in the existing AMD64 guest.
+
+    Keep APT state private to Builds. Do not install packages into the guest or
+    distribute glibc/its loader. The official Inform IDE package provides the
+    headless executables and resources; no IDE process is needed.
+    """
+    import os, shutil, subprocess, hashlib, json
+    from pathlib import Path
+    destination, inform_deb, cache=map(Path,(destination,inform_deb,cache))
+    def run(*args,**kwargs):
+        kwargs.setdefault('env',dict(os.environ,LC_ALL='C'))
+        subprocess.run([str(a) for a in args],check=True,**kwargs)
+    cache.mkdir(parents=True,exist_ok=True)
+    lists=cache/'lists'; archives=cache/'archives'
+    for d in (lists/'partial',archives/'partial'):
+        d.mkdir(parents=True,exist_ok=True)
+    status=cache/'status'; status.touch(exist_ok=True)
+    config=cache/'apt.conf'
+    config.write_text('#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n#clear DPkg::Post-Invoke;\n')
+    apt=['apt-get','-c',str(config),'-o',f'Dir::State::lists={lists}',
+         '-o',f'Dir::State::status={status}','-o',f'Dir::Cache::archives={archives}',
+         '-o','Dir::Cache::pkgcache=','-o','Dir::Cache::srcpkgcache=',
+         '-o','Debug::NoLocking=1','-o','APT::Get::AllowUnauthenticated=false']
+    run(*apt,'update')
+    # Select only the package versions from the current authenticated indexes.
+    plan=subprocess.check_output([*apt,'-s','--no-install-recommends','install','graphviz'],text=True,env=dict(os.environ,LC_ALL='C'))
+    import re
+    selected={}
+    for line in plan.splitlines():
+        match=re.match(r'^Inst (\S+) \((\S+)',line)
+        if match: selected[match[1].split(':')[0]]=match[2]
+    if 'graphviz' not in selected: raise RuntimeError('APT did not resolve Graphviz')
+    run(*apt,'-y','--download-only','--no-install-recommends','install','graphviz')
+    # Extract into individual scratch directories so package symlinks cannot
+    # redirect later package extraction outside the destination.
+    unpack=destination.parent/'debian-packages'; unpack.mkdir()
+    notices=destination/'licenses'; notices.mkdir(parents=True,exist_ok=True)
+    binaries=destination/'bin'; binaries.mkdir(parents=True,exist_ok=True)
+    libraries=destination/'lib'; libraries.mkdir(parents=True,exist_ok=True)
+    plugins=libraries/'graphviz'; plugins.mkdir(exist_ok=True)
+    package_roots=[]; provenance={}
+    for deb in sorted(archives.glob('*.deb')):
+        name=subprocess.check_output(['dpkg-deb','-f',str(deb),'Package'],text=True).strip()
+        version=subprocess.check_output(['dpkg-deb','-f',str(deb),'Version'],text=True).strip()
+        if selected.get(name)!=version: continue
+        if name in provenance: raise RuntimeError('Duplicate resolved Debian package: '+name)
+        provenance[name]={'version':version,'sha256':hashlib.sha256(deb.read_bytes()).hexdigest()}
+        if name in ('libc6','libc-bin','libc-dev-bin'): continue
+        folder=unpack/deb.stem; folder.mkdir()
+        run('dpkg-deb','-x',deb,folder); package_roots.append(folder)
+        notice=folder/'usr/share/doc'/name/'copyright'
+        if notice.is_file() and notice.resolve().is_relative_to(folder.resolve()):
+            shutil.copy2(notice,notices/(name+'.copyright'))
+    if set(provenance)!=set(selected): raise RuntimeError('Missing authenticated Debian package archives: '+str(sorted(set(selected)-set(provenance))))
+    (notices/'debian-packages.json').write_text(json.dumps(provenance,sort_keys=True,indent=2)+'\n')
+    # Debian uses SONAME symlinks and Graphviz command aliases. Flatten these
+    # into real files, resolving only within the authenticated package payloads.
+    def copy(src,dst):
+        if not src.is_file(): return
+        if dst.exists():
+            if hashlib.sha256(src.read_bytes()).digest()!=hashlib.sha256(dst.read_bytes()).digest():
+                raise RuntimeError('Conflicting Debian IF package member: '+str(dst))
+            return
+        shutil.copy2(src,dst)
+    def package_file(relative,seen=()):
+        if relative in seen: raise RuntimeError('Cyclic package alias: '+relative)
+        for folder in package_roots:
+            src=folder/relative
+            if src.is_symlink():
+                link=os.readlink(src)
+                import posixpath
+                joined=posixpath.normpath(link.lstrip('/') if link.startswith('/') else posixpath.join(posixpath.dirname(relative),link))
+                if joined.startswith('../'): raise RuntimeError('Unsafe package alias: '+relative)
+                return package_file(joined,(*seen,relative))
+            if src.is_file() and src.resolve().is_relative_to(folder.resolve()): return src
+        raise RuntimeError('Missing package file: '+relative)
+    for folder in package_roots:
+        for base in (folder/'usr/lib/x86_64-linux-gnu',folder/'lib/x86_64-linux-gnu'):
+            if not base.is_dir(): continue
+            for src in sorted(base.glob('*.so*')):
+                if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,libraries/src.name)
+            for src in sorted((base/'graphviz').glob('*.so*')):
+                if src.is_file() and src.resolve().is_relative_to(folder.resolve()): copy(src,plugins/src.name)
+    for name in ('dot','neato'):
+        copy(package_file('usr/bin/'+name),binaries/name)
+        if not (binaries/name).is_file(): raise RuntimeError('Debian Graphviz missing '+name)
+    env=dict(os.environ,LD_LIBRARY_PATH=str(libraries),GVBINDIR=str(plugins))
+    run(binaries/'dot','-c',env=env)
+    result=subprocess.run([str(binaries/'dot'),'-Tsvg'],input='digraph { a -> b }',text=True,capture_output=True,check=True,env=env)
+    if '<svg' not in result.stdout: raise RuntimeError('Staged Linux Graphviz SVG probe failed')
+    # The official .deb includes the complete command-line compiler and resources.
+    official=destination.parent/'official-inform'; official.mkdir()
+    run('dpkg-deb','-x',inform_deb,official)
+    home=destination/'Inform7'; compilers=home/'Compilers'; compilers.mkdir(parents=True)
+    for name in ('inform7','inform6','inblorb'):
+        source=official/'usr/lib/x86_64-linux-gnu/inform7-ide'/name
+        if not source.is_file(): raise RuntimeError('Official Linux Inform compiler missing: '+str(source))
+        shutil.copy2(source,compilers/name)
+    # The Linux package calls this resource directory inform7-ide, not Internal.
+    resources=official/'usr/share/inform7-ide'
+    for member in resources.rglob('*'):
+        if member.is_symlink() and not member.resolve().is_relative_to(resources.resolve()):
+            raise RuntimeError('Official Inform resource link escapes package: '+str(member))
+    shutil.copytree(resources,home/'Internal')
+    notice=official/'usr/share/doc/inform7-ide/copyright'
+    if notice.is_file(): shutil.copy2(notice,notices/'inform7-ide.copyright')
+    print('[Cinter setup] Linux IF upstream packages staged and Graphviz SVG probe passed',flush=True)
+
+
+def _acquire_foreign_tools(repo,system,arch,report):
+    """Setup-only target acquisition using the existing Terminal AMD64 runner."""
+    import inspect
+    from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
+    from cf.io.CinterIO import cinterforgeSiblingRepoPath
+    target=tools_target(system,arch)
+    try:
+        _validate_tools(target,system,arch)
+        receipt=json.loads((target/'Inform/inform.json').read_text())
+        inventory=json.loads((target.parent/'tools-acquisition.json').read_text())
+        expected={'linux':'linux-x64','win':'windows-x64'}[system]
+        if inventory=={'platform':platform_key(system,arch),'files':_inventory(target)} and receipt.get('schema')==build_if_inform_toolchain.SCHEMA and receipt.get('platform')==expected and receipt.get('inform7_present'):
+            records=receipt.get('tools',[])
+            if {entry['kind'] for entry in records}=={'inform6','inform7'} and all(
+                (target/'Inform'/entry['file']).is_file() and digest(target/'Inform'/entry['file'])==entry['sha256']
+                for entry in records):
+                report(f'[Cinter setup] Reusing verified IF target tools: {target}')
+                return
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError): pass
+    if native_target()!=('mac','arm64') or (system,arch) not in (('linux','x64'),('win','x64')):
+        raise RuntimeError(f'Foreign IF acquisition requires the existing macOS AMD64 backend: {system}/{arch}')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    # A previously receipted target that no longer matches its receipt must
+    # be reacquired, not merely re-hashed. Legacy complete trees may be
+    # adopted once after the original target compiler probes.
+    adopt=False
+    if not (target.parent/'tools-acquisition.json').exists():
+        try:
+            _validate_tools(target,system,arch)
+            adopt=True
+        except (OSError,ValueError,RuntimeError): pass
+    archive=None if adopt else _target_archive(system,arch,report)
+    terminal=cinterforgeSiblingRepoPath('CinterForgeTerminal',repo)
+    sys.path.insert(0,str(terminal))
+    try:
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        from host.windows.windows_environment import WindowsCrossEnvironment
+        with tempfile.TemporaryDirectory(prefix='if-acquire-',dir=target.parent) as temp:
+            scratch=Path(temp); candidate=scratch/'Tools'
+            # Reuse complete retained trees even if they predate the acquisition receipt.
+            if adopt: _copy(target,candidate)
+            if not adopt and archive is not None:
+                unpacked=scratch/'archive'; unpacked.mkdir()
+                env_bundle._safe_extract_tar(archive,unpacked)
+                sources=[unpacked,*[p.parent for p in unpacked.rglob('manifest.json') if p.parent.name=='Tools']]
+                source=next((p for p in sources if (p/'manifest.json').is_file() and
+                    json.loads((p/'manifest.json').read_text()).get('platform')==platform_key(system,arch)),None)
+                if source is None: raise RuntimeError(f'Wrong IF native runtime archive: {archive}')
+                _copy(source,candidate)
+            with managed_amd64_backend(root().parent,setup=True):
+                cross=WindowsCrossEnvironment(root().parent).ensure_portable_image()
+                if system=='win': cross.prepare_wine_runtime()
+                def execute(command,**kwargs):
+                    result=cross.execute(env_bundle._target_scratch_command(command,cross,scratch,system),cwd=scratch,timeout=1800,stream_output=True,**kwargs)
+                    if result.returncode: raise RuntimeError(f'IF target command failed ({result.returncode}): {command[0]}: {(result.stdout or "")[-2000:]}')
+                    return result
+                try: resolved=_validate_tools(candidate,system,arch)
+                except (OSError,ValueError,RuntimeError):
+                    if candidate.exists(): candidate.replace(scratch/'legacy-tools')
+                    if system=='win':
+                        env_bundle._stage_windows_if_bootstrap(repo,root().parent)
+                        def install(exe,home):
+                            dest='Z:'+cross.path(home).replace('/','\\')
+                            return execute(['wine',cross.path(exe),'/S','/D='+dest])
+                        env_bundle._install_windows_if_bootstrap(repo,tools=candidate,installer_root=scratch/'InformInstaller',run_installer=install)
+                    else:
+                        # Pinned official Inform release (not a source build).
+                        name='inform7-ide_2.0.0-1_amd64.deb'
+                        cache=root()/'ToolBundles/LinuxInteractiveFictionTools'
+                        deb=cache/name
+                        env_bundle._download('https://github.com/ganelson/inform/releases/download/v10.1.2/'+name,deb)
+                        # A legacy Graphviz-only bundle is retained, but the
+                        # authenticated upstream closure is staged independently.
+                        code=inspect.getsource(_linux_if_packages)+'\nimport sys\n_linux_if_packages(*sys.argv[1:])'
+                        execute(['python3','-B','-I','-c',code,cross.path(candidate),cross.path(deb),cross.path(cache/'apt')],network=True)
+                        _record(candidate/'manifest.json',{'schema':'cinterforge.if.runtime-tools.v1','platform':platform_key(system,arch),
+                            'tools':{'dot':'bin/dot','neato':'bin/neato'},'inform_release':'10.1.2','inform_archive_sha256':digest(deb)})
+                    resolved=_validate_tools(candidate,system,arch)
+                # Reuse the existing Inform compiler staging/manifest producer.
+                # Run version probes on the target, never on macOS.
+                def probe(path):
+                    command=(['wine'] if system=='win' else [])+[cross.path(path),'-v']
+                    return cross.execute(env_bundle._target_scratch_command(command,cross,scratch,system),cwd=scratch,timeout=60,stream_output=True)
+                build_if_inform_toolchain.stage_compilers(resolved,candidate/'Inform',
+                    'windows-x64' if system=='win' else 'linux-x64',probe)
+                # Relocated RuntimeEnv Test, not these acquisition probes,
+                # establishes actual compilation acceptance.
+                _validate_tools(candidate,system,arch)
+                _stage_tools(candidate,target,system,arch,report)
+                _record(target.parent/'tools-acquisition.json',{'platform':platform_key(system,arch),'files':_inventory(target)})
+    finally:
+        sys.path.remove(str(terminal))
 
 def _environment(tools=None):
     env=dict(os.environ,CINTERFORGE_UPDATE_DATA_PIPELINE='1',
@@ -230,9 +460,7 @@ def setup(python, report, *, target):
     tools=_native_tools(WORKSPACE,report)
     system,arch=target
     if target!=native_target():
-        # Existing native target tools must be staged separately, as the old
-        # developer-runtime bootstrap did. Never treat a foreign compiler as native.
-        _validate_tools(tools_target(system,arch),system,arch)
+        _acquire_foreign_tools(WORKSPACE,system,arch,report)
     source=SERVER/'cf/ifserver/resources/Code'; _copy(source,browser_root())
     # The checked-in browser runtime already contains these exact pinned libraries.
     # Reuse the original authority migration, including existing Babylon manifest.
@@ -249,7 +477,6 @@ def setup(python, report, *, target):
     # browser output even when the JS interpreter is selected for gameplay.
     _run(python,'cf.build_cinterforge.interactiveFiction.lifecycle',report,env,'browser-inputs')
     _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE)
-    _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE,'--prepare-sources')
     _run(python,'cf.build_cinterforge.runtime.client_vendor',report,env,'--repo-root',WORKSPACE)
     _run(python,'cf.build_cinterforge.runtime.frontend_dependency_audit',report,env,'--repo-root',WORKSPACE)
     _record(root()/'Intermediates/RuntimeEnvIF/setup.json',{'schema':SCHEMA,'projects':sorted(p.name for p in (root()/'Projects').glob('STORY-*')),'native':list(native_target())})
@@ -260,7 +487,6 @@ def project_bundle(): return root()/'ToolBundles/InteractiveFictionStoryPacks'
 def build(python, report):
     if not (root()/'Intermediates/RuntimeEnvIF/setup.json').is_file(): raise RuntimeError('Run RuntimeEnv Setup to execute the original IF update-data pipeline first')
     tools=_validate_tools(root()/'Tools',*native_target()); env=_environment(tools)
-    env['CINTERFORGE_IF_OFFLINE']='1'
     _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE)
     # Stage the original product trees before constructing project-owned Play.
     _run(python,'cf.build_cinterforge.interactiveFiction.stage_if_story_products',report,env,'--repo-root',WORKSPACE)
@@ -276,22 +502,6 @@ def build(python, report):
     _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
     report('[Cinter build] PASS: original IF solutions, story products and complete project packs')
 
-def _runtime_tool_files(native, system):
-    """Keep the full official installation in Setup's cache, ship headless tools on Mac."""
-    for p in _files(native):
-        rel=p.relative_to(native).parts
-        if system=='mac' and rel[:2]==('Inform7','Contents'):
-            # The official Mac app also carries its GUI, Swift compatibility
-            # frameworks and separate Zoom/Glulxe/Git clients. The headless
-            # producer uses only MacOS compiler/packager binaries and Resources
-            # (including Internal and Library). Do not package GUI dependencies.
-            if len(rel)>=3 and rel[2]=='MacOS':
-                if len(rel)!=4 or rel[3] not in {'inform7','ni','inform6','inblorb','cBlorb'}:
-                    continue
-            elif len(rel)>=3 and rel[2] not in {'Resources','Info.plist','PkgInfo'}:
-                continue
-        yield p
-
 def _payload(system,arch):
     # Preserve the original IF producer code, helpers and browser source. No Server
     # application executable or AI authoring environment is required.
@@ -304,7 +514,7 @@ def _payload(system,arch):
     for p in _files(browser_root()):
         yield IF_PREFIX+'CinterForgeServer/cf/ifserver/resources/Code/'+p.relative_to(browser_root()).as_posix(),p
     native=tools_target(system,arch); _validate_tools(native,system,arch)
-    for p in _runtime_tool_files(native,system): yield IF_PREFIX+'Tools/'+p.relative_to(native).as_posix(),p
+    for p in _files(native): yield IF_PREFIX+'Tools/'+p.relative_to(native).as_posix(),p
     # All third-party browser packages produced by original update_data are retained.
     web=root()/'Intermediates/Publish/ThirdPartyWebTools'
     for p in _files(web): yield IF_PREFIX+'ThirdPartyWebTools/'+p.relative_to(web).as_posix(),p

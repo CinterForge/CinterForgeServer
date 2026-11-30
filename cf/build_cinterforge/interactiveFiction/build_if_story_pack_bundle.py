@@ -430,7 +430,7 @@ def _download_remote_file(url: str, destination: Path, expected_sha256: str = ""
             if attempt==5: raise RuntimeError(f'Interactive Fiction story Pack download failed after 5 attempts: {url}: {exc}') from exc
             time.sleep(min(30,2**(attempt-1)))
 
-def install_r2(config, provider, prefix, cache_root, root, starter_root):
+def install_r2(config, provider, prefix, cache_root, root, starter_root, *, required_bucket=""):
     """Install story deltas from authenticated R2 using manifest-addressed GETs.
 
     Consumer credentials do not need bucket-list permission.  The signed manifest
@@ -440,10 +440,9 @@ def install_r2(config, provider, prefix, cache_root, root, starter_root):
         from cf.build_cinterforge.publishing import cloudflare_r2_sync as r2
     except ModuleNotFoundError:
         from publishing import cloudflare_r2_sync as r2
-    cfg=r2._load_config(Path(config),str(provider))
+    cfg=r2._load_config(Path(config),str(provider),required_bucket=required_bucket)
     base=str(prefix).strip('/')
     cache=Path(cache_root).resolve()
-    if cache.exists(): _rmtree_strict(cache)
     cache.mkdir(parents=True,exist_ok=True)
 
     def fetch(rel, expected=''):
@@ -451,11 +450,16 @@ def install_r2(config, provider, prefix, cache_root, root, starter_root):
         if not rel or '/' in rel or '\\' in rel:
             raise RuntimeError(f'Invalid Interactive Fiction story Pack object name: {rel!r}')
         key=f'{base}/{rel}' if base else rel
-        _status,_headers,body=r2._request(cfg,'GET',key=key)
         dst=cache/rel
-        dst.write_bytes(body)
-        if expected and _sha(dst)!=expected:
+        if expected and dst.is_file() and _sha(dst)==expected:
+            return dst
+        _status,_headers,body=r2._request(cfg,'GET',key=key)
+        pending=dst.with_name(dst.name+'.part')
+        pending.write_bytes(body)
+        if expected and _sha(pending)!=expected:
+            pending.unlink(missing_ok=True)
             raise RuntimeError(f'Interactive Fiction story Pack hash mismatch: {key}')
+        pending.replace(dst)
         return dst
 
     manifest_path=fetch('manifest.json')

@@ -60,10 +60,10 @@ def find(repo):
    if hits: out['inform6']=hits[0]
   if 'inform7' in out: break
  return out
-def build(repo:Path, require_inform7=False):
- found=find(repo); root=cinterforgeBuildsRootPath(repo)/'InteractiveFiction/Tools/Inform'; plat={'Darwin':'macos-arm64','Windows':'windows-x64','Linux':'linux-x64'}.get(platform.system(),platform.system().lower()); dst=root/plat
+def stage_compilers(found, root, plat, probe, *, prepare_home=None):
+ """Record the same compiler closure using the selected target's executor."""
+ dst=root/plat
  if 'inform6' not in found: raise RuntimeError('Inform 6 compiler not found; setup must establish CINTERFORGE_INFORM6 first')
- if require_inform7 and 'inform7' not in found: raise RuntimeError('Official Inform 7 compiler/toolchain not found')
  dst.mkdir(parents=True,exist_ok=True)
  records=[]
  for key in ('inform6','inform7'):
@@ -74,22 +74,28 @@ def build(repo:Path, require_inform7=False):
    replace_tool_file(src,target)
   if target.stat().st_mode & 0o111 != 0o111:
    target.chmod(target.stat().st_mode|0o111)
-  cp=subprocess.run([str(target),'-v'],text=True,capture_output=True,timeout=15)
-  records.append({'kind':key,'file':f'{plat}/{name}','bytes':target.stat().st_size,'sha256':sha(target),'probe_returncode':cp.returncode,'probe':(cp.stdout+cp.stderr)[-2000:]})
- if require_inform7 and 'inform7' not in found: raise RuntimeError('Official Inform 7 compiler/toolchain not found. Set CINTERFORGE_INFORM_HOME or install the official Inform app before preflight.')
- # Preserve the complete official Inform 7 installation, not just its translator.
- # The translator needs Internal, Inform 6, and Inblorb to build a .zblorb.
- # Consumer Setup distributes Builds/InteractiveFiction/Tools unchanged.
- if 'inform7' in found:
-  source_home=found['inform_home']
-  product_home=cinterforgeBuildsRootPath(repo)/'InteractiveFiction/Tools/Inform7'
-  if source_home.resolve()!=product_home.resolve():
-   shutil.rmtree(product_home,ignore_errors=True)
-   shutil.copytree(source_home,product_home,symlinks=True)
-  print(f'[inform-toolchain] staged complete official Inform 7 installation: {product_home}')
+  cp=probe(target)
+  records.append({'kind':key,'file':f'{plat}/{name}','bytes':target.stat().st_size,'sha256':sha(target),'probe_returncode':cp.returncode,'probe':((cp.stdout or "")+(cp.stderr or ""))[-2000:]})
+ if prepare_home is not None: prepare_home()
  manifest={'schema':SCHEMA,'platform':plat,'tools':records,'inform7_present':'inform7' in found}
  (root/'inform.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
  print(f"[inform-toolchain] staged {len(records)} compiler executable(s) platform={plat} inform7={manifest['inform7_present']}")
+ return root
+def build(repo:Path, require_inform7=False):
+ found=find(repo); root=cinterforgeBuildsRootPath(repo)/'InteractiveFiction/Tools/Inform'; plat={'Darwin':'macos-arm64','Windows':'windows-x64','Linux':'linux-x64'}.get(platform.system(),platform.system().lower())
+ if require_inform7 and 'inform7' not in found: raise RuntimeError('Official Inform 7 compiler/toolchain not found')
+ def prepare_home():
+  # Preserve the complete official Inform 7 installation, not just its translator.
+  # The translator needs Internal, Inform 6, and Inblorb to build a .zblorb.
+  # Consumer Setup distributes Builds/InteractiveFiction/Tools unchanged.
+  if 'inform7' in found:
+   source_home=found['inform_home']
+   product_home=cinterforgeBuildsRootPath(repo)/'InteractiveFiction/Tools/Inform7'
+   if source_home.resolve()!=product_home.resolve():
+    shutil.rmtree(product_home,ignore_errors=True)
+    shutil.copytree(source_home,product_home,symlinks=True)
+   print(f'[inform-toolchain] staged complete official Inform 7 installation: {product_home}')
+ stage_compilers(found, root, plat, lambda target: subprocess.run([str(target),'-v'],text=True,capture_output=True,timeout=15),prepare_home=prepare_home)
  return root
 if __name__=='__main__':
  ap=argparse.ArgumentParser(); ap.add_argument('--repo-root',type=Path,required=True); ap.add_argument('--require-inform7',action='store_true'); a=ap.parse_args(); build(a.repo_root.resolve(),a.require_inform7)
