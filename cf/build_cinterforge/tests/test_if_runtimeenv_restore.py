@@ -167,13 +167,11 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
 
     root = tmp_path / 'Builds/InteractiveFiction'
     canonical = root / 'Tools'
-    home = canonical / 'Inform7'
-    (home / 'Internal/Extensions/Graham Nelson').mkdir(parents=True)
-    (home / 'Internal/Inter').mkdir()
-    (home / 'Internal/Inter/kit').write_text('fixture')
-    (home / 'Internal/Extensions/Graham Nelson/Standard Rules.i7x').write_text('fixture')
-    for name in ('bin/dot', 'Inform7/Compilers/inform7', 'Inform7/Compilers/inform6',
-                 'Inform7/Compilers/inblorb'):
+    home = canonical / 'Inform7/Contents'
+    (home / 'Resources/Internal').mkdir(parents=True)
+    (home / 'Resources/Internal/Standard Rules.i7x').write_text('fixture')
+    for name in ('bin/dot', 'Inform7/Contents/MacOS/ni', 'Inform7/Contents/MacOS/inform6',
+                 'Inform7/Contents/MacOS/inblorb'):
         p = canonical / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(name)
@@ -185,9 +183,6 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     monkeypatch.setattr(i, 'root', lambda: root)
     monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
     monkeypatch.setattr(tools, 'build', lambda *a, **k: None)
-    def receipt():
-        (home/'headless.json').write_text(json.dumps({'schema':tools.MAC_CORE_SCHEMA,'sources':{k:v[1] for k,v in tools.MAC_CORE_REFS.items()},'files':tools.mac_headless_files(home)}))
-    receipt()
     report = []
     i._native_tools(tmp_path, report.append)
     target = i.tools_target('mac', 'arm64')
@@ -202,15 +197,14 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
             raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'Contents')
         return rmtree(path, *args, **kwargs)
     monkeypatch.setattr(shutil, 'rmtree', failing_cleanup)
-    rules = home / 'Internal/Extensions/Graham Nelson/Standard Rules.i7x'
+    rules = home / 'Resources/Internal/Standard Rules.i7x'
     rules.write_text('updated fixture')
-    receipt()
     i._native_tools(tmp_path, report.append)
     assert i._inventory(target) == i._inventory(canonical)
     assert (previous / 'keep').read_text() == 'prior failed cleanup'
     backups = list(target.parent.glob('Tools.previous-*'))
     assert len(backups) == 1
-    assert (backups[0] / 'Tools/Inform7/Internal/Extensions/Graham Nelson/Standard Rules.i7x').read_text() == 'fixture'
+    assert (backups[0] / 'Tools/Inform7/Contents/Resources/Internal/Standard Rules.i7x').read_text() == 'fixture'
     assert any('Retained previous IF tool backup' in message for message in report)
     # Identical native Setup must not recopy, rename, or remove any tool tree.
     with monkeypatch.context() as m:
@@ -219,7 +213,6 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     # A failed promotion must restore the previous verified target, and fail Setup.
     before = i._inventory(target)
     rules.write_text('third fixture')
-    receipt()
     replace = Path.replace
     def fail_promotion(self, destination):
         if self.parent.name.startswith('if-target-') and Path(destination) == target:
@@ -518,33 +511,174 @@ def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, pla
     assert calls == [([str(tmp_path / executable), '-v'], {'check': False})]
 
 
-def test_mac_headless_setup_replaces_only_gui_and_reuses_verified_cli(tmp_path, monkeypatch):
-    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as tools
-    home=tmp_path/'Tools/Inform7'; cache=tmp_path/'Cache'
-    gui=home/'Contents/Frameworks/libswiftMetal.dylib'; gui.parent.mkdir(parents=True); gui.write_bytes(b'legacy GUI')
-    dot=home.parent/'dot'; dot.write_bytes(b'keep Graphviz')
-    calls=[]
-    def build(cache, work, candidate):
-        calls.append(candidate)
-        (candidate/'Compilers').mkdir(parents=True)
-        for name in ('inform7','inform6','inblorb'):
-            f=candidate/'Compilers'/name; f.write_bytes(name.encode()); f.chmod(0o755)
-        rules=candidate/'Internal/Extensions/Graham Nelson/Standard Rules.i7x'; rules.parent.mkdir(parents=True); rules.write_text('rules')
-        (candidate/'Internal/Inter').mkdir(); (candidate/'Internal/Inter/kit').write_text('kit')
-    monkeypatch.setattr(tools.platform,'system',lambda:'Darwin')
-    monkeypatch.setattr(tools.platform,'machine',lambda:'arm64')
-    monkeypatch.setattr(tools,'_build_mac_core',build)
-    tools.ensure_mac_headless(home,cache)
-    assert len(calls)==1 and not (home/'Contents').exists()
-    assert next(cache.glob('Inform7.previous-*/Inform7/Contents/Frameworks/libswiftMetal.dylib')).read_bytes()==b'legacy GUI'
-    assert dot.read_bytes()==b'keep Graphviz'
-    assert tools.verify_mac_headless(home)['schema']==tools.MAC_CORE_SCHEMA
-    tools.ensure_mac_headless(home,cache)
-    assert len(calls)==1
-    (home/'Compilers/inform7').write_bytes(b'corruption')
-    with pytest.raises(RuntimeError,match='receipt mismatch'): tools.verify_mac_headless(home)
-    tools.ensure_mac_headless(home,cache)
-    assert len(calls)==2 and (home/'Compilers/inform7').read_bytes()==b'inform7'
-    fresh=tmp_path/'Fresh/Tools/Inform7'
-    tools.ensure_mac_headless(fresh,cache)
-    assert len(calls)==3 and tools.verify_mac_headless(fresh)
+def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_path, monkeypatch):
+    """Use the real payload collector and ZIP verifier on the reported app layout."""
+    import json
+    source = tmp_path / 'Server'
+    ifroot = tmp_path / 'InteractiveFiction'
+    monkeypatch.setattr(i, 'SERVER', source)
+    monkeypatch.setattr(i, 'root', lambda: ifroot)
+
+    def put(path, value='fixture', executable=False):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+        if executable:
+            path.chmod(0o755)
+        return path
+
+    for sub in ('cf/ifserver', 'cf/io', 'cf/imaging', 'cf/build_cinterforge/interactiveFiction',
+                'cf/build_cinterforge/runtime', 'cf/build_cinterforge/common',
+                'cf/build_cinterforge/input', 'cf/build_cinterforge/publishing'):
+        put(source / sub / '__init__.py')
+    put(source / 'cf/__init__.py')
+    for name in ('update_data.py', 'solution_validation.py', 'story_build.py'):
+        put(source / 'cf/ifserver/maintenance' / name)
+    put(i.browser_root() / 'IFPlayer/Runtime/Libs/ZMachine/dist/index.js')
+    put(ifroot / 'Intermediates/Publish/ThirdPartyWebTools/browser.zip')
+    native = i.tools_target('mac', 'arm64')
+    put(native / 'manifest.json', json.dumps({'schema': 'cinterforge.if.runtime-tools.v1',
+        'platform': 'macos-arm64', 'tools': {'dot': 'bin/dot'}}))
+    put(native / 'bin/dot', executable=True)
+    put(native / 'Inform/inform.json')
+    app = native / 'Inform7/Contents'
+    keep = [put(app / 'MacOS' / name, executable=True) for name in ('inform7', 'inform6', 'inblorb')]
+    keep += [put(app / 'MacOS/libcompiler.dylib'), put(app / 'Resources/Internal/Extensions/fixture.i7x'),
+             put(app / 'Resources/Library/6.11/Parser.h'), put(native / 'lib/libgvc.dylib')]
+    gui = [put(app / 'MacOS' / name, executable=True) for name in ('Inform', 'glulxe-client', 'zmachine-client')]
+    original_native = i._inventory(native)
+    env = tmp_path / 'env'
+    python = put(env / 'python/bin/python', executable=True)
+    data = {'inputs': {'platform': 'mac', 'arch': 'arm64'}, 'wheels': {'RuntimeEnv': []}}
+    archive = tmp_path / 'RuntimeEnv.zip'
+    verify = lambda p: d._verify_environment_archive(p, data, 'RuntimeEnv')
+    d._seal_environment_archive(env, archive, d._environment_candidate_manifest(data, 'RuntimeEnv'))
+
+    # Reproduce the previously sealed full app, then use the actual new collector.
+    with monkeypatch.context() as old:
+        old.setattr(i, '_headless_native_member', lambda relative, system: True)
+        i.seal(archive, 'mac', 'arm64', verify, lambda _: None)
+    name = lambda p: i.IF_PREFIX + 'Tools/' + p.relative_to(native).as_posix()
+    stale = verify(archive)
+    assert all(name(p) in stale['files'] for p in gui)
+    with pytest.raises(RuntimeError, match='non-headless macOS Inform'):
+        i.validate_environment(stale, 'mac', 'arm64')
+    i.seal(archive, 'mac', 'arm64', verify, lambda _: None)
+    manifest = verify(archive)
+    i.validate_environment(manifest, 'mac', 'arm64')
+    with zipfile.ZipFile(archive) as z:
+        assert z.read('python/bin/python') == python.read_bytes()
+        assert all(z.read(name(p)) == p.read_bytes() for p in keep)
+        assert all(name(p) not in z.namelist() for p in gui)
+        assert all((z.getinfo(name(p)).external_attr >> 16) & 0o111 for p in keep[:3])
+    assert i._inventory(native) == original_native
+    assert all(i._headless_native_member(p.relative_to(native).as_posix(), system)
+               for system in ('linux', 'win') for p in gui)
+    old = i.digest(archive)
+    i.seal(archive, 'mac', 'arm64', verify, lambda _: None)
+    assert i.digest(archive) == old
+
+
+@pytest.mark.parametrize('channel', ['internal', 'beta', 'release', 'dryrun'])
+def test_shared_if_publisher_preserves_requested_channel(tmp_path, monkeypatch, channel):
+    calls = []
+    config = tmp_path / 'config.json'
+    monkeypatch.setenv('CINTERFORGE_CLOUDFLARE_CONFIG', str(config))
+    monkeypatch.setattr(i.build_if_story_pack_bundle, 'validate_bundle', lambda *args: None)
+    monkeypatch.setattr(i, 'project_bundle', lambda: tmp_path)
+    monkeypatch.setattr(i, '_environment', lambda: {})
+    monkeypatch.setattr(i, '_run', lambda *args, **kwargs: calls.append((args, kwargs)))
+    i.publish('python', channel, lambda _: None)
+    if channel == 'dryrun':
+        assert calls == []
+    else:
+        assert len(calls) == 1
+        args, kwargs = calls[0]
+        assert args[1] == 'cf.build_cinterforge.interactiveFiction.publish_interactive_fiction'
+        assert args[4:] == ('--repo-root', i.WORKSPACE, '--config', config, '--channel', channel)
+        bucket = 'cdn-assets-dev' if channel == 'internal' else 'cinterforge'
+        prefix = 'CinterForgeServer/Distribution' + ('/beta' if channel == 'beta' else '') + '/InteractiveFiction'
+        assert kwargs == {'expected_publish_route': f'[if-publish] Channel {channel}: {bucket}/{prefix}'}
+
+
+def _publisher_fixture(tmp_path, monkeypatch, *, wrong_route=False):
+    """Real subprocess boundary, no network or production publisher mutation."""
+    import os
+    server = tmp_path / 'CinterForgeServer'
+    script = server / 'cf/build_cinterforge/interactiveFiction/publish_interactive_fiction.py'
+    script.parent.mkdir(parents=True)
+    config = tmp_path / 'config.json'
+    config.write_text('{}')
+    script.write_text('''import argparse, json, os, time
+from pathlib import Path
+p=argparse.ArgumentParser()
+p.add_argument('--repo-root', required=True)
+p.add_argument('--config', required=True)
+p.add_argument('--channel', required=True, choices=('internal','beta','release'))
+a=p.parse_args()
+route = 'internal' if ''' + repr(wrong_route) + ''' else a.channel
+bucket='cdn-assets-dev' if route=='internal' else 'cinterforge'
+prefix='CinterForgeServer/Distribution'+('/beta' if route=='beta' else '')+'/InteractiveFiction'
+print(f'[if-publish] Channel {route}: {bucket}/{prefix}', flush=True)
+if route != a.channel:
+    time.sleep(30)
+Path(a.config).with_name('observed.json').write_text(json.dumps(dict(vars(a), cwd=str(Path.cwd()), pythonpath=os.environ.get('PYTHONPATH'), script=__file__)))
+''')
+    monkeypatch.setattr(i, 'SERVER', server)
+    monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
+    monkeypatch.setattr(i, 'project_bundle', lambda: tmp_path)
+    monkeypatch.setattr(i.build_if_story_pack_bundle, 'validate_bundle', lambda *args: None)
+    monkeypatch.setattr(i, '_environment', lambda: dict(os.environ, PYTHONPATH='/wrong/installed/source'))
+    monkeypatch.setenv('CINTERFORGE_CLOUDFLARE_CONFIG', str(config))
+    return server, script, config
+
+
+@pytest.mark.parametrize('channel', ['internal', 'beta', 'release'])
+def test_publish_real_subprocess_pins_checkout_and_channel(tmp_path, monkeypatch, channel):
+    import json, sys
+    server, script, config = _publisher_fixture(tmp_path, monkeypatch)
+    i.publish(sys.executable, channel, lambda _: None)
+    result = json.loads(config.with_name('observed.json').read_text())
+    assert result == {'repo_root': str(tmp_path), 'config': str(config), 'channel': channel,
+                      'cwd': str(server), 'pythonpath': str(server), 'script': str(script)}
+
+
+def test_publish_rejects_default_internal_before_continuing(tmp_path, monkeypatch):
+    import sys
+    _, _, config = _publisher_fixture(tmp_path, monkeypatch, wrong_route=True)
+    with pytest.raises(RuntimeError, match='IF publish destination not confirmed'):
+        i.publish(sys.executable, 'beta', lambda _: None)
+    assert not config.with_name('observed.json').exists()
+
+
+@pytest.mark.parametrize('command', [['publish', 'mac', 'beta'], ['all', 'all', 'publish', 'beta']])
+def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monkeypatch, command):
+    import json, sys
+    _, _, config = _publisher_fixture(tmp_path, monkeypatch)
+    work = tmp_path / 'producer-work'; work.mkdir()
+    # Keep real server_lifecycle, _run_if_producer, publish and subprocess _run.
+    # Stub only expensive acquisition, runtime assembly and R2 operations.
+    monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
+    monkeypatch.setattr(i, 'setup', lambda *a, **kw: None)
+    monkeypatch.setattr(i, 'build', lambda *a: None)
+    monkeypatch.setattr(i, 'stage', lambda *a: None)
+    monkeypatch.setattr(i, 'seal', lambda *a: None)
+    monkeypatch.setattr(i, 'setup_target_tools', lambda *a: None)
+    monkeypatch.setattr(i, 'validate_environment', lambda *a: None)
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path / 'server-builds')
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *a, **kw: ({'_binary': lambda *a: Path(sys.executable)}, {}, work, {'inputs': {}, 'wheels': {'RuntimeEnv': []}}))
+    monkeypatch.setattr(d, '_retained_tree', lambda *a, **kw: True)
+    monkeypatch.setattr(d, '_environment_native_work', lambda *a: work)
+    monkeypatch.setattr(d, '_profile_inputs', lambda *a: (None, None, None, {}))
+    monkeypatch.setattr(d, '_verify_environment_archive', lambda *a: {})
+    monkeypatch.setattr(d, '_environment_bases', lambda *a: {})
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda *a, **kw: [])
+    for name in ('_build_environments', '_stage_environments', '_test_environments', '_build_runtime_candidate', '_publish_hosting_candidates'):
+        monkeypatch.setattr(d, name, lambda *a, **kw: None)
+    def absent(*a):
+        raise RuntimeError('independent Endstone candidate absent')
+    monkeypatch.setattr(d, '_verify_runtime_candidate', absent)
+    published = []
+    monkeypatch.setattr(d, '_publish_environments', lambda root, target, channel, report, **kw: published.append((target, channel)))
+    assert d.server_lifecycle(command) == 0
+    assert json.loads(config.with_name('observed.json').read_text())['channel'] == 'beta'
+    assert published == ([('mac', 'beta')] if command[0]=='publish' else [('mac','beta'),('linux','beta'),('win','beta')])

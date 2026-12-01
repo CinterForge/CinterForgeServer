@@ -79,7 +79,6 @@ def _validate_tools(path, system, arch):
     dot=path/(value or ('bin/dot.exe' if system=='win' else 'bin/dot'))
     if not dot.resolve().is_relative_to(path.resolve()) or not dot.is_file(): raise RuntimeError(f'Graphviz dot missing: {dot}')
     home=path/'Inform7'; suffix='.exe' if system=='win' else ''
-    if system=='mac': build_if_inform_toolchain.verify_mac_headless(home)
     def find(*names):
         return next((p for name in names for p in home.rglob(name+suffix) if p.is_file()),None)
     inform7,inform6,inblorb=find('inform7','ni'),find('inform6'),find('inblorb','cBlorb')
@@ -89,77 +88,10 @@ def _validate_tools(path, system, arch):
         if system!='win' and not os.access(p,os.X_OK): raise RuntimeError(f'IF executable permission missing: {p}')
     return {'dot':dot,'inform6':inform6,'inform7':inform7,'inblorb':inblorb,'home':home}
 
-def _mac_native_tools(repo, report):
-    """Keep Graphviz acquisition separate from the native core Inform producer."""
-    from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
-    root().mkdir(parents=True,exist_ok=True)
-    canonical=root()/'Tools'; target=tools_target('mac','arm64')
-    cache=root()/'ToolBundles/MacInformCLI'
-    def graphviz(path):
-        try:
-            manifest=json.loads((path/'manifest.json').read_text())
-            value=manifest.get('tools',{}).get('dot')
-            if isinstance(value,dict): value=value.get('path')
-            dot=path/(value or 'bin/dot')
-            return (manifest.get('schema')=='cinterforge.if.runtime-tools.v1' and
-                    manifest.get('platform')=='macos-arm64' and dot.resolve().is_relative_to(path.resolve())
-                    and dot.is_file() and os.access(dot,os.X_OK))
-        except (OSError,ValueError,TypeError): return False
-    def restore_graphviz(source):
-        # Never merge a foreign or stale GUI tree into the new native closure.
-        if canonical.exists():
-            cache.mkdir(parents=True,exist_ok=True)
-            backup=Path(tempfile.mkdtemp(prefix='Tools.previous-',dir=cache))/'Tools'
-            canonical.replace(backup)
-            report(f'[Cinter setup] Retained previous IF tools: {backup}')
-        canonical.mkdir(parents=True,exist_ok=True)
-        for child in source.iterdir():
-            if child.name in ('Inform7','Inform'): continue
-            if child.name in ('.DS_Store','__MACOSX','__pycache__') or child.name.startswith('._'): continue
-            if child.is_dir(): _copy(child,canonical/child.name)
-            elif child.is_file(): build_if_inform_toolchain.replace_tool_file(child,canonical/child.name)
-        try: build_if_inform_toolchain.verify_mac_headless(source/'Inform7')
-        except (OSError,ValueError,RuntimeError): pass
-        else: _copy(source/'Inform7',canonical/'Inform7')
-    if not graphviz(canonical):
-        if graphviz(target): restore_graphviz(target)
-        else:
-            # Existing Graphviz/native-tools distribution; do not acquire a GUI app.
-            name='CinterForge-InteractiveFictionRuntime-v2-macos-arm64.tar.gz'
-            explicit=os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_ARCHIVE')
-            archive=Path(explicit).expanduser() if explicit else root()/'ToolBundles'/name
-            if not archive.is_file():
-                url=os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_URL') or (os.environ.get('CINTERFORGE_IF_RUNTIME_BUNDLE_BASE_URL','https://cdndev.ucreg.io/interactive-fiction/tools').rstrip('/')+'/'+name)
-                report(f'[Cinter setup] Restoring existing native Graphviz bundle: {url}')
-                env_bundle._download(url,archive)
-            with tempfile.TemporaryDirectory(prefix='if-native-',dir=root()) as tmp:
-                unpacked=Path(tmp); env_bundle._safe_extract_tar(archive,unpacked)
-                candidates=[unpacked,*[p.parent for p in unpacked.rglob('manifest.json') if p.parent.name=='Tools']]
-                source=next((p for p in candidates if graphviz(p)),None)
-                if source is None: raise RuntimeError(f'Existing IF native archive has no native Graphviz: {archive}')
-                restore_graphviz(source)
-    # A previously acquired headless target can restore a missing canonical home.
-    home=canonical/'Inform7'
-    build_if_inform_toolchain.ensure_mac_headless(home,cache,report,retained=target/'Inform7')
-    # Retire only incompatible legacy compiler receipts/duplicate binaries.
-    legacy=canonical/'Inform'
-    if legacy.exists():
-        allowed={'inform.json','macos-arm64/inform7','macos-arm64/inform6'}
-        if any(p.relative_to(legacy).as_posix() not in allowed for p in _files(legacy)):
-            cache.mkdir(parents=True,exist_ok=True)
-            backup=Path(tempfile.mkdtemp(prefix='Inform.previous-',dir=cache))/'Inform'
-            legacy.replace(backup)
-    build_if_inform_toolchain.build(repo,require_inform7=True)
-    resolved=_validate_tools(canonical,'mac','arm64')
-    _stage_tools(canonical,target,'mac','arm64',report)
-    return resolved
-
-
 def _native_tools(repo, report):
     """Reactivate the existing complete runtime bundle, not a second compiler."""
     from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
     system,arch=native_target(); canonical=root()/'Tools'; target=tools_target(system,arch)
-    if (system,arch)==('mac','arm64'): return _mac_native_tools(repo,report)
     # Prefer the exact previous complete product (including Graphviz libraries).
     for p in (canonical,target):
         try:
@@ -187,7 +119,8 @@ def _native_tools(repo, report):
                 candidates=[unpacked,*[p.parent for p in unpacked.rglob('manifest.json') if p.parent.name=='Tools']]
                 source=next((p for p in candidates if (p/'manifest.json').is_file() and (p/'bin').is_dir()),None)
                 if source is None: raise RuntimeError(f'Existing IF native archive has no Tools manifest/bin: {archive}')
-                # Older native bundles may lack the target compiler closure.
+                # Older native bundle may have Graphviz but not the official app. Existing
+                # compiler producer can complete it from the locally installed Inform app.
                 mf=json.loads((source/'manifest.json').read_text())
                 if mf.get('schema')!='cinterforge.if.runtime-tools.v1' or mf.get('platform')!=key:
                     raise RuntimeError(f'Wrong IF native runtime archive: {archive}')
@@ -510,12 +443,39 @@ def _environment(tools=None):
     env['PLAYWRIGHT_BROWSERS_PATH']=str(root()/'Intermediates/Playwright')
     return env
 
-def _run(python, module, report, env, *args):
-    cmd=[str(python),'-B','-m',module,*map(str,args)]
+def _run(python, module, report, env, *args, expected_publish_route=None):
+    if expected_publish_route is None:
+        cmd=[str(python),'-B','-m',module,*map(str,args)]
+    else:
+        # Publish from the owning checkout, never a same-named installed module
+        # reached via an inherited Python path. The publisher owns R2 routing.
+        script=SERVER.joinpath(*module.split('.')).with_suffix('.py')
+        if not script.is_file() or not script.resolve().is_relative_to(SERVER.resolve()):
+            raise RuntimeError(f'Current IF publisher missing: {script}')
+        env=dict(env,PYTHONPATH=str(SERVER),CINTER_REPO_ROOT=str(SERVER),CINTER_SERVER_ROOT=str(SERVER))
+        env.pop('CINTERFORGE_IF_TOOLCHAIN_ROOT',None)
+        cmd=[str(python),'-B','-u',str(script),*map(str,args)]
     report('[Cinter IF] '+' '.join(cmd))
     with subprocess.Popen(cmd,cwd=SERVER,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace') as p:
-        for line in p.stdout: report(line.rstrip('\n'))
+        pending_route=expected_publish_route
+        for line in p.stdout:
+            line=line.rstrip('\n')
+            report(line)
+            if pending_route is not None and line.strip():
+                # The existing channel-aware publisher announces its destination
+                # before any packaging or upload steps. Do not continue a child
+                # that has announced the default/internal or another wrong route.
+                if line.strip()!=pending_route:
+                    if p.poll() is None:
+                        p.terminate()
+                        try: p.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            p.kill(); p.wait()
+                    raise RuntimeError(f'IF publish destination not confirmed: expected {pending_route!r}, got {line!r}')
+                pending_route=None
         if p.wait(): raise RuntimeError(f'Existing IF producer failed ({p.returncode}): {module}')
+        if pending_route is not None:
+            raise RuntimeError(f'IF publisher exited without confirming destination: {pending_route}')
 
 def _ensure_projects(report):
     from cf.ifserver.data.story_registry import story_specs
@@ -612,6 +572,18 @@ def build(python, report):
     _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
     report('[Cinter build] PASS: original IF solutions, story products and complete project packs')
 
+def _headless_native_member(relative, system):
+    """The maintainer Inform.app is not the distributed headless runtime."""
+    parts=Path(relative).parts
+    if system=='mac' and parts[:3]==('Inform7','Contents','MacOS') and len(parts)==4:
+        # Keep the actual command-line compiler/packager and adjacent dynamic
+        # libraries, not the graphical IDE or its interpreter clients. Preserve
+        # the original app-relative resource and library layout for the tools.
+        name=parts[-1]
+        return name in {'inform7','ni','inform6','inblorb','cBlorb'} or name.endswith(('.dylib','.so'))
+    return True
+
+
 def _payload(system,arch):
     # Preserve the original IF producer code, helpers and browser source. No Server
     # application executable or AI authoring environment is required.
@@ -627,7 +599,10 @@ def _payload(system,arch):
     for p in _files(browser_root()):
         yield IF_PREFIX+'CinterForgeServer/cf/ifserver/resources/Code/'+p.relative_to(browser_root()).as_posix(),p
     native=tools_target(system,arch); _validate_tools(native,system,arch)
-    for p in _files(native): yield IF_PREFIX+'Tools/'+p.relative_to(native).as_posix(),p
+    for p in _files(native):
+        relative=p.relative_to(native).as_posix()
+        if _headless_native_member(relative,system):
+            yield IF_PREFIX+'Tools/'+relative,p
     # All third-party browser packages produced by original update_data are retained.
     web=root()/'Intermediates/Publish/ThirdPartyWebTools'
     for p in _files(web): yield IF_PREFIX+'ThirdPartyWebTools/'+p.relative_to(web).as_posix(),p
@@ -667,6 +642,9 @@ def validate_environment(manifest,system,arch):
     required=('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json')
     if system in ('win', 'linux'):
         required += ('CinterForgeServer/cf/runtime/if_runtime.py',)
+    excluded=sorted(n for n in files if n.startswith(IF_PREFIX+'Tools/') and not _headless_native_member(n.removeprefix(IF_PREFIX+'Tools/'),system))
+    if excluded:
+        raise RuntimeError(f'RuntimeEnv contains non-headless macOS Inform application files; run Build: {excluded}')
     missing=[n for n in required if IF_PREFIX+n not in files]
     if missing or not any(n.startswith(IF_PREFIX+'Tools/Inform7/') for n in files) or not any(n.startswith(IF_PREFIX+'ThirdPartyWebTools/') for n in files):
         raise RuntimeError(f'Incomplete RuntimeEnv IF closure: {missing}')
@@ -678,11 +656,16 @@ def stage(report):
 def publish(python, channel, report):
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     if channel=='dryrun': return
-    # Preserve the original private story distribution provider and rights policy.
-    # Never route restricted projects to a public environment channel.
-    report('[Cinter publish] Publishing IF projects through their existing configured provider, independently of RuntimeEnv channel')
+    if channel not in ('internal','beta','release'):
+        raise ValueError(f'Invalid IF publish channel: {channel}')
+    # Match the environment distribution channel policy and the existing
+    # publisher's actual destination announcement. Never fall back to internal.
+    bucket='cdn-assets-dev' if channel=='internal' else 'cinterforge'
+    prefix='CinterForgeServer/Distribution'+('/beta' if channel=='beta' else '')+'/InteractiveFiction'
+    route=f'[if-publish] Channel {channel}: {bucket}/{prefix}'
+    report(f'[Cinter publish] Required IF destination: {bucket}/{prefix}')
     config=Path(os.environ.get('CINTERFORGE_CLOUDFLARE_CONFIG') or os.environ.get('CINTER_CLOUDFLARE_CONFIG') or str(Path.home()/'cfdev/config.json')).expanduser()
-    _run(python,'cf.build_cinterforge.interactiveFiction.publish_interactive_fiction',report,_environment(),'--repo-root',WORKSPACE,'--config',config)
+    _run(python,'cf.build_cinterforge.interactiveFiction.publish_interactive_fiction',report,_environment(),'--repo-root',WORKSPACE,'--config',config,'--channel',channel,expected_publish_route=route)
 
 def main():
     if sys.argv[1:]==['browser-inputs']:
