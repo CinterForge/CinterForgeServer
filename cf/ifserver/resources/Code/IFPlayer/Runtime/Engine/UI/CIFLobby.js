@@ -768,7 +768,7 @@ class CIFLobby {
             const offlineEditorShell = window.CINTERFORGE_IF_PLAYER_SHELL !== true
                 && window.CINTERFORGE_IF_API_READY !== true
                 && window.CINTERFORGE_IF_RESOURCE_ONLY !== true;
-            if (!runtimeAssetBase())
+            if (!window.CINTERFORGE_IF_STANDALONE_GAME && !runtimeAssetBase())
                 await reloadRuntimeBootstrap();
             let configOk = false, runtimeOk = false;
             try {
@@ -933,6 +933,11 @@ class CIFLobby {
         }
         layoutFrames();
         if (playerShell) {
+            if (window.CINTERFORGE_IF_STANDALONE_GAME === true) {
+                // Initialize the real interpreter before declaring startup successful.
+                await CIFRuntime.playerSession();
+                this.setPlayerSplash('playing');
+            }
             ifGetElementById('if_root')?.classList.add('if_player-shell');
             setGameMode(true);
             await setStageMode(this.preferredExecutionStage(), { persist: false });
@@ -2036,8 +2041,10 @@ class CIFLobby {
         // There is no host/environment capability to discover before offering Play:
         // enable the trusted user gesture immediately while the remaining local
         // presentation/assets initialization continues in the background.
-        if (window.CINTERFORGE_IF_PLAYER_SHELL === true && window.CINTERFORGE_IF_AUTO_PLAY === true)
-            this.setPlayerSplash('playing');
+        if (window.CINTERFORGE_IF_PLAYER_SHELL === true && window.CINTERFORGE_IF_AUTO_PLAY === true) {
+            this.setPlayerSplash('loading', 'Starting story…');
+            if (!standaloneGame) this.setPlayerSplash('playing');
+        }
         else if (window.CINTERFORGE_IF_PLAYER_SHELL === true && location.protocol === 'file:') {
             let packagedWorld=false;
             try { const response=await fetch('./Story/dungeon_map.json',{cache:'no-store'});
@@ -2140,7 +2147,7 @@ class CIFLobby {
             // after the selected story has finished bootstrapping, just like the
             // packaged file:// Player does. Merely hiding the startup catalog is
             // not execution and left the freshly loaded story parked in Session.
-            if (window.CINTERFORGE_IF_PLAYER_SHELL === true
+            if (!standaloneGame && window.CINTERFORGE_IF_PLAYER_SHELL === true
                 && window.CINTERFORGE_IF_AUTO_PLAY === true
                 && location.protocol !== 'file:') {
                 await this.enterExecutionView();
@@ -2163,7 +2170,7 @@ class CIFLobby {
             this.StartBackgroundLiveWorldPreparation();
         }
 
-        if (!offlineEditorShell) {
+        if (!offlineEditorShell && !standaloneGame) {
             if (replacementProjectReady && !projectBootstrapError) {
                 CIFProjectLoadingStatus.update('Loading saved assets…');
             }

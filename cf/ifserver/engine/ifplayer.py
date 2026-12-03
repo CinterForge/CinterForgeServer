@@ -566,9 +566,14 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
     # or builder launching an already-built story must not need Inform 6/7 merely
     # because the distributable Project also contains its editable Source tree.
     from cf.ifserver.data.project_paths import project_root_for_story_id
-    from cf.ifserver.data.project_source import build_project_source_runtime
+    from cf.ifserver.data.project_source import (
+        authoritative_ni_source, build_project_source_runtime, require_glulx_pipeline,
+    )
 
     checked_in_project = project_root_for_story_id(story_id).resolve()
+    ni_source = authoritative_ni_source(checked_in_project)
+    if ni_source is not None:
+        require_glulx_pipeline(ni_source)
     source_payload = checked_in_project / "Source"
     story_payload = checked_in_project / "Story"
 
@@ -1047,6 +1052,12 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
     story = _launch_catalog(repo).get(alias)
     if story is None:
         raise RuntimeError(f"IFPlayer story alias is not staged or registered: {alias}")
+    from cf.ifserver.data.project_source import authoritative_ni_source
+    project = project_root_for_story_id(story.story_id)
+    if authoritative_ni_source(project) is not None:
+        if solutions or embedded:
+            raise RuntimeError('Source-backed stories use Terminal Play; legacy RPG/solution launch is not supported')
+        return play_built_project(story.story_id, no_browser=serve_only, validate_only=no_browser)
     os.environ["CINTERFORGE_IF_PRIMARY_AGENT"] = story.primary_agent
 
     # A single IFPlayer backend can switch between Projects without restarting.
@@ -3728,13 +3739,12 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
     def _compile_code_workspace(request: dict) -> dict:
         """Compile the active story source through the same Inform producer used by update-data."""
         import re as _re
-        from cf.ifserver.maintenance.update_data import compile_inform7
 
         requested = str(request.get("path") or "").strip()
         source_root = (code_workspace / "Project").resolve()
         compile_dir = (root / "CodeBuild" / str(alias or "story")).resolve()
         compile_dir.mkdir(parents=True, exist_ok=True)
-        artifact = compile_dir / f"{str(alias or 'story')}.zblorb"
+        artifact = compile_dir / f"{str(alias or 'story')}.ulx"
         try:
             main = source_root / "story.ni"
             if not main.is_file():
@@ -3757,7 +3767,8 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     output.write(content)
                     if content and not content.endswith("\n"):
                         output.write("\n")
-            compiled = compile_inform7(compile_dir, combined_story, artifact)
+            from cf.ifserver.maintenance.update_data import compile_ni_glulx
+            compiled = compile_ni_glulx(compile_dir, combined_story, artifact, release=False)
             return {"compiled": True, "artifact": str(compiled), "diagnostics": []}
         except Exception as compile_error:
             text = str(compile_error)
@@ -4394,7 +4405,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
     return 0
 
 
-def play_built_project(title: str, *, no_browser: bool = False) -> int:
+def play_built_project(title: str, *, no_browser: bool = False, validate_only: bool = False) -> int:
     """Serve and open the exact Project/Play artifact from the last successful Build.
 
     Play is a browser application, not a file:// document.  Even a self-contained
@@ -4407,10 +4418,23 @@ def play_built_project(title: str, *, no_browser: bool = False) -> int:
 
     repo = _repo_root()
     story = _resolve_launch_story(repo, str(title or "").strip())
-    play_root = project_root_for_story_id(story.story_id) / "Play"
+    project = project_root_for_story_id(story.story_id)
+    play_root = project / "Play"
+    from cf.ifserver.data.project_source import authoritative_ni_source, verify_source_story_product
+    if authoritative_ni_source(project) is not None:
+        from cf.build_cinterforge.interactiveFiction.terminal_play import validate
+        manifest = play_root / 'manifest.json'
+        if not manifest.is_file():
+            raise RuntimeError(f'Build the source-backed story before Play: {project}')
+        metadata = json.loads(manifest.read_bytes())
+        verify_source_story_product(play_root/'Story', identity=metadata.get('source_candidate'), project=project)
+        validate(play_root, story.story_id)
     pack_entry = play_root / "index.html"
     if not pack_entry.is_file():
         raise RuntimeError(f"Build the story before Play; Play entry is missing: {pack_entry}")
+
+    if validate_only:
+        return 0
 
     class QuietPlayHandler(SimpleHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:

@@ -164,3 +164,169 @@ class ZMachineHeadless:
         finally:pending.unlink(missing_ok=True)
     def close(self):
         self.ctx.close()
+
+
+def prepare_glulxe_factory(source: str) -> str:
+    """Expose the pinned Emglken module to the existing bare V8 host.
+
+    The interpreter and WASM remain upstream bytes. This transforms only the
+    ESM entry point for script evaluation, as in the Bocfel maintenance host.
+    """
+    source = source.replace('import.meta.url', '"file:///cinterforge/glulxe.js"')
+    source = source.replace('const {createRequire} = await import("module");', 'const createRequire = null;')
+    source, count = re.subn(r'\bexport\s+default\s+Module\s*;\s*$',
+                           'globalThis.CinterGlulxeFactory = Module;', source)
+    if count != 1:
+        raise ValueError('Unexpected Emglken Glulxe module entry point')
+    return source
+
+
+GLULXE_HOST_JS = r'''
+// Bare V8 host services; no Node, DOM, or external file/network access.
+globalThis.window = globalThis;
+globalThis.console = globalThis.console || {log(){}, warn(){}, error(){}};
+globalThis.URL = globalThis.URL || class URL { constructor(path){this.href=String(path);} toString(){return this.href;} };
+globalThis.performance = globalThis.performance || {now:()=>Date.now()};
+globalThis.TextEncoder = globalThis.TextEncoder || class TextEncoder {encode(s){const x=unescape(encodeURIComponent(String(s)));return Uint8Array.from(x,c=>c.charCodeAt(0));}};
+globalThis.TextDecoder = globalThis.TextDecoder || class TextDecoder {decode(a){const u=new Uint8Array(a?.buffer||a||0,a?.byteOffset||0,a?.byteLength);let s='';for(const c of u)s+=String.fromCharCode(c);try{return decodeURIComponent(escape(s));}catch(_){return s;}}};
+let glulxeHost;
+const cinterGlulxeSaveSlot='/cinter-save.glksave';
+const cinterGlulxeFileLimit=64*1024*1024;
+class CinterGlulxeHost {
+  constructor(story, name, seed, nativeSave){this.story=story;this.name=name;this.seed=seed;this.output='';this.status='';this.pending=null;this.finished=false;this.error='';this.gen=0;this.windows=new Map();this.files=new Map();if(nativeSave){if(nativeSave.length>cinterGlulxeFileLimit)throw Error('Glulxe save exceeds limit');this.files.set(cinterGlulxeSaveSlot,Uint8Array.from(nativeSave));}}
+  append(s){this.output=(this.output+s).slice(-16000);}
+  isStory(p){return p===this.name||p.endsWith('/'+this.name);}
+  dialog(){return {async:true,get_dirs:()=>({storyfile:'/',system_cwd:'/',temp:'/',working:'/'}),set_storyfile_dir:()=>({storyfile:'/',working:'/'}),read:async p=>this.isStory(p)?this.story:this.files.get(p)||null,exists:async p=>this.isStory(p)||this.files.has(p),write:async files=>{for(const [p,b] of Object.entries(files)){if(this.isStory(p))throw Error('Cannot write story');if(b.length>cinterGlulxeFileLimit)throw Error('Glulxe file exceeds limit');this.files.set(p,Uint8Array.from(b));}},delete:async p=>{if(this.isStory(p))throw Error('Cannot delete story');this.files.delete(p);}};}
+  glkOte(){return {init:o=>{this.accept=o.accept;this.accept({type:'init',gen:0,metrics:{width:80,height:24},support:[]});},update:d=>this.update(d)};}
+  update(d){
+    if(d.gen!==undefined)this.gen=d.gen;
+    if(d.windows)for(const w of d.windows)this.windows.set(w.id,w.type);
+    for(const win of d.content||[]){
+      if(this.windows.get(win.id)==='grid'){
+        this.status=(win.text||[]).map(l=>(l.content||[]).map(p=>typeof p==='string'?p:p.text||'').join('')).join(' ');
+        continue;
+      }
+      if(win.clear)this.output='';
+      for(const line of win.text||[]){
+        if(!line.append&&this.output&&!this.output.endsWith('\n'))this.append('\n');
+        this.append((line.content||[]).map(p=>typeof p==='string'?p:p.text||'').join(''));
+      }
+    }
+    if(d.specialinput){
+      this.pending=null;
+      const prompt=d.specialinput;
+      if(prompt.type!=='fileref_prompt'){this.error='Unsupported Glulxe special input: '+prompt.type;return;}
+      // Native SAVE/RESTORE use a private, session-local slot. Never resolve
+      // a filename from the story to a real host path. Other prompts cancel.
+      const value=prompt.filetype==='save'&&(prompt.filemode!=='read'||this.files.has(cinterGlulxeSaveSlot))?{filename:cinterGlulxeSaveSlot}:null;
+      const gen=this.gen;
+      Promise.resolve().then(()=>this.accept({type:'specialresponse',response:'fileref_prompt',gen,value}));
+      return;
+    }
+    if(d.disable){this.finished=true;this.pending=null;return;}
+    if(d.timer){this.error='Glulxe timer events are not yet supported by the shared runtime';this.pending=null;return;}
+    this.pending=(d.input||[]).find(i=>i.type==='line'||i.type==='char')||null;
+  }
+  submit(value){if(!this.pending||this.finished||this.error)throw Error('Glulxe not waiting for input');const p=this.pending;this.pending=null;const text=String(value);this.accept({type:p.type,gen:this.gen,window:p.id,value:p.type==='char'?(text.charAt(0)||'return'):text.slice(0,p.maxlen??text.length)});return true;}
+  state(){return JSON.stringify({ready:!!this.pending,finished:this.finished,error:this.error,output:(this.status?this.status+'\n':'')+this.output,saved:null});}
+}
+async function cinterGlulxeStart(wasm,story,name,seed,nativeSave=null){
+  glulxeHost=new CinterGlulxeHost(story,name,seed,nativeSave);
+  let entropy=seed>>>0;
+  globalThis.crypto={getRandomValues(view){for(let i=0;i<view.length;i++){entropy^=entropy<<13;entropy^=entropy>>>17;entropy^=entropy<<5;view[i]=entropy&255;}return view;}};
+  try{const vm=await CinterGlulxeFactory({wasmBinary:wasm,printErr:s=>{glulxeHost.error=String(s);},onAbort:s=>{glulxeHost.error=String(s);}});
+    vm.start({arguments:['--rngseed',String(seed),name],Dialog:glulxeHost.dialog(),GlkOte:glulxeHost.glkOte()});return true;
+  }catch(e){glulxeHost.error=String(e);throw e;}
+}
+function cinterGlulxeState(){return glulxeHost.state();}
+function cinterGlulxeSubmit(value){return glulxeHost.submit(value);}
+function cinterGlulxeNativeSave(){const data=glulxeHost.files.get(cinterGlulxeSaveSlot);if(!data)return null;const buffer=new SharedArrayBuffer(data.length);new Uint8Array(buffer).set(data);return buffer;}
+'''
+
+
+GLULXE_NATIVE_SAVE_LIMIT = 64 * 1024 * 1024
+
+
+def _glulxe_native_save_bytes(record, story_sha256):
+    """Validate the explicit native-save envelope, never an autosave snapshot."""
+    if (not isinstance(record, dict) or record.get('schema') != 'cinterforge.if.glulxe.native.v1' or
+            record.get('story_sha256') != story_sha256):
+        raise ValueError('Glulxe native save is incompatible with this story')
+    encoded = record.get('data_base64')
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((GLULXE_NATIVE_SAVE_LIMIT + 2) // 3):
+        raise ValueError('Invalid Glulxe native save size')
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError('Invalid Glulxe native save encoding') from exc
+    if (not 12 <= len(data) <= GLULXE_NATIVE_SAVE_LIMIT or data[:4] != b'FORM' or
+            data[8:12] != b'IFZS' or int.from_bytes(data[4:8], 'big') + 8 != len(data)):
+        raise ValueError('Invalid Glulxe IFZS save')
+    return data
+
+
+class GlulxeHeadless:
+    """Glulx engine foundation using the existing RuntimeEnv V8 host.
+
+    Native in-game SAVE/RESTORE is supported in a private session slot.
+    Arbitrary input-boundary snapshots are still intentionally rejected.
+    An imported native save is available to an explicit RESTORE command;
+    it does not restore the current VM automatically.
+    """
+    def __init__(self, story, root, save_path=None, random_seed=1, *, native_save=None):
+        if save_path is not None:
+            raise RuntimeError('Glulxe persistent snapshots are not yet supported')
+        from py_mini_racer import MiniRacer
+        story, root = Path(story), Path(root)
+        data = story.read_bytes()
+        if len(data) < 36 or data[:4] != b'Glul':
+            raise ValueError('Expected raw Glulx executable')
+        self.story = story
+        self.story_sha256 = hashlib.sha256(data).hexdigest()
+        save_data = None if native_save is None else _glulxe_native_save_bytes(native_save, self.story_sha256)
+        self.ctx = MiniRacer()
+        try:
+            self.ctx.eval(prepare_glulxe_factory((root/'glulxe.js').read_text('utf-8')), timeout_sec=15)
+            self.ctx.eval(GLULXE_HOST_JS, timeout_sec=5)
+            payloads = [('cinterGlulxeWasm', (root/'glulxe.wasm').read_bytes()), ('cinterGlulxeStory', data)]
+            if save_data is not None:
+                payloads.append(('cinterGlulxeSaved', save_data))
+            for name, payload in payloads:
+                buffer = self.ctx.eval(f'globalThis.{name}Backing=new SharedArrayBuffer({len(payload)});globalThis.{name}=new Uint8Array({name}Backing);{name}Backing')
+                memoryview(buffer)[:] = payload
+            seed = max(1, min(2147483647, int(random_seed)))
+            promise = self.ctx.eval('cinterGlulxeStart(cinterGlulxeWasm,cinterGlulxeStory,'+json.dumps(story.name)+','+str(seed)+(','+'cinterGlulxeSaved' if save_data is not None else '')+')', timeout_sec=10)
+            promise.get(timeout=15)
+            state = self.wait()
+            self.startup_output, self.finished = state['output'], state['finished']
+        except BaseException:
+            self.close(); raise
+    def wait(self):
+        deadline = time.monotonic()+15
+        while time.monotonic() < deadline:
+            state = json.loads(self.ctx.eval('cinterGlulxeState()', timeout_sec=3))
+            if state['error']:
+                raise RuntimeError(state['error'])
+            if state['ready'] or state['finished']:
+                self.finished = state['finished']
+                return state
+            time.sleep(.02)
+        raise RuntimeError('Glulxe did not reach its next input prompt')
+    def submit(self, command, **_):
+        self.ctx.eval('cinterGlulxeSubmit('+json.dumps(command)+')', timeout_sec=10)
+        return self.wait()
+    def export_native_save(self):
+        """Return an explicit in-game SAVE, not the current execution state."""
+        state = self.wait()
+        if not state['ready'] and not state['finished']:
+            raise RuntimeError('Glulxe save requested outside an input boundary')
+        buffer = self.ctx.eval('cinterGlulxeNativeSave()', timeout_sec=5)
+        if buffer is None:
+            return None
+        record = {'schema': 'cinterforge.if.glulxe.native.v1',
+                  'story_sha256': self.story_sha256,
+                  'data_base64': base64.b64encode(memoryview(buffer)).decode('ascii')}
+        _glulxe_native_save_bytes(record, self.story_sha256)
+        return record
+    def close(self):
+        self.ctx.close()

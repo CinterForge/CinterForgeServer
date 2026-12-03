@@ -947,6 +947,12 @@ def discover_solution_targets(repo_root: Path, *, selection: str | None = None) 
         if not sid.startswith("STORY-") or Path(sid).name != sid or "\\" in sid or sid in seen_ids:
             raise RuntimeError(f"Invalid or duplicate staged story identity: {sid!r}")
         seen_ids.add(sid)
+        if row.get("source_candidate"):
+            if row.get("runtime_format") != ".ulx":
+                raise RuntimeError(f"Invalid source-backed solution row: {sid}")
+            # Source-backed independent replay is owned by Test, not this
+            # legacy Z-machine solution generator.
+            continue
         spec = BY_STORY_ID.get(sid)
         alias = spec.alias if spec else str(row.get("alias") or sid).strip().casefold()
         if selection is not None and selection.casefold() not in {alias, sid.casefold(), sid[6:].casefold()}:

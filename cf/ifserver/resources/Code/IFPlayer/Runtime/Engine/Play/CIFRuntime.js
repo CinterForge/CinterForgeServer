@@ -543,7 +543,7 @@ class CIFRuntime {
             // browsers and against an opaque script base in others (notably local
             // serverless execution). Resolve from the IFPlayer document explicitly.
             const moduleUrl=new URL('Runtime/Engine/Session/CinterZMachineRuntime.js', document.baseURI).href;
-            await import(moduleUrl);
+            await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl);
         }
         if (typeof window.cinterZMachinePlayerCommand !== 'function') {
             throw new Error('Browser JavaScript Z-machine runtime failed to load');
@@ -1506,6 +1506,7 @@ class CIFRuntime {
     * @returns {*} The resolved/derived value for this presentation operation.
      */
     static presentationOrigin() {
+        if (window.CINTERFORGE_IF_STANDALONE_GAME === true) return new URL('.', document.baseURI).href.replace(/\/$/, '');
         const explicit=String(window.CINTERFORGE_IFPLAYER_PRESENTATION_BASE||'').trim();
         if(explicit){
             try { return new URL(explicit).origin;
@@ -1564,7 +1565,7 @@ class CIFRuntime {
         // World fetch shim cannot serve this one binary scene boundary. Give only
         // glTF/GLB consumers an object URL; JSON/SVG remain normal Story URLs and
         // are supplied by the selected-World fetch layer.
-        if (/\.(?:gltf|glb)$/i.test(localKey) && window.CINTERFORGE_IF_LOCAL_WORLD_FILES instanceof Map && window.CINTERFORGE_IF_LOCAL_WORLD_FILES.has(localKey)) {
+        if (/\.(?:gltf|glb)$/i.test(localKey) && ((window.CINTERFORGE_IF_STANDALONE_GAME === true && location.protocol === 'file:') || (window.CINTERFORGE_IF_LOCAL_WORLD_FILES instanceof Map && window.CINTERFORGE_IF_LOCAL_WORLD_FILES.has(localKey)))) {
             const resolved=typeof window.CINTERFORGE_IF_FILE_RESOURCE_URL==='function' ? window.CINTERFORGE_IF_FILE_RESOURCE_URL(localKey) : '';
             if (resolved) {
                 return resolved;
@@ -1582,7 +1583,7 @@ class CIFRuntime {
                 return CIFRuntime.presentationAssetUrl(`Runtime/Engine/${raw}`);
             }
             if (raw.startsWith('data/')) {
-                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/Settings/${raw.slice(5)}`);
+                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/settings/${raw.slice(5)}`);
             }
             if (raw.startsWith('agent_')) {
                 return CIFRuntime.presentationAssetUrl(`Media/agents/${raw.slice(6)}`);
@@ -1602,7 +1603,7 @@ class CIFRuntime {
                 return CIFRuntime.presentationAssetUrl(`Runtime/Engine/${raw}`);
             }
             if (raw.startsWith('data/')) {
-                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/Settings/${raw.slice(5)}`);
+                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/settings/${raw.slice(5)}`);
             }
             if (raw.startsWith('agent_')) {
                 return CIFRuntime.presentationAssetUrl(`Media/agents/${raw.slice(6)}`);
@@ -1619,7 +1620,7 @@ class CIFRuntime {
                 return CIFRuntime.presentationAssetUrl(`Runtime/Engine/${raw}`);
             }
             if (raw.startsWith('data/')) {
-                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/Settings/${raw.slice(5)}`);
+                return CIFRuntime.presentationAssetUrl(`Runtime/Engine/settings/${raw.slice(5)}`);
             }
             if (raw.startsWith('agent_')) {
                 return CIFRuntime.presentationAssetUrl(`Media/agents/${raw.slice(6)}`);

@@ -16,7 +16,12 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
         i.validate_environment(verify(archive),'mac','arm64')
     names = ('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json','Tools/Inform7/inform7','ThirdPartyWebTools/browser.zip')
     files=[]
-    for n in names:
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    import hashlib
+    names += ('CinterForgeServer/cf/runtime/if_runtime.py',) + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
+    monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(('Tools/Glulxe/'+name).encode()).hexdigest() for name in g.RUNTIME_SHA256})
+    names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
+    for n in (*names,*i._required_player_files()):
         p=tmp_path/'fixture'/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(n); files.append((i.IF_PREFIX+n,p))
     monkeypatch.setattr(i,'_payload',lambda *args: iter(files))
     i.seal(archive,'mac','arm64',verify,lambda _:None)
@@ -229,6 +234,7 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
 @pytest.mark.parametrize('suffix,release,expected_release,package', [
     ('.z8', True, True, False), ('.z8', False, False, False),
     ('.zblorb', False, True, True),
+    ('.ulx', True, True, False), ('.ulx', False, False, False),
 ])
 def test_official_inform_compiler_release_mode_and_packaging(tmp_path, monkeypatch, suffix, release, expected_release, package):
     from cf.ifserver.maintenance import update_data as u
@@ -256,6 +262,7 @@ def test_official_inform_compiler_release_mode_and_packaging(tmp_path, monkeypat
     monkeypatch.setattr(u, '_official_inform_installation', lambda: install)
     monkeypatch.setattr(u, '_install_inform7_dependencies', lambda *a: None)
     monkeypatch.setattr(u, 'validate_zmachine', lambda p: validated.append(p))
+    monkeypatch.setattr(u, 'validate_glulx', lambda p: validated.append(p))
     def run(command, *, cwd, check):
         assert check is True
         commands.append((command, cwd))
@@ -268,9 +275,11 @@ def test_official_inform_compiler_release_mode_and_packaging(tmp_path, monkeypat
     monkeypatch.setattr(u, 'run_process', run)
     assert u.compile_inform7(source_root, story, output, release=release) == output
     ni, cwd = commands[0]
-    assert ni == [str(install['ni']), '-internal', str(internal), '-project', str(project), '-format=Inform6/16'] + (['-release'] if expected_release else [])
+    assert ni == [str(install['ni']), '-internal', str(internal), '-project', str(project), '-format=Inform6/32' if suffix == '.ulx' else '-format=Inform6/16'] + (['-release'] if expected_release else [])
     assert cwd == str(project if expected_release else source_root)
     flags = ['-v8', '-wE2~S~D', '-z', '-s'] if expected_release else ['-v8', '-wE2SD']
+    if suffix == '.ulx':
+        flags[0] = '-G'
     intermediate = project / 'Build/output.z8' if package else output
     assert commands[1] == ([str(install['inform6']), *flags, f'+include_path={library},.,../Source', str(project / 'Build/auto.inf'), str(intermediate)], str(project))
     if package:
@@ -279,13 +288,13 @@ def test_official_inform_compiler_release_mode_and_packaging(tmp_path, monkeypat
     assert intermediate in validated and output in validated
 
 
-def test_source_only_inform_project_requests_release_seed(tmp_path, monkeypatch):
+def test_legacy_source_only_inform_project_requests_release_seed(tmp_path, monkeypatch):
     from cf.ifserver.maintenance import update_data as u
     builds = tmp_path / 'Builds'
     projects = builds / 'InteractiveFiction/Projects'
     story_id = 'STORY-CraftMaster-University'
     source_root = projects / story_id / 'Source'
-    source = source_root / 'CraftMaster University.inform/Source/story.ni'
+    source = source_root / 'CraftMaster University.inform/Source/story.i7'
     source.parent.mkdir(parents=True)
     source.write_text('"CraftMaster University" by Tester\nThe Lab is a room.\n')
     monkeypatch.setattr(u, '_installed_agatha_projects_root', lambda: projects)
@@ -312,6 +321,69 @@ def test_source_only_inform_project_requests_release_seed(tmp_path, monkeypatch)
     with pytest.raises(RuntimeError, match='fixture compile failure'):
         u._select_assistant_story_rows(tmp_path, [])
     assert seed.read_bytes() == b'release fixture'
+
+
+def test_ni_project_never_selects_legacy_runtime(tmp_path, monkeypatch):
+    from cf.ifserver.data import project_source as ps
+    from cf.ifserver.maintenance import update_data as u
+    builds = tmp_path / 'Builds'
+    projects = builds / 'InteractiveFiction/Projects'
+    project = projects / 'STORY-CraftMaster-University'
+    source = project / 'Source/CraftMaster University.inform/Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('"CraftMaster University" by Tester\nThe Lab is a room.\n')
+    old = project / 'Story/old.z8'
+    old.parent.mkdir(); old.write_bytes(b'prior story output')
+    release = project / 'Source/Release/old.zblorb'
+    release.parent.mkdir(); release.write_bytes(b'prior source release')
+    monkeypatch.setattr(u, '_installed_agatha_projects_root', lambda: projects)
+    monkeypatch.setattr(u, 'builds_root', lambda _: builds)
+    monkeypatch.setattr(u, 'compile_inform7', lambda *a, **k: pytest.fail('legacy compiler must not run'))
+    monkeypatch.setattr(u, 'validate_zmachine', lambda *a: pytest.fail('legacy binary must not be inspected'))
+    assert ps.resolve_project_source(project).source == source
+    for rows in ([], [{'ifdb_title':'CraftMaster University','playback_or_download_url':release.as_uri()}]):
+        with pytest.raises(RuntimeError, match='requires Glulx/Glulxe'):
+            u._select_assistant_story_rows(tmp_path, rows)
+    with pytest.raises(RuntimeError, match='refusing legacy Z-code'):
+        ps.build_project_source_runtime(project, builds / 'scratch')
+    assert old.read_bytes() == b'prior story output'
+    assert release.read_bytes() == b'prior source release'
+    # Generated wrappers and library examples do not migrate a legacy project.
+    source.unlink()
+    example = project / 'Source/Examples/story.ni'
+    example.parent.mkdir(); example.write_text('Example')
+    generated = project / 'Source/CinterForgeSource.inform/Source/story.ni'
+    generated.parent.mkdir(parents=True); generated.write_text('Generated')
+    assert ps.authoritative_ni_source(project) is None
+
+
+def test_ni_glulx_compile_only_atomic_integrity(tmp_path, monkeypatch):
+    import struct
+    from cf.ifserver.maintenance import update_data as u
+    source = tmp_path / 'Source/story.ni'
+    source.parent.mkdir(); source.write_text('"Fixture" by Tester\nThe Lab is a room.\n')
+    output = tmp_path / 'Builds/story.ulx'
+    output.parent.mkdir(); output.write_bytes(b'previous output')
+    # A synthetic header/checksum fixture, NOT a runnable Glulx story.
+    data = bytearray(256)
+    struct.pack_into('>4s8I', data, 0, b'Glul', 0x00030103, 256, 256, 512, 256, 36, 0, 0)
+    struct.pack_into('>I', data, 32, sum(w[0] for w in struct.iter_unpack('>I', data)) & 0xffffffff)
+    calls = []
+    def compiler(root, hint, candidate, *, release):
+        calls.append((root, hint, candidate.suffix, release))
+        assert not candidate.exists()
+        candidate.write_bytes(data)
+        return candidate
+    monkeypatch.setattr(u, 'compile_inform7', compiler)
+    assert u.compile_ni_glulx(source.parent, source, output) == output
+    assert output.read_bytes() == data
+    assert calls == [(source.parent, source, '.ulx', True)]
+    with pytest.raises(RuntimeError, match='requires a .ulx'):
+        u.compile_ni_glulx(source.parent, source, output.with_suffix('.z8'))
+    monkeypatch.setattr(u, 'compile_inform7', lambda root, hint, candidate, **kw: candidate.write_bytes(b'bad'))
+    with pytest.raises(RuntimeError, match='Glulx validation failed'):
+        u.compile_ni_glulx(source.parent, source, output)
+    assert output.read_bytes() == data
 
 
 @pytest.mark.parametrize('system,arch,key', [('linux','x64','linux-x86_64'), ('win','x64','windows-x86_64')])
@@ -393,13 +465,50 @@ def test_setup_acquires_missing_foreign_tools_before_running_producers(tmp_path,
     monkeypatch.setattr(i,'_native_tools',lambda *args:events.append('native') or {})
     monkeypatch.setattr(i,'_acquire_foreign_tools',lambda repo,system,arch,report:events.append((system,arch)))
     monkeypatch.setattr(i,'_copy',lambda *args:None)
-    monkeypatch.setattr(i,'_run',lambda python,module,*args:events.append(module))
+    monkeypatch.setattr(i,'_run',lambda python,module,*args:events.append((module, args[-1])))
     i.setup('python',lambda _:None,target=('linux','x64'))
     assert events[:2]==['native',('linux','x64')]
-    assert 'cf.ifserver.maintenance.update_data' in events[2:]
+    assert ('cf.ifserver.maintenance.update_data','--prepare-only') in events[2:]
+    assert not any(isinstance(event,tuple) and event[-1] in ('--produce-only','--acceptance-only') for event in events)
     events.clear()
     i.setup('python',lambda _:None,target=('mac','arm64'))
     assert events[0]=='native' and ('linux','x64') not in events
+
+
+def test_if_setup_prepare_only_never_builds_or_executes_acceptance(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance import update_data as u
+    from cf.ifserver.data import project_paths
+    events=[]
+    monkeypatch.setenv('CINTERFORGE_UPDATE_DATA_PIPELINE','1')
+    monkeypatch.setenv('CINTERFORGE_STORAGE_ROOT',str(tmp_path))
+    monkeypatch.setattr(project_paths,'migrate_legacy_projects',lambda:[])
+    for name in ('ensure_blockbench','ensure_codeoss','ensure_graphviz_wasm','ensure_bocfel_wasm'):
+        monkeypatch.setattr(u,name,lambda *a,name=name,**kw:events.append(name))
+    monkeypatch.setattr(u,'ensure_codeoss_test_node',lambda *a:events.append('node') or tmp_path/'node')
+    def forbidden(*args,**kwargs):
+        pytest.fail('Setup must not compile a story or execute acceptance')
+    monkeypatch.setattr(u,'build',forbidden)
+    monkeypatch.setattr(u.subprocess,'run',forbidden)
+    from cf.build_cinterforge.runtime import third_party_web_tools as web
+    monkeypatch.setattr(web,'prepare_archives',lambda *args:events.append('archives') or {})
+    monkeypatch.setattr(u,'if_intermediates_root',lambda *a:tmp_path)
+    monkeypatch.setattr(u.sys,'path',u.sys.path[:])
+    assert u.main(['--repo-root',str(tmp_path),'--prepare-only']) == 0
+    assert events==['ensure_blockbench','ensure_codeoss','ensure_graphviz_wasm','archives','node']
+
+
+def test_source_backed_stage_rejects_old_project_pack(tmp_path,monkeypatch):
+    monkeypatch.setattr(i,'root',lambda:tmp_path)
+    source=tmp_path/'Projects/STORY-Source/Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('"Source" by CinterForge\n\nThe Lab is a room.\n')
+    def forbidden(*args,**kwargs):
+        pytest.fail('Must not accept a stale project bundle')
+    monkeypatch.setattr(i.build_if_story_pack_bundle,'validate_bundle',forbidden)
+    with pytest.raises(RuntimeError,match='requires Glulx/Glulxe'):
+        i.stage(lambda _:None)
+    with pytest.raises(RuntimeError,match='requires Glulx/Glulxe'):
+        i.publish('python','beta',lambda _:None)
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
@@ -481,6 +590,7 @@ def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path
     assert all((archives/(name+'.deb')).read_text()=='untrusted shared '+name for name in packages)
 
 
+@pytest.mark.parametrize('format_flag', ['-format=Inform6/16', '-format=Inform6/32'])
 @pytest.mark.parametrize('platform,executable,flags,append', [
     ('linux', 'inform7', ['-release'], True),
     ('linux', 'inform7', [], True),
@@ -489,10 +599,10 @@ def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path
     ('win32', 'inform7.exe', ['-release'], False),
     ('linux', 'inform6', ['-release'], False),
 ])
-def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, platform, executable, flags, append):
+def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, platform, executable, flags, append, format_flag):
     from cf.ifserver.engine import process_launch as launch
     command = [tmp_path / executable, '-internal', str(tmp_path / 'Internal'),
-               '-project', str(tmp_path / 'Story.inform'), '-format=Inform6/16', *flags]
+               '-project', str(tmp_path / 'Story.inform'), format_flag, *flags]
     original = list(command)
     calls = []
     result = object()
@@ -531,9 +641,27 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
                 'cf/build_cinterforge/input', 'cf/build_cinterforge/publishing'):
         put(source / sub / '__init__.py')
     put(source / 'cf/__init__.py')
+    put(source / 'cf/runtime/if_runtime.py')
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    import hashlib
+    monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(b'fixture').hexdigest() for name in g.RUNTIME_SHA256})
+    for name in g.RUNTIME_SHA256:
+        put(ifroot / 'Glulxe/Runtime' / g.VERSION / name)
+    from cf.ifserver.maintenance.install import rivescript_install as rs
+    dialogue_members = ('manifest.json','rivescript.min.js','RiveScript-LICENSE','StandardBrain-LICENSE','StandardBrain/begin.rive','StandardBrain/clients.rive','StandardBrain/admin.rive')
+    dialogue = ifroot/'Dialogue/Runtime'/rs.VERSION/'StandardBrain'
+    for name in dialogue_members:
+        put(dialogue/name)
+    monkeypatch.setattr(rs,'verify_runtime',lambda root: {name:root/name for name in dialogue_members})
+    put(source/'cf/ifserver/engine/conversation.py')
+    put(source/'cf/ifserver/resources/Dialogue/smoke.rive')
     for name in ('update_data.py', 'solution_validation.py', 'story_build.py'):
         put(source / 'cf/ifserver/maintenance' / name)
     put(i.browser_root() / 'IFPlayer/Runtime/Libs/ZMachine/dist/index.js')
+    for name in i._required_player_files():
+        rel=name.removeprefix('CinterForgeServer/')
+        browser_prefix='cf/ifserver/resources/Code/'
+        put(i.browser_root()/rel.removeprefix(browser_prefix) if rel.startswith(browser_prefix) else source/rel)
     put(ifroot / 'Intermediates/Publish/ThirdPartyWebTools/browser.zip')
     native = i.tools_target('mac', 'arm64')
     put(native / 'manifest.json', json.dumps({'schema': 'cinterforge.if.runtime-tools.v1',
@@ -585,6 +713,7 @@ def test_shared_if_publisher_preserves_requested_channel(tmp_path, monkeypatch, 
     monkeypatch.setenv('CINTERFORGE_CLOUDFLARE_CONFIG', str(config))
     monkeypatch.setattr(i.build_if_story_pack_bundle, 'validate_bundle', lambda *args: None)
     monkeypatch.setattr(i, 'project_bundle', lambda: tmp_path)
+    monkeypatch.setattr(i, 'root', lambda: tmp_path/'Builds/InteractiveFiction')
     monkeypatch.setattr(i, '_environment', lambda: {})
     monkeypatch.setattr(i, '_run', lambda *args, **kwargs: calls.append((args, kwargs)))
     i.publish('python', channel, lambda _: None)
@@ -625,6 +754,7 @@ Path(a.config).with_name('observed.json').write_text(json.dumps(dict(vars(a), cw
 ''')
     monkeypatch.setattr(i, 'SERVER', server)
     monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
+    monkeypatch.setattr(i, 'root', lambda: tmp_path/'Builds/InteractiveFiction')
     monkeypatch.setattr(i, 'project_bundle', lambda: tmp_path)
     monkeypatch.setattr(i.build_if_story_pack_bundle, 'validate_bundle', lambda *args: None)
     monkeypatch.setattr(i, '_environment', lambda: dict(os.environ, PYTHONPATH='/wrong/installed/source'))
@@ -670,6 +800,14 @@ def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monke
     monkeypatch.setattr(d, '_environment_native_work', lambda *a: work)
     monkeypatch.setattr(d, '_profile_inputs', lambda *a: (None, None, None, {}))
     monkeypatch.setattr(d, '_verify_environment_archive', lambda *a: {})
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
+    monkeypatch.setattr(i, 'test', lambda *a: None)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda *a: tmp_path / 'Builds')
     monkeypatch.setattr(d, '_environment_bases', lambda *a: {})
     monkeypatch.setattr(d, '_provision_python_wheels', lambda *a, **kw: [])
     for name in ('_build_environments', '_stage_environments', '_test_environments', '_build_runtime_candidate', '_publish_hosting_candidates'):
@@ -682,3 +820,1119 @@ def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monke
     assert d.server_lifecycle(command) == 0
     assert json.loads(config.with_name('observed.json').read_text())['channel'] == 'beta'
     assert published == ([('mac', 'beta')] if command[0]=='publish' else [('mac','beta'),('linux','beta'),('win','beta')])
+
+
+def test_standalone_play_generated_entrypoints_and_resource_closure(tmp_path):
+    from cf.build_cinterforge.interactiveFiction import stage_if_story_products as stage, build_if_packs as packs
+    root=tmp_path/'Play'
+    def put(name, text):
+        path=root/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(text)
+        return path
+    (root/'Media').mkdir(parents=True)
+    put('Style/ifplayer.css','body{}')
+    put('index.html', '<link rel="stylesheet" href="Style/ifplayer.css?v=1">'+''.join(f'<script src="{n}"></script>' for n in (stage.PLAY_FILE_RESOURCES,stage.PLAY_CATALOG,stage.PLAY_BOOTSTRAP)))
+    for name in ('canonical_graph.json','program.json','ifplayer_panels.json','world_gltf.gltf'):
+        put('Story/'+name,'{}')
+    put('Story/world_svg.svg','<svg/>')
+    put('Story/story.zblorb','story bytes')
+    put('Story/.DS_Store','ignored')
+    put('Runtime/Engine/settings/ifplayer_settings.json','{}')
+    put('Runtime/Engine/Session/entry.js',"import { value } from './dependency.js'; export const result=value;")
+    dependency=put('Runtime/Engine/Session/dependency.js','export const value=42;')
+    old=put(stage.PLAY_BOOTSTRAP,'// unconfigured source placeholder')
+    put(stage.PLAY_FILE_RESOURCES,'// unconfigured source placeholder')
+    with pytest.raises(RuntimeError,match='missing STANDALONE_GAME'):
+        packs._validate_pack(root,'fixture')
+    stage._write_bootstrap(root,{'story_id':'fixture'},'story.zblorb',authoring=False,asset_base_url='https://example.invalid/assets')
+    stage._write_file_resource_bundle(root)
+    packs._validate_pack(root,'fixture')
+    import base64
+    modules=stage._standalone_module_sources(root)
+    assert b'cinterforge-play/Runtime/Engine/Session/dependency.js' in base64.b64decode(modules['Runtime/Engine/Session/entry.js'])
+    dependency.write_text('export const value=43;')
+    with pytest.raises(RuntimeError,match='module closure missing or stale'):
+        packs._validate_pack(root,'fixture')
+    stage._write_file_resource_bundle(root)
+    packs._validate_pack(root,'fixture')
+    assert not (root/'Runtime/Engine/ifplayer_bootstrap.js').exists()
+    assert not (root/'Runtime/Engine/ifplayer_file_resources.js').exists()
+    put('Story/program.json','{"changed":true}')
+    with pytest.raises(RuntimeError,match='embedded resource differs'):
+        packs._validate_pack(root,'fixture')
+    stage._write_file_resource_bundle(root)
+    (root/stage.PLAY_CATALOG).unlink()
+    with pytest.raises(RuntimeError,match='catalog bootstrap missing'):
+        packs._validate_pack(root,'fixture')
+
+
+def test_terminal_play_closure_and_distribution(tmp_path):
+    import json, shutil, tarfile, hashlib
+    from cf.ifserver.engine.build_layout import if_browser_code_root
+    from cf.build_cinterforge.interactiveFiction import terminal_play as terminal, build_if_packs as packs, build_if_story_pack_bundle as distribution
+    source=if_browser_code_root()/'IFPlayer'
+    story=tmp_path/'Story'; story.mkdir()
+    (story/'story.z8').write_bytes(b'compiled fixture')
+    (story/'program.json').write_text('{"random_seed":7}')
+    (story/'minecraft_spatial_plan.json').write_text('{"locations":[]}')
+    (story/'.DS_Store').write_text('ignored')
+    sid='STORY-Terminal-Fixture'; row={'story_id':sid,'title':'Terminal Fixture'}
+    shell=tmp_path/'Shell'; terminal.create_shell(shell,source,source,story,row)
+    project=tmp_path/'Projects'/sid; play=project/'Play'; project.mkdir(parents=True)
+    manifest={'schema':packs.SCHEMA,'kind':'playable-pack','presentation':'terminal','story_id':sid,'entry':'index.html'}
+    hashes=packs._PackHashes(tmp_path/'verification.json')
+    args=({name:story if name=='Story' else shell/name for name in packs.PLAY_DIRS},{'index.html':shell/'index.html'},hashes)
+    kwargs={'generated':{'manifest.json':json.dumps(manifest).encode()},'ignore':packs.STARTER_IGNORE,'validate':lambda p:terminal.validate(p,sid)}
+    assert packs._assemble('test',play,tmp_path/'unused',*args,**kwargs)
+    assert not packs._assemble('test',tmp_path/'unused',play,*args,**kwargs)
+    assert (play/'Story/minecraft_spatial_plan.json').read_bytes()==(story/'minecraft_spatial_plan.json').read_bytes()
+    assert not (play/'Story/.DS_Store').exists()
+    html=(play/'index.html').read_text(); assert 'Terminal</option>' in html and 'data:text/javascript;base64,' not in html
+    assert not (play/'Runtime/Engine/Test').exists()
+    packs._validate_pack(play,sid)
+    binary=play/'Story/story.z8'; binary.write_bytes(b'stale')
+    with pytest.raises(RuntimeError,match='stale embedded Terminal story'): terminal.validate(play,sid)
+    binary.write_bytes((story/'story.z8').read_bytes())
+    # Unlike a legacy RPG pack, a Terminal pack is a full closure and must not
+    # be seeded with the authoring Starter Pack on a clean machine.
+    bundle=tmp_path/'Bundle'; bundle.mkdir(); delta=tmp_path/'Delta'/sid; delta.mkdir(parents=True)
+    files,omitted=distribution._copy_delta(project,source,delta)
+    assert omitted==0 and 'Play/Runtime/Libs/ZMachine/LICENSE' in files
+    archive=bundle/(sid+'.tar.gz')
+    with tarfile.open(archive,'w:gz') as tf: tf.add(delta,arcname=sid)
+    (bundle/'manifest.json').write_text(json.dumps({'schema':distribution.SCHEMA,'packs':[{'story_id':sid,'archive':archive.name,'sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}]}))
+    installed=tmp_path/'Installed'; distribution.install(bundle,installed,source)
+    restored=installed/sid/'Play'; terminal.validate(restored,sid)
+    assert not (restored/'Runtime/Engine/Test').exists()
+    assert (restored/'index.html').read_bytes()==(play/'index.html').read_bytes()
+
+
+def test_glulxe_prebuilt_acquisition_integrity_reuse_and_rejection(tmp_path, monkeypatch):
+    """Synthetic archive tests acquisition, never claims actual VM execution."""
+    import base64, hashlib, io, json, tarfile
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    upstream = tmp_path / 'upstream.tgz'
+    with tarfile.open(upstream, 'w:gz') as tar:
+        for name, data in {
+            'package/build/glulxe.js': b'fixture JS',
+            'package/build/glulxe.wasm': b'\x00asm\x01\x00\x00\x00',
+            'package/build/asyncglk.js': b'fixture host',
+            'package/package.json': json.dumps({'name':g.PACKAGE,'version':g.VERSION}).encode(),
+            'package/build/scare.wasm': b'unrelated interpreter',
+        }.items():
+            info = tarfile.TarInfo(name); info.size = len(data); tar.addfile(info, io.BytesIO(data))
+    data = upstream.read_bytes()
+    metadata = {'name':g.PACKAGE,'version':g.VERSION,'dist':{'tarball':g.ARCHIVE_URL,'integrity':'sha512-'+base64.b64encode(hashlib.sha512(data).digest()).decode()}}
+    calls = []
+    def download(url, destination):
+        calls.append(url)
+        destination.write_bytes(json.dumps(metadata).encode() if url == g.METADATA_URL else data)
+    monkeypatch.setattr(g, '_download', download)
+    cache = tmp_path / 'cache'
+    receipt = g.acquire_glulxe_prebuilt(cache, lambda _:None)
+    assert not receipt['runtime_verified'] and not receipt['redistribution_ready']
+    assert set(receipt['members']) == set(g.REQUIRED)
+    assert calls == [g.METADATA_URL, g.ARCHIVE_URL]
+    assert g.acquire_glulxe_prebuilt(cache, lambda _:None) == receipt
+    assert len(calls) == 2
+    assert {p.name for p in cache.iterdir()} == {g.ARCHIVE_NAME,'registry.json','acquisition.json'}
+    (cache/g.ARCHIVE_NAME).write_bytes(b'corrupt')
+    assert g.acquire_glulxe_prebuilt(cache, lambda _:None) == receipt
+    assert len(calls) == 4
+    (cache/g.ARCHIVE_NAME).write_bytes(b'corrupt')
+    metadata['dist']['integrity'] = 'sha512-'+base64.b64encode(bytes(64)).decode()
+    with pytest.raises(RuntimeError, match='SHA-512 mismatch'):
+        g.acquire_glulxe_prebuilt(cache, lambda _:None)
+    assert (cache/g.ARCHIVE_NAME).read_bytes() == b'corrupt'
+
+
+def test_glulxe_real_prebuilt_input_output(tmp_path):
+    """Execute the actual pinned VM and shared headless JS adapter, not a stub.
+
+    This development probe uses Node's V8 if installed. Target acceptance
+    must still execute the MiniRacer host and real Inform compilation.
+    """
+    import shutil, subprocess, struct, importlib.util
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    from cf.runtime.if_runtime import prepare_glulxe_factory, GLULXE_HOST_JS, GlulxeHeadless
+    cache = i.root() / 'Glulxe/Acquisition' / g.VERSION
+    has_mini = importlib.util.find_spec('py_mini_racer') is not None
+    has_node = shutil.which('node') is not None
+    if not (cache/g.ARCHIVE_NAME).is_file() or not (has_mini or has_node):
+        pytest.skip('Requires verified Glulxe cache and MiniRacer or local Node V8')
+    members = g.glulxe_runtime_members(cache)
+    import hashlib
+    assert {name:hashlib.sha256(data).hexdigest() for name,data in members.items()} == g.RUNTIME_SHA256
+    for name, data in members.items():
+        (tmp_path/name).write_bytes(data)
+    assert set(g.verify_local_runtime(tmp_path)) == set(g.RUNTIME_SHA256)
+    # Original tiny Glulx test program, not a compiled game being analyzed.
+    # Open text buffer, print, request a line twice, print, quit.
+    word = lambda n: struct.pack('>I', n)
+    code = bytearray([0xc1, 4, 1, 0, 0])
+    def op(n, args):
+        code.extend(bytes([n]) if n < 128 else struct.pack('>H', n|0x8000))
+        modes = [m for m,v in args]
+        code.extend(bytes(modes[j]|((modes[j+1] if j+1<len(modes) else 0)<<4) for j in range(0,len(modes),2)))
+        for mode, value in args:
+            if mode in (1,9): code.extend(bytes([value]))
+            elif mode == 3: code.extend(word(value))
+    def glk(selector, args, dest=(0,0)):
+        for value in reversed(args):
+            op(0x40, [(9,0) if value == 'win' else (3,value), (8,0)])
+        op(0x130, [(3,selector),(3,len(args)),dest])
+    op(0x149, [(1,2),(0,0)])
+    glk(0x23,[0,0,0,3,1],(9,0)); glk(0x2f,['win'])
+    op(0x72,[(3,300)])
+    glk(0xd0,['win',512,32,0]); glk(0xc0,[544]); op(0x72,[(3,330)])
+    glk(0xd0,['win',512,32,0]); glk(0xc0,[544]); op(0x120,[])
+    rom=bytearray(768); rom[:36]=struct.pack('>9I',0x476c756c,0x00030103,512,768,1024,4096,36,0,0)
+    rom[36:36+len(code)]=code
+    for offset, value in [(300,b'\xe0Glulxe ready\n\0'),(330,b'\xe0Command passed\0')]:
+        rom[offset:offset+len(value)]=value
+    rom[32:36]=word(sum(struct.unpack('>192I',rom))&0xffffffff)
+    (tmp_path/'probe.ulx').write_bytes(rom)
+    (tmp_path/'adapter.js').write_text(prepare_glulxe_factory((tmp_path/'glulxe.js').read_text())+'\n'+GLULXE_HOST_JS)
+    probe = r'''
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+async function run(){
+ const c=vm.createContext({setTimeout,clearTimeout});
+ vm.runInContext(fs.readFileSync('adapter.js','utf8'),c);
+ for(const [n,f] of [['wasm','glulxe.wasm'],['story','probe.ulx']]){const b=fs.readFileSync(f);c[n]=vm.runInContext(`new Uint8Array(${b.length})`,c);c[n].set(b)}
+ await vm.runInContext('cinterGlulxeStart(wasm,story,"probe.ulx",1)',c);
+ async function wait(){for(let i=0;i<500;i++){let s=JSON.parse(vm.runInContext('cinterGlulxeState()',c));if(s.error)throw Error(s.error);if(s.ready||s.finished)return s;await new Promise(r=>setTimeout(r,5))}throw Error('timeout')}
+ let s=await wait();assert(s.ready&&s.output.includes('Glulxe ready'));
+ vm.runInContext('cinterGlulxeSubmit("north")',c);s=await wait();assert(s.ready&&s.output.includes('north')&&s.output.includes('Command passed'));
+ vm.runInContext('cinterGlulxeSubmit("south")',c);s=await wait();assert(s.finished&&!s.ready&&s.output.includes('south'));
+}
+run().catch(e=>{console.error(e);process.exitCode=1});
+'''
+    (tmp_path/'probe.cjs').write_text(probe)
+    if has_node:
+        subprocess.run(['node', 'probe.cjs'], cwd=tmp_path, check=True, timeout=20)
+        # Exercise the actual standalone Terminal browser adapter, with a minimal
+        # DOM harness and real pinned WASM. No fake VM, fetch, or HTTP backend.
+        from cf.build_cinterforge.interactiveFiction.terminal_play import _glulxe_modules
+        from cf.ifserver.engine.build_layout import if_browser_code_root
+        import json, base64
+        lib=tmp_path/'Runtime/Libs/Glulxe'
+        lib.mkdir(parents=True)
+        for name in members:
+            shutil.copy2(tmp_path/name,lib/name)
+        (tmp_path/'browser-modules.js').write_text(_glulxe_modules(tmp_path))
+        player=if_browser_code_root()/'IFPlayer/Runtime/Terminal/TerminalPlay.js'
+        shutil.copy2(player,tmp_path/'TerminalPlay.js')
+        (tmp_path/'game.json').write_text(json.dumps({'story_id':'STORY-Probe','filename':'probe.ulx',
+            'story_base64':base64.b64encode(rom).decode(),'sha256':hashlib.sha256(rom).hexdigest(),
+            'interpreter':'glulxe','random_seed':1}))
+        (tmp_path/'browser.cjs').write_text(r"""
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const {webcrypto}=require('node:crypto');
+function element(){return {children:[],value:'',textContent:'',disabled:false,
+ addEventListener(t,cb){this[t]=cb},append(p){this.children.push(p)},
+ replaceChildren(){this.children=[]},focus(){}}}
+const elements=new Map();
+const document={getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id)},createElement:element,documentElement:{dataset:{}},baseURI:'file:///index.html'};
+const context=vm.createContext({setTimeout,clearTimeout,URL,TextEncoder,TextDecoder,performance,crypto:webcrypto,atob,btoa,console,document});
+context.window=context;
+context.CINTERFORGE_TERMINAL_GAME=JSON.parse(fs.readFileSync('game.json','utf8'));
+async function run(){
+ vm.runInContext(fs.readFileSync('browser-modules.js','utf8'),context);
+ await vm.runInContext(fs.readFileSync('TerminalPlay.js','utf8'),context);
+ const input=elements.get('command'),prompt=elements.get('prompt');
+ const output=()=>elements.get('transcript').children.map(p=>p.textContent).join('\n');
+ assert(!input.disabled&&output().includes('Glulxe ready'),output());
+ input.value='north';await prompt.submit({preventDefault(){}});
+ assert(!input.disabled&&output().includes('Command passed'),output());
+ input.value='south';await prompt.submit({preventDefault(){}});
+ assert(input.disabled&&elements.get('status').textContent==='Game ended',output());
+}
+run().catch(e=>{console.error(e);process.exitCode=1});
+""")
+        subprocess.run(['node','browser.cjs'],cwd=tmp_path,check=True,timeout=20)
+    if has_mini:
+        machine = GlulxeHeadless(tmp_path/'probe.ulx', tmp_path)
+        try:
+            assert not machine.finished and 'Glulxe ready' in machine.startup_output
+            state = machine.submit('north')
+            assert state['ready'] and 'Command passed' in state['output']
+            state = machine.submit('south')
+            assert state['finished'] and not state['ready']
+        finally:
+            machine.close()
+
+
+def test_glulxe_native_save_round_trip(tmp_path):
+    """Real native save opcode and fresh-context restore, not a solver snapshot."""
+    import base64, hashlib, importlib.util, shutil, struct, subprocess
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    from cf.runtime.if_runtime import (prepare_glulxe_factory, GLULXE_HOST_JS,
+                                       GlulxeHeadless, _glulxe_native_save_bytes)
+    cache = i.root() / 'Glulxe/Acquisition' / g.VERSION
+    has_node = shutil.which('node') is not None
+    has_mini = importlib.util.find_spec('py_mini_racer') is not None
+    if not (cache/g.ARCHIVE_NAME).is_file() or not (has_node or has_mini):
+        pytest.skip('Requires verified Glulxe cache and a V8 host')
+    for name, data in g.glulxe_runtime_members(cache).items():
+        (tmp_path/name).write_bytes(data)
+    # Original tiny Glulx fixture: save or restore via actual Glk streams.
+    w=lambda n:struct.pack('>I', n & 0xffffffff)
+    b=bytearray([0xc1,4,4,0,0]) # window, file ref, stream, status
+    labels={}; branches=[]
+    def op(n,args):
+     b.extend(bytes([n]) if n<128 else struct.pack('>H',n|0x8000)); modes=[m for m,v in args]; b.extend(bytes(modes[i]|((modes[i+1] if i+1<len(modes) else 0)<<4) for i in range(0,len(modes),2)))
+     for m,v in args:
+      if m in (1,5,9,13):b.extend(bytes([v]))
+      elif m in (2,6,10,14):b.extend(struct.pack('>H',v))
+      elif m in (3,7,11,15):
+       if isinstance(v,str): branches.append((len(b),v));b.extend(b'\0'*4)
+       else:b.extend(w(v))
+    def glk(sel,args,dest=(0,0)):
+     for v in reversed(args):op(0x40,[v if isinstance(v,tuple) else (3,v),(8,0)])
+     op(0x130,[(3,sel),(3,len(args)),dest])
+    def label(s): labels[s]=len(b)
+    def say(addr):op(0x72,[(3,addr)])
+    def line():glk(0xd0,[(9,0),768,32,0]);glk(0xc0,[800])
+    def openfile(mode):
+     glk(0x62,[1,mode,0],(9,4));glk(0x42,[(9,4),mode,0],(9,8))
+    op(0x149,[(1,2),(0,0)]);glk(0x23,[0,0,0,3,1],(9,0));glk(0x2f,[(9,0)]);say(512);line();op(0x4a,[(3,768),(0,0),(9,12)]) # aloadb
+    op(0x24,[(9,12),(1,ord('r')),(3,'restore')]) # jeq
+    openfile(1);op(0x123,[(9,8),(9,12)])
+    op(0x22,[(9,12),(3,'saved')])
+    # The Glulx spec makes saved Glk object references invalid on restore.
+    # Rediscover this fixture's sole text window, as Inform's GGRecoverObjects
+    # does. Never force interpreter IDs or substitute a replay for native save.
+    glk(0x20,[0,0],(9,0));glk(0x2f,[(9,0)]);say(592);op(0x20,[(3,'end')])
+    label('saved');glk(0x44,[(9,8),0]);say(552);op(0x20,[(3,'end')]);label('restore');openfile(2);op(0x124,[(9,8),(9,12)]);say(632)
+    label('end');line();op(0x120,[])
+    for offset,s in branches:b[offset:offset+4]=w(labels[s]-(offset+4)+2)
+    assert 36+len(b)<=512
+    rom=bytearray(1024);rom[:36]=struct.pack('>9I',0x476c756c,0x00030103,768,1024,1280,4096,36,0,0);rom[36:36+len(b)]=b
+    for o,s in [(512,b'\xe0Ready\0'),(552,b'\xe0Native saved\0'),(592,b'\xe0Native restored\0'),(632,b'\xe0Restore failed\0')]:rom[o:o+len(s)]=s
+    rom[32:36]=w(sum(struct.unpack('>256I',rom))&0xffffffff);story=tmp_path/'saveprobe.ulx';story.write_bytes(rom)
+    probe = r'''
+const vm=require('node:vm'), fs=require('node:fs'), assert=require('node:assert/strict'), path=require('node:path');
+async function start(save){const c=vm.createContext({setTimeout,clearTimeout}); vm.runInContext(fs.readFileSync('adapter.js','utf8'),c);for(const [n,f] of [['wasm','glulxe.wasm'],['story','saveprobe.ulx']]){const b=fs.readFileSync(f);c[n]=vm.runInContext(`new Uint8Array(${b.length})`,c);c[n].set(b)} c.saved=save;await vm.runInContext('cinterGlulxeStart(wasm,story,"saveprobe.ulx",1,saved)',c);return c;}
+async function wait(c){for(let i=0;i<500;i++){let s=JSON.parse(vm.runInContext('cinterGlulxeState()',c));if(s.error)throw Error(s.error);if(s.ready||s.finished)return s;await new Promise(r=>setTimeout(r,5))}throw Error('timeout')}
+(async()=>{let c=await start(null);assert((await wait(c)).ready);assert.equal(vm.runInContext('cinterGlulxeNativeSave()',c),null); vm.runInContext('cinterGlulxeSubmit("save")',c);let s=await wait(c);assert(s.ready); const save=new Uint8Array(vm.runInContext('cinterGlulxeNativeSave()',c));assert(save&&save.length>20);fs.writeFileSync('native.ifzs',save);const isolated=await start(null);await wait(isolated);assert.equal(vm.runInContext('cinterGlulxeNativeSave()',isolated),null);assert(s.output.includes('Native saved'));c=await start(save); await wait(c);vm.runInContext('cinterGlulxeSubmit("restore")',c);s=await wait(c);assert(s.ready&&s.output.includes('Native restored')&&!s.output.includes('Restore failed'));})().catch(e=>{console.error(e);process.exitCode=1})
+
+'''
+    (tmp_path/'adapter.js').write_text(prepare_glulxe_factory((tmp_path/'glulxe.js').read_text())+'\n'+GLULXE_HOST_JS)
+    (tmp_path/'saveprobe.cjs').write_text(probe)
+    story_hash = hashlib.sha256(rom).hexdigest()
+    if has_node:
+        subprocess.run(['node','saveprobe.cjs'],cwd=tmp_path,check=True,timeout=20)
+        native = (tmp_path/'native.ifzs').read_bytes()
+        record = {'schema':'cinterforge.if.glulxe.native.v1','story_sha256':story_hash,
+                  'data_base64':base64.b64encode(native).decode()}
+        assert _glulxe_native_save_bytes(record,story_hash) == native
+        with pytest.raises(ValueError,match='incompatible'):
+            _glulxe_native_save_bytes(record,'0'*64)
+        with pytest.raises(ValueError,match='IFZS'):
+            _glulxe_native_save_bytes({**record,'data_base64':base64.b64encode(native[:-1]).decode()},story_hash)
+    if has_mini:
+        machine = GlulxeHeadless(story,tmp_path)
+        try:
+            assert machine.export_native_save() is None
+            assert 'Native saved' in machine.submit('save')['output']
+            record = machine.export_native_save()
+            assert record and _glulxe_native_save_bytes(record,story_hash)
+        finally:
+            machine.close()
+        restored = GlulxeHeadless(story,tmp_path,native_save=record)
+        try:
+            assert 'Native restored' in restored.submit('restore')['output']
+        finally:
+            restored.close()
+
+
+def test_inform7_source_outline_structured_profile(tmp_path):
+    from cf.ifserver.data.project_source import inspect_inform7_project
+    project = tmp_path / 'STORY-Outline'
+    source = project / 'Source/story.ni'
+    source.parent.mkdir(parents=True)
+    text = '''"Example" by CinterForge
+
+Volume 1 - Definitions
+A guide is a kind of person.
+A kiosk is a kind of thing.
+A room has a text called location-key.
+A guide has a text called character-key.
+
+Volume 2 - Places
+The Hall is a room. The location-key of the Hall is "hall".
+The description of the Hall is "A.  Hall: [line break] A fake room is a room.".
+[The Ghost Room is a room. [Nested comment.]]
+The Loft is a room.
+The location-key of the Loft is "loft".
+The Loft is above the Hall.
+The player is in the Hall.
+
+Volume 3 - People
+Ada is a guide in the Hall.
+The character-key of Ada is "ada".
+The Desk is a kiosk in the Loft.
+
+Meeting is an action applying to one visible thing.
+Carry out meeting:
+\tsay "The Fake is a room.";
+\tnow Ada is in the Loft.
+
+Arrival is a scene.
+Test arrival with "up / down".
+'''
+    source.write_text(text)
+    overlay = project / 'Data/layout.json'
+    overlay.parent.mkdir()
+    overlay.write_text('{"positions": [{"x": 0, "y": 64, "z": 0}]}')
+    before = overlay.read_bytes()
+    model = inspect_inform7_project(project)
+    assert model['source_entry'] == 'story.ni' and not model['compiler_resolved']
+    entities = {n['name']: n for n in model['entities']}
+    assert set(entities) == {'Hall', 'Loft', 'Ada', 'Desk'}
+    assert entities['Ada']['category'] == 'person' and entities['Ada']['key'] == 'ada'
+    assert entities['Desk']['category'] == 'thing' and entities['Desk']['key'] is None
+    assert entities['Hall']['properties']['description']['value'].startswith('A.  Hall:')
+    assert [(e['from'], e['to'], e['direction']) for e in model['exits']] == [('Hall', 'Loft', 'up')]
+    assert {(r['from'], r['to']) for r in model['placements']} == {('Ada', 'Hall'), ('Desk', 'Loft')}
+    assert model['start']['room'] == 'Hall'
+    assert [r['header'] for r in model['rules']] == ['Carry out meeting']
+    assert model['tests'][0]['commands'] == 'up / down'
+    assert model['scenes'][0]['name'] == 'Arrival'
+    assert model['actions'][0]['name'] == 'Meeting'
+    assert len(model['headings']) == 3
+    where = entities['Hall']['span']
+    assert text[where['start']:where['end']] == 'The Hall is a room.'
+    assert overlay.read_bytes() == before
+    assert not (project / 'Story').exists()
+
+
+def test_inform7_source_outline_diagnostics_no_guessed_ids():
+    from cf.ifserver.engine.source_topology import inform7_source_outline
+    source = '''"Example" by CinterForge
+The Hall is a room. The location-key of the Hall is "hall".
+The Loft is a room. The location-key of the Loft is "hall".
+The Loft is north of the Hall.
+The Study is a room. The Study is north of the Hall.
+The Missing is east of the Hall.
+The player is in the Hall.
+The Desk is a thing in the Unknown.
+The next declaration is'''
+    model = inform7_source_outline(source)
+    assert {d['code'] for d in model['diagnostics']} >= {
+        'duplicate-key', 'conflicting-exit', 'unresolved-direction',
+        'unresolved-placement', 'incomplete-declaration', 'missing-key',
+    }
+    assert len(model['exits']) == 1
+    assert not model['placements']
+    assert next(n for n in model['entities'] if n['name'] == 'Loft')['key'] is None
+
+
+def test_inform7_map_reconciliation(tmp_path):
+    import json
+    from cf.ifserver.data.project_source import inspect_inform7_map
+    project = tmp_path / 'STORY-Map'
+    source = project / 'Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('The Hall is a room. The location-key of the Hall is "hall".\nThe Loft is a room. The location-key of the Loft is "loft".\nThe Study is a room.\n')
+    path = project / 'Data/map.json'
+    path.parent.mkdir()
+    path.write_text(json.dumps({'rooms': {'object:10': {'location_id': 'hall', 'localXYZ': [0, 0, -1]}, 'object:20': {'location_id': 'removed', 'localXYZ': [1, 2, 3]}, 'object:30': {'name': 'Study'}}}))
+    before = path.read_bytes()
+    result = inspect_inform7_map(project)
+    assert {n['status'] for n in result['nodes']} == {'matched', 'unplaced', 'ambiguous', 'unconfirmed-map-only'}
+    assert next(n for n in result['nodes'] if n['status'] == 'matched')['xyz'] == [0, 0, -1]
+    assert path.read_bytes() == before
+    assert not (project / 'Story').exists()
+    # Generated Inform uses exactly the same comparison, not a project exception.
+    original = source.read_text()
+    source.write_text('[CinterForge: generated source]\n' + original)
+    generated = inspect_inform7_map(project)
+    assert generated['source_mode'] == 'generated' and not generated['source_editable']
+    assert [(n['status'], n['location_id'], n['xyz']) for n in generated['nodes']] == [(n['status'], n['location_id'], n['xyz']) for n in result['nodes']]
+    assert generated['source_entry'] == 'Source/story.ni' and generated['map_entry'] == 'Data/map.json'
+    source.write_text(original + '\nThe description of the Hall is "[CinterForge: generated source]".\n[ordinary comment [CinterForge: generated source]]')
+    assert inspect_inform7_map(project)['source_editable']
+    nested = path.parent / 'map/map.json'
+    nested.parent.mkdir(); path.rename(nested)
+    doc = json.loads(nested.read_bytes()); doc['rooms']['object:10']['localXYZ'] = [0.5, 0, -1.25]
+    nested.write_text(json.dumps(doc))
+    places = project / 'Data/places.json'
+    places.write_text(json.dumps([{'id':'hall','name':'Hall'}, {'id':'old','name':'Old'}]))
+    things = project / 'Data/things.json'
+    things.write_text(json.dumps([{'id':'product','name':'Merchandise','runtime_representation':'external-only'}]))
+    original_files = {p: p.read_bytes() for p in (nested, places, things, source)}
+    nested_result = inspect_inform7_map(project)
+    assert nested_result['map_entry'] == 'Data/map/map.json'
+    assert next(n for n in nested_result['nodes'] if n['status']=='matched')['xyz'] == [0.5, 0, -1.25]
+    assert nested_result['catalogs']['places']['counts'] == {'matched':1,'unconfirmed-catalog-only':1,'story-only':1,'ambiguous':1}
+    assert nested_result['catalogs']['things']['counts'] == {'external-only':1}
+    assert original_files == {p:p.read_bytes() for p in original_files}
+    source.write_text(original + '\nThe Closet is a room. The location-key of the Closet is "hall".')
+    conflict = inspect_inform7_map(project)
+    assert next(n for n in conflict['nodes'] if n['location_id']=='hall')['status']=='ambiguous'
+
+
+def test_structured_source_doors_plural_entities_and_manifest_composition(tmp_path, monkeypatch):
+    """One source model, explicit identities, and manifest-selected map authority."""
+    import json
+    from cf.ifserver.data.project_source import inspect_inform7_project, inspect_inform7_map
+    from cf.ifserver.maintenance import update_data as u
+    from cf.ifserver.data.story_registry import BY_ALIAS
+    project = tmp_path / 'Projects/STORY-Composition'
+    source = project / 'Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('''"Test" by Tester
+[CinterForge: generated source]
+The Hall is a room.
+The location-key of the Hall is "hall".
+The description of Hall is "A hall."
+The Loft is a room.
+The location-key of Loft is "loft".
+The Gate is a door. The Gate is east of the Hall and west of the Loft. The Gate is locked and closed.
+The thing-key of Gate is "gate".
+Ada is a woman.
+The character-key of Ada is "ada".
+The player is Ada.
+The player is in the Hall.
+The notes are on the Gate.
+The thing-key of the notes is "notes".
+The wolves are animals in the Loft.
+The character-key of wolves is "wolves".
+Meeting is an action applying to one visible thing.
+Understand "meet [someone]" or "greet [someone]" as meeting.
+Carry out meeting:
+\tsay "A. colon: in text".
+Test greeting with "meet Ada".
+''')
+    model = inspect_inform7_project(project)
+    assert not model['diagnostics']
+    assert model['metadata']['title'] == 'Test'
+    assert len(model['entities']) == 6
+    assert model['portals'][0]['key'] == 'gate'
+    assert model['portals'][0]['sides'] == [{'room':'Hall','room_key':'hall','direction':'east'}, {'room':'Loft','room_key':'loft','direction':'west'}]
+    assert model['initial_assertions'][0]['states'] == ['locked','closed']
+    assert model['player'] == 'Ada' and model['start']['room'] == 'Hall'
+    assert model['grammar'][0]['patterns'] == ['meet [someone]', 'greet [someone]']
+    assert model['rules'][0]['body'] == 'say "A. colon: in text".'
+    assert model['placements'][0]['from_key'] == 'notes'
+    assert model['placements'][0]['to_key'] == 'gate'
+    assert model['tests'][0]['name'] == 'greeting'
+    data = project / 'Data'
+    (data / 'map').mkdir(parents=True)
+    (data / 'map.json').write_text('{}')  # not the declared authority
+    actual_map = data / 'map/map.json'
+    actual_map.write_text(json.dumps({'rooms': {
+        'legacy:other': {'name':'Loft', 'game':'cca', 'localXYZ':[1,2,3]},
+        'object:12': {'name':'hall', 'localXYZ':[4,5,6]},
+    }}))
+    catalog = data / 'rooms.json'
+    catalog.write_text(json.dumps({'records': {'object:12': {'id':'object:12','name':'Hall'}}}))
+    manifest = project / 'Project/metaproject.json'
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({'schema':'cinterforge.if.project.v1','project_type':'Series',
+        'composition':{'map':'Data/map/map.json'},'play':{'enabled':False},
+        'stories':[{'story_id':BY_ALIAS['cca'].story_id,'alias':'cca'}]}))
+    before = {f: f.read_bytes() for f in (source, actual_map, catalog, manifest)}
+    comparison = inspect_inform7_map(project)
+    assert comparison['map_entry'] == 'Data/map/map.json'
+    assert comparison['source_editable'] is False
+    assert comparison['nodes'][0]['reason'] == 'constituent-semantic-output-required'
+    assert 'suggested_location_id' not in comparison['nodes'][0]
+    assert comparison['nodes'][1]['status'] == 'ambiguous'
+    assert comparison['nodes'][1]['suggested_location_id'] == 'hall'
+    assert comparison['nodes'][1]['source'] is None
+    assert comparison['catalogs']['places']['catalog_entry'] == 'Data/rooms.json'
+    assert comparison['catalogs']['places']['counts']['ambiguous'] == 1
+    assert before == {f:f.read_bytes() for f in before}
+    monkeypatch.setattr(u, '_installed_agatha_projects_root', lambda: project.parent)
+    # A non-runnable Series must not enter the legacy runtime or Glulx
+    # standalone build guard, even if the workbook includes an old runtime.
+    assert u._select_assistant_story_rows(tmp_path, [{'query_title':'Composition'}]) == []
+
+
+def test_inform7_fresh_world_index_uses_source_only(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance import update_data as u
+    from cf.ifserver.engine.source_topology import inform7_world_index
+    project = tmp_path / 'STORY-Index'
+    source = project / 'Source/World.inform/Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('The Hall is a room. The location-key of Hall is "hall".\nAda is a woman in the Hall. The character-key of Ada is "ada".\n')
+    old_index = source.parent.parent / 'Index/World.html'
+    old_index.parent.mkdir()
+    old_index.write_text('stale index must not be copied')
+    old_binary = source.parent.parent / 'Build/output.z8'
+    old_binary.parent.mkdir()
+    old_binary.write_bytes(b'never inspect')
+    compiler = tmp_path / 'inform7'
+    compiler.write_bytes(b'fixture translator')
+    internal = tmp_path / 'Internal'
+    internal.mkdir()
+    monkeypatch.setattr(u, '_official_inform_installation', lambda: {'ni':compiler,'internal':internal})
+    html = '''<p class="tightin1">room &gt; <b>Hall</b></p>
+<p class="hangingin1">location-key: <span class="indexdullblue">"hall"</span></p>
+<p class="tightin1">thing &gt; person &gt; woman &gt; <b>Ada</b></p>
+<p class="hangingin1">character-key: <span class="indexdullblue">"ada"</span></p>
+<p class="tightin1"><i>initial location</i>: in Hall</p>'''
+    commands = []
+    def translate(command, **kwargs):
+        commands.append(command)
+        target = Path(command[command.index('-project')+1])
+        assert target != source.parent.parent
+        assert (target/'Source/story.ni').read_bytes() == source.read_bytes()
+        assert not (target/'Index').exists() and not (target/'Build/output.z8').exists()
+        (target/'Build/auto.inf').write_text('generated source')
+        (target/'Index').mkdir()
+        (target/'Index/World.html').write_text(html)
+    monkeypatch.setattr(u, 'run_process', translate)
+    model = u.compile_inform7_world_model(project, tmp_path/'scratch')
+    assert len(commands) == 1 and '-format=Inform6/32' in commands[0]
+    assert model['compiler_world']['fresh_translation']
+    assert model['compiler_world']['identity_resolved']
+    assert not model['compiler_resolved']  # world index does not certify arbitrary game logic
+    assert next(x for x in model['entities'] if x['key']=='ada')['compiler']['initial_location']=='in Hall'
+    assert old_index.read_text() == 'stale index must not be copied'
+    assert old_binary.read_bytes() == b'never inspect'
+    assert not list((tmp_path/'scratch').iterdir())
+    assert inform7_world_index(html)['entities'][0]['key']=='hall'
+    monkeypatch.setattr(u,'run_process', lambda *a,**kw: None)
+    with pytest.raises(RuntimeError,match='no Build/auto.inf'):
+        u.compile_inform7_world_model(project,tmp_path/'scratch')
+
+
+def test_native_source_profile_state_and_rule_execution():
+    from cf.ifserver.engine.native_game import compile_native_profile, NativeGame
+    source = '''"Test Story" by CinterForge
+
+Use scoring.
+A room has a text called location-key.
+A faculty member is a kind of person.
+A faculty member has a text called character-key.
+A faculty member can be greeted or ungreeted. A faculty member is usually ungreeted.
+The Hall is a room.
+The location-key of the Hall is "hall".
+The Office is a room.
+The location-key of the Office is "office".
+The Office is north of the Hall.
+The Guide is a faculty member in the Office.
+The character-key of the Guide is "guide".
+The player is in the Hall.
+The maximum score is 1.
+Meeting is an action applying to one visible thing.
+Understand "meet [someone]" as meeting.
+Carry out meeting a faculty member (called host):
+\tif host is greeted:
+\t\tsay "Already met.";
+\totherwise:
+\t\tnow host is greeted;
+\t\tincrease the score by 1;
+\t\tif the score is the maximum score:
+\t\t\tend the story finally saying "Done!".
+'''
+    model = compile_native_profile(source)
+    assert not model['diagnostics'], model['diagnostics']
+    assert not model['certified']
+    with pytest.raises(ValueError, match='not certified'):
+        NativeGame(model)
+    game = NativeGame(model, provisional=True)
+    assert not game.act('meeting', noun='guide')['accepted']
+    before = game.snapshot()
+    assert game.command('north')['room'] == 'office'
+    assert game.command('meet Guide')['won']
+    assert game.state['score'] == 1
+    assert not game.act('meeting', noun='guide')['accepted']
+    game.restore(before)
+    assert game.room == 'hall' and game.state['score'] == 0 and not game.state['won']
+    other = NativeGame(model, provisional=True)
+    assert other.snapshot() == before
+    assert game.act('going', direction='north')['accepted']
+    assert game.act('going', direction='south')['room'] == 'hall'
+    from cf.ifserver.engine.native_game import solve_native_profile
+    solved = solve_native_profile(model)
+    assert solved['status'] == 'won' and solved['score'] == 1
+    assert solved['route'] == [{'action':'going','direction':'north'}, {'action':'meeting','noun':'guide'}]
+    assert solve_native_profile(model) == solved
+    assert solve_native_profile(model, max_expansions=1)['status'] == 'limit-reached'
+    unsupported = compile_native_profile(source + '\nEvery turn:\n\tsay "Tick.".\n')
+    assert any(d['code'] == 'unsupported-native-rule' for d in unsupported['diagnostics'])
+    with pytest.raises(ValueError, match='Unsupported native semantics'):
+        NativeGame(unsupported, provisional=True)
+
+
+def test_inform7_build_candidate_is_fresh_shared_and_nonproduction(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import struct
+    from cf.ifserver.maintenance import update_data as u
+    from cf.ifserver.engine import native_game
+    from cf.ifserver.data.world_data import story_alias
+
+    projects = tmp_path / 'Builds/InteractiveFiction/Projects'
+    project = projects / 'STORY-Lobby'
+    source = project / 'Source/Lobby.inform/Source/story.ni'
+    source.parent.mkdir(parents=True)
+    source.write_text('''"Lobby" by CinterForge
+Use scoring.
+A room has a text called location-key.
+The Lobby is a room.
+The location-key of the Lobby is "lobby".
+The player is in the Lobby.
+The maximum score is 1.
+Completing is an action applying to nothing.
+Understand "finish" as completing.
+Carry out completing:
+	increase the score by 1;
+	end the story finally saying "Done!".
+''')
+    old = project / 'Story/old.z8'
+    old.parent.mkdir(); old.write_bytes(b'prior accepted output')
+    data = project / 'Data'; data.mkdir()
+    overlay = data / 'map.json'
+    overlay.write_text(json.dumps({'rooms':{'legacy:4':{'name':'Lobby','location_id':'lobby','localXYZ':[1,2,3]}}}))
+    legacy = projects / 'STORY-Legacy/Source'; legacy.mkdir(parents=True)
+    (legacy / 'legacy.inf').write_text('Legacy source')
+    before = {p:p.read_bytes() for p in (source, old, overlay)}
+    compiler = tmp_path / 'inform7'; compiler.write_bytes(b'fixture compiler')
+    internal = tmp_path / 'Internal'; internal.mkdir()
+    backend = tmp_path / 'inform6'; backend.write_bytes(b'fixture backend')
+    monkeypatch.setattr(u, '_official_inform_installation', lambda: {'ni':compiler,'internal':internal,'inform6':backend,'root':tmp_path})
+    # Structural-only fixture: never claim this is a playable compiled story.
+    glulx = bytearray(256)
+    struct.pack_into('>4s8I', glulx, 0, b'Glul', 0x00030103, 256, 256, 512, 256, 36, 0, 0)
+    struct.pack_into('>I', glulx, 32, sum(w[0] for w in struct.iter_unpack('>I', glulx)) & 0xffffffff)
+    intermediate = tmp_path / 'Builds/InteractiveFiction/Intermediates'
+    monkeypatch.setattr(u, 'if_intermediates_root', lambda _: intermediate)
+    monkeypatch.setattr(u, '_installed_agatha_projects_root', lambda: projects)
+    calls = []
+    def translate(command, **kwargs):
+        calls.append(command)
+        if command[0] == str(backend):
+            assert '-G' in command
+            assert Path(command[-2]) == Path(calls[-2][calls[-2].index('-project')+1]) / 'Build/auto.inf'
+            assert Path(command[-2]).read_text() == 'fixture generated source'
+            Path(command[-1]).write_bytes(glulx)
+            return
+        target = Path(command[command.index('-project')+1])
+        assert (target/'Source/story.ni').read_bytes() == source.read_bytes()
+        (target/'Build/auto.inf').write_text('fixture generated source')
+        (target/'Index').mkdir()
+        (target/'Index/World.html').write_text('''<p class="tightin1">room &gt; <b>Lobby</b></p>
+<p class="hangingin1">location-key: <span class="indexdullblue">"lobby"</span></p>''')
+    monkeypatch.setattr(u, 'run_process', translate)
+    real_native_game = native_game.NativeGame
+    monkeypatch.setattr(native_game, 'NativeGame', lambda *a, **k: pytest.fail('No gameplay execution in Build'))
+    monkeypatch.setattr(u, 'load_rows', lambda _: ([], {}, []))
+    monkeypatch.setattr(u, 'merge_registered_local_stories', lambda _, rows, **kw: rows)
+    monkeypatch.setattr(u, 'validate_zmachine', lambda *a: pytest.fail('legacy binary validation must not run'))
+    alias = story_alias(project.name, 'Lobby')
+    u.build_source_candidates(tmp_path, target_alias=alias)
+    root = intermediate / 'SourceStoryCandidates' / project.name
+    candidates = list(root.iterdir())
+    assert len(candidates) == 1 and len(calls) == 2
+    assert '-E2SD' in calls[1] and '-wE2SD' not in calls[1]
+    assert list((intermediate/'SourceStoryCompilerLogs'/project.name).glob('*.log'))
+    candidate = candidates[0]
+    receipt = json.loads((candidate/'candidate.json').read_bytes())
+    assert candidate.name == hashlib.sha256((candidate/'candidate.json').read_bytes()).hexdigest()
+    assert not receipt['production_certified'] and not receipt['execution_tested']
+    assert receipt['native_profile_supported'] and receipt['compiler_world']['fresh_translation']
+    assert (candidate/'reference.ulx').read_bytes() == glulx
+    assert receipt['glulx_reference']['mode'] == 'debug'
+    assert receipt['glulx_reference']['checksum_ok']
+    assert receipt['glulx_reference']['source_sha256'] == receipt['source_sha256']
+    assert receipt['glulx_reference']['compiler_sha256'] == hashlib.sha256(backend.read_bytes()).hexdigest()
+    assert receipt['glulx_reference']['sha256'] == receipt['files']['reference.ulx']
+    for name, digest in receipt['files'].items():
+        assert hashlib.sha256((candidate/name).read_bytes()).hexdigest() == digest
+    semantic = json.loads((candidate/'semantic.json').read_bytes())
+    profile = json.loads((candidate/'native_game.json').read_bytes())
+    comparison = json.loads((candidate/'reconciliation.json').read_bytes())
+    assert semantic['source_sha256'] == profile['source_sha256'] == comparison['source_sha256']
+    assert semantic['entities'][0]['compiler']['key'] == 'lobby'
+    assert comparison['nodes'][0]['source']['compiler']['key'] == 'lobby'
+    assert comparison['nodes'][0]['status'] == 'matched'
+    website = (candidate/'website.html').read_text()
+    assert 'Lobby' in website and 'Private authoring preview' in website
+    assert 'website.css' in receipt['files'] and 'website.html' in receipt['files']
+    from cf.ifserver.engine.visualization import source_story_website_preview
+    (data/'website.json').write_text(json.dumps({'title':'<Lobby>', 'labels':{'people':'Visitors'}, 'visibility':{'rules':False}}))
+    theme = data/'WebsiteTheme'; theme.mkdir()
+    (theme/'style.css').write_text('body{color:navy}')
+    themed = source_story_website_preview(project, semantic, profile)
+    assert b'&lt;Lobby&gt;' in themed['website.html'] and b'<Lobby>' not in themed['website.html']
+    assert b'Visitors' in themed['website.html'] and b'id="rules"' not in themed['website.html']
+    assert themed['website.css'].startswith(b'body{color:navy}')
+    (data/'website.json').unlink(); (theme/'style.css').unlink(); theme.rmdir()
+    from cf.ifserver.data.project_source import inspect_inform7_map
+    from cf.ifserver.engine import build_layout
+    monkeypatch.setattr(build_layout, 'if_intermediates_root', lambda _: intermediate)
+    current = inspect_inform7_map(project)
+    assert current['compiler_world']['fresh_translation']
+    assert current['nodes'][0]['source']['compiler']['key'] == 'lobby'
+    assert 'matching Build' in current['build_evidence']
+    assert not (intermediate/'SourceStoryCandidates/STORY-Legacy').exists()
+    assert before == {p:p.read_bytes() for p in before}
+    (candidate/'.DS_Store').write_bytes(b'ignored metadata')
+    assert u.prepare_inform7_build_candidate(tmp_path,project) == candidate
+    # Changes to the physical overlay yield a different candidate, preserving the old one.
+    overlay.write_text(json.dumps({'rooms':{}}))
+    assert inspect_inform7_map(project)['nodes'][0]['status'] == 'unplaced'
+    original_source = source.read_bytes()
+    source.write_bytes(original_source + b'\n[Changed source.]\n')
+    assert 'compiler_world' not in inspect_inform7_map(project)
+    source.write_bytes(original_source)
+    newer = u.prepare_inform7_build_candidate(tmp_path,project)
+    assert newer != candidate and (candidate/'candidate.json').is_file()
+    assert json.loads((newer/'reconciliation.json').read_bytes())['nodes'][0]['status'] == 'unplaced'
+    (newer/'semantic.json').write_text('corrupt')
+    with pytest.raises(RuntimeError, match='semantic integrity mismatch'):
+        inspect_inform7_map(project)
+    with pytest.raises(RuntimeError, match='integrity mismatch'):
+        u.prepare_inform7_build_candidate(tmp_path,project)
+    # A real translated story may have unkeyed objects (e.g. older CraftU
+    # workstations). Retain the unresolved entities in the semantic candidate,
+    # but never serialize None as a native identity or accept execution.
+    source.write_bytes(original_source + b'\nThe Desk is a thing in the Lobby.\nThe Chair is a thing in the Lobby.\n')
+    incomplete = u.prepare_inform7_build_candidate(tmp_path,project)
+    incomplete_receipt = json.loads((incomplete/'candidate.json').read_bytes())
+    incomplete_model = json.loads((incomplete/'native_game.json').read_bytes())
+    incomplete_semantic = json.loads((incomplete/'semantic.json').read_bytes())
+    assert not incomplete_receipt['native_profile_supported']
+    assert incomplete_model['parents'] == {'@player':'lobby'}
+    assert {e['name'] for e in incomplete_semantic['entities'] if e['key'] is None} == {'Desk','Chair'}
+    assert sum(d['code']=='unresolved-native-placement' for d in incomplete_model['diagnostics']) == 2
+    assert incomplete_receipt['files']['native_game.json'] == hashlib.sha256((incomplete/'native_game.json').read_bytes()).hexdigest()
+    retained = set(root.iterdir())
+    def bad_backend(command, **kwargs):
+        if command[0] == str(backend):
+            Path(command[-1]).write_bytes(b'bad')
+        else:
+            translate(command, **kwargs)
+    monkeypatch.setattr(u, 'run_process', bad_backend)
+    with pytest.raises(RuntimeError, match='Glulx validation failed'):
+        u.prepare_inform7_build_candidate(tmp_path,project)
+    assert set(root.iterdir()) == retained
+    monkeypatch.setattr(u, 'run_process', lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match='no Build/auto.inf'):
+        u.prepare_inform7_build_candidate(tmp_path,project)
+    assert old.read_bytes() == before[old]
+    # Aggregate candidate generation now has a separate Test handoff. It must
+    # not enter the legacy catalog, modify Story/Play, or run a VM during Build.
+    source.write_bytes(original_source)
+    overlay.write_bytes(before[overlay])
+    monkeypatch.setattr(u, 'run_process', translate)
+    u.build_source_candidates(tmp_path)
+    selection = json.loads((intermediate/'SourceStorySelection.json').read_text())
+    assert selection['candidates'] == {project.name: candidate.name}
+    assert old.read_bytes() == before[old]
+    assert not (project/'Play').exists()
+    monkeypatch.setattr(native_game, 'NativeGame', real_native_game)
+    from cf.runtime import if_runtime
+    from cf.ifserver.maintenance.install import glulxe_wasm_install
+    shared=i.root()/'Glulxe/Runtime'/glulxe_wasm_install.VERSION
+    real_verifier=glulxe_wasm_install.verify_local_runtime
+    monkeypatch.setattr(glulxe_wasm_install, 'verify_local_runtime', lambda root: {})
+    submitted = []
+    class FixtureReference:
+        startup_output = 'Lobby'
+        def __init__(self, path, engine_root):
+            assert path == candidate/'reference.ulx'
+        def submit(self, command):
+            submitted.append(command)
+            return {'output':'Lobby\nDone!', 'ready':True, 'finished':False}
+        def close(self):
+            submitted.append('closed')
+    # This fixture checks orchestration only: it is not actual Inform parity.
+    monkeypatch.setattr(if_runtime, 'GlulxeHeadless', FixtureReference)
+    reports = u.test_source_candidates(tmp_path)
+    report = reports[project.name]
+    assert submitted == ['finish', 'closed']
+    assert report['native_solution']['score'] == 1
+    assert report['reference_victory_message'] == 'Done!'
+    assert not report['production_certified']
+    path = intermediate/'SourceStoryTests'/project.name/candidate.name/'replay.json'
+    assert json.loads(path.read_bytes()) == report
+    assert not receipt['execution_tested']  # immutable Build receipt
+    (candidate/'reference.ulx').write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError, match='reference.ulx integrity mismatch'):
+        u.test_source_candidates(tmp_path)
+    (candidate/'reference.ulx').write_bytes(glulx)
+    source.write_bytes(original_source + b'\n[Changed source.]\n')
+    with pytest.raises(RuntimeError, match='Stale or mismatched'):
+        u.test_source_candidates(tmp_path)
+    source.write_bytes(original_source)
+    class WrongReference(FixtureReference):
+        def submit(self, command):
+            return {'output':'No victory', 'ready':True, 'finished':False}
+    monkeypatch.setattr(if_runtime, 'GlulxeHeadless', WrongReference)
+    with pytest.raises(RuntimeError, match='did not show the native victory message'):
+        u.test_source_candidates(tmp_path)
+    assert old.read_bytes() == before[old]
+
+    # Exercise actual production routing (only unavailable compiler and card
+    # dependency are fixtures), actual pack assembly, distribution and Stage.
+    import shutil, sys, types
+    from cf.io import CinterIO
+    from cf.ifserver.data import project_paths
+    from cf.build_cinterforge.interactiveFiction import (
+        stage_if_story_products as stage, build_if_packs as packs,
+        build_if_story_pack_bundle as distribution, if_build_layout as layout,
+        terminal_play,
+    )
+    from cf.ifserver.engine.build_layout import if_browser_code_root
+    monkeypatch.setattr(u, 'builds_root', lambda _: tmp_path/'Builds')
+    monkeypatch.setattr(CinterIO, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
+    monkeypatch.setattr(layout, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
+    monkeypatch.setattr(stage, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
+    monkeypatch.setattr(project_paths, 'story_root', lambda: projects)
+    monkeypatch.setattr(stage, '_registry', lambda *a: [])
+    monkeypatch.setattr(packs, '_registry', lambda *a: [])
+    monkeypatch.setenv('CINTERFORGE_IF_OFFLINE', '1')
+    monkeypatch.setenv('CINTERFORGE_IF_ASSETS_PUBLIC_BASE_URL', 'https://example.invalid/assets')
+    graphviz = tmp_path/'Graphviz'; (graphviz/'Web').mkdir(parents=True)
+    (graphviz/'Web/package.json').write_text('{}'); (graphviz/'Web/viz.js').write_text('// fixture')
+    (graphviz/'graphviz_wasm.json').write_text('{}')
+    monkeypatch.setattr(u, 'graphviz_root', lambda _: graphviz)
+    card_module = types.ModuleType('cf.io.CinterUCI')
+    class FixtureUCI:
+        def __init__(self, _): pass
+        def initialize_from_generated_card(self, *a): pass
+        def getCardUCIString(self): return 'fixture-card'
+    card_module.UCI=FixtureUCI
+    card_module.writeEXIF=lambda *a: None
+    monkeypatch.setitem(sys.modules, 'cf.io.CinterUCI', card_module)
+    # The production catalog's source path must not validate a legacy runtime.
+    monkeypatch.setattr(u, 'validate_zmachine', lambda *a: pytest.fail('source story entered legacy VM'))
+    monkeypatch.setattr(u, 'preflight_toolchain', lambda *a: pytest.fail('source-only build entered legacy preflight'))
+    u.build(tmp_path, tmp_path/'unused.csv', target_alias=alias)
+    catalog_path=layout.product_staging_root(tmp_path)/'interactive_fiction.json'
+    catalog=json.loads(catalog_path.read_bytes())
+    row=catalog['items'][0]
+    assert row['story_id']==project.name and row['runtime_format']=='.ulx' and row['source_candidate']==candidate.name
+    assert (catalog_path.parent/row['runtime_payload']).read_bytes()==glulx
+    stage.stage(tmp_path, alias)
+    assert not old.exists()
+    assert (project/'Story/reference.ulx').read_bytes()==glulx
+    assert (project/'Story/semantic.json').read_bytes()==(candidate/'semantic.json').read_bytes()
+    # Use the real pinned upstream runtime if acquired (as in maintainer Setup).
+    # Structural packaging coverage must remain runnable on a clean test host.
+    runtime=tmp_path/'Builds/InteractiveFiction/Glulxe/Runtime'/glulxe_wasm_install.VERSION
+    if shared.is_dir():
+        shutil.copytree(shared,runtime)
+        monkeypatch.setattr(glulxe_wasm_install,'verify_local_runtime',real_verifier)
+    else:
+        runtime.mkdir(parents=True)
+        (runtime/'glulxe.js').write_text('async function Module(){}; export default Module;')
+        (runtime/'glulxe.wasm').write_bytes(b'\x00asm\x01\x00\x00\x00')
+        (runtime/'LICENSE').write_text('fixture license')
+        monkeypatch.setattr(glulxe_wasm_install,'verify_local_runtime',lambda root: {name:root/name for name in glulxe_wasm_install.RUNTIME_SHA256})
+    packs.build(tmp_path, alias)
+    terminal_play.validate(project/'Play',project.name)
+    assert json.loads((project/'Play/manifest.json').read_bytes())['source_candidate']==candidate.name
+    assert (project/'Play/Story/reference.ulx').read_bytes()==glulx
+    assert (project/'Play/Story/native_game.json').read_bytes()==(candidate/'native_game.json').read_bytes()
+    assert source.read_bytes()==before[source] and overlay.read_bytes()==before[overlay]
+    bundle=tmp_path/'Builds/InteractiveFiction/ToolBundles/InteractiveFictionStoryPacks'
+    starter=if_browser_code_root()/'IFPlayer'
+    distribution.build(projects,starter,bundle,catalog_path)
+    monkeypatch.setattr(i,'root',lambda:projects.parent)
+    i.stage(lambda _:None)
+    restored=tmp_path/'Restored'
+    distribution.install(bundle,restored,starter)
+    terminal_play.validate(restored/project.name/'Play',project.name)
+    assert (restored/project.name/'Story/reference.ulx').read_bytes()==glulx
+    source.write_bytes(original_source+b'\n[Changed source.]\n')
+    with pytest.raises(RuntimeError,match='Stale or mismatched'):
+        i.stage(lambda _:None)
+    source.write_bytes(original_source)
+    (project/'Play/Story/reference.ulx').write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError,match='reference.ulx integrity mismatch'):
+        i.stage(lambda _:None)
+
+
+def test_native_scene_transitions_scoped_rules_and_snapshots():
+    from cf.ifserver.engine.native_game import compile_native_profile, NativeGame, solve_native_profile
+    source = '''"Scenes" by CinterForge
+Use scoring.
+A room has a text called location-key.
+The Lobby is a room.
+The location-key of the Lobby is "lobby".
+The Gallery is a room.
+The location-key of the Gallery is "gallery".
+The Gallery is north of the Lobby.
+The player is in the Lobby.
+The maximum score is 4.
+Orientation is a scene.
+Orientation begins when play begins.
+Orientation ends when the player is in the Gallery.
+Visit is a recurring scene.
+Visit begins when the player is in the Gallery.
+Visit ends when the player is in the Lobby.
+Completion is a scene.
+Completion begins when the score is at least 4.
+When Orientation begins:
+\tsay "Welcome.".
+When Orientation ends:
+\tincrease the score by 1.
+When Visit begins:
+\tincrease the score by 1.
+When Visit ends:
+\tsay "Goodbye.".
+Every turn during Visit:
+\tsay "Gallery open.".
+When Completion begins:
+\tend the story finally saying "Done.".
+'''
+    model = compile_native_profile(source)
+    assert not model['diagnostics'], model['diagnostics']
+    game = NativeGame(model, provisional=True)
+    assert game.state['scenes']['orientation']['active'] and game.messages == ['Welcome.']
+    initial = game.snapshot()
+    assert not game.act('going', direction='west')['accepted']
+    assert game.snapshot() == initial
+    result = game.command('north')
+    assert result['score'] == 2 and 'Gallery open.' in result['output']
+    assert game.state['scenes']['orientation']['ended'] and game.state['scenes']['visit']['active']
+    first_visit = game.snapshot()
+    assert 'Gallery open.' not in game.command('south')['output']
+    assert game.state['scenes']['visit']['ended']
+    assert game.command('north')['score'] == 3
+    game.command('south')
+    assert game.command('north')['won']
+    game.restore(first_visit)
+    assert not game.state['won'] and game.state['scenes']['visit']['active']
+    game.restore(initial)
+    assert game.state['scenes']['orientation']['active']
+    assert solve_native_profile(model)['status'] == 'won'
+    for bad in ('Orientation begins when the moon rises.', 'Orientation ends happily when the score is 2.'):
+        unsupported = compile_native_profile(source + '\n' + bad + '\n')
+        assert unsupported['diagnostics']
+        with pytest.raises(ValueError, match='Unsupported native semantics'):
+            NativeGame(unsupported, provisional=True)
+
+
+def test_standard_brain_setup_reuse_manifest_and_tamper(tmp_path, monkeypatch):
+    """Acquisition fixture only: never represents a passing dialogue engine."""
+    import base64, hashlib, io, json, tarfile
+    from cf.ifserver.maintenance.install import rivescript_install as rs
+    revision = '1'*40
+    package = json.dumps({'name':'rivescript','version':rs.VERSION,'license':'MIT'}).encode()
+    def archive(members):
+        buf=io.BytesIO()
+        with tarfile.open(fileobj=buf,mode='w:gz') as out:
+            for name,data in members.items():
+                info=tarfile.TarInfo(name); info.size=len(data)
+                out.addfile(info,io.BytesIO(data))
+        return buf.getvalue()
+    npm=archive({'package/package.json':package,'package/LICENSE':b'MIT fixture',
+                 'package/dist/rivescript.min.js':b'fixture, not an interpreter'})
+    prefix='rivescript-js-'+revision+'/'
+    source=archive({prefix+'package.json':package,prefix+'LICENSE':b'MIT fixture',
+                    **{prefix+'eg/brain/'+name:b'fixture script' for name in ('begin.rive','clients.rive','admin.rive')},
+                    prefix+'eg/brain/.DS_Store':b'ignore',prefix+'eg/other/example.rive':b'ignore'})
+    meta=json.dumps({'name':'rivescript','version':rs.VERSION,'gitHead':revision,
+                     'dist':{'tarball':rs.NPM_ARCHIVE,'integrity':'sha512-'+base64.b64encode(hashlib.sha512(npm).digest()).decode()}}).encode()
+    downloads={rs.NPM+'/'+rs.VERSION:meta,rs.NPM_ARCHIVE:npm,
+               'https://codeload.github.com/aichaos/rivescript-js/tar.gz/'+revision:source}
+    calls=[]
+    def download(url,path):
+        calls.append(url); path.write_bytes(downloads[url])
+    monkeypatch.setattr(rs,'_get',download)
+    runtime=rs.acquire_dialogue(tmp_path,lambda _:None)
+    assert len(calls)==3
+    files=rs.verify_runtime(runtime)
+    assert set(files)=={'manifest.json','rivescript.min.js','RiveScript-LICENSE','StandardBrain-LICENSE',
+                       'StandardBrain/begin.rive','StandardBrain/clients.rive','StandardBrain/admin.rive'}
+    assert rs.acquire_dialogue(tmp_path,lambda _:None)==runtime and len(calls)==3
+    files['StandardBrain/clients.rive'].write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError,match='missing/corrupt'):
+        rs.verify_runtime(runtime)
+    rs.acquire_dialogue(tmp_path,lambda _:None)
+    assert rs.verify_runtime(runtime)['StandardBrain/clients.rive'].read_bytes()==b'fixture script'
+    cache=tmp_path/'Acquisition'/rs.VERSION/'StandardBrain'
+    (cache/'source.tar.gz').write_bytes(b'corrupt')
+    with pytest.raises(RuntimeError,match='source archive integrity mismatch'):
+        rs.acquire_dialogue(tmp_path,lambda _:None)
+    assert len(calls)==3
+
+
+def test_glulxe_publish_review_is_explicit_and_preflighted(monkeypatch):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    import sys
+    monkeypatch.delenv(g.LICENSE_REVIEW_ENV,raising=False)
+    monkeypatch.setattr(sys.stdin,'isatty',lambda:False)
+    def unexpected(*args,**kwargs):
+        pytest.fail('Publish preflight must precede Setup')
+    monkeypatch.setattr(d,'_environment_bases',unexpected)
+    assert d.server_lifecycle(['all','all','publish','beta'])==1
+    monkeypatch.setattr(sys.stdin,'isatty',lambda:True)
+    monkeypatch.setattr('builtins.input',lambda _: 'no')
+    with pytest.raises(RuntimeError,match='explicit release-owner'):
+        g.require_redistribution_review(prompt=True,report=lambda _:None)
+    monkeypatch.setattr('builtins.input',lambda _: 'yes')
+    g.require_redistribution_review(prompt=True,report=lambda _:None)
+    g.require_redistribution_review(report=lambda _:None)
+
+
+def test_standard_brain_real_offline_smoke():
+    from cf.ifserver.maintenance.install import rivescript_install as rs
+    from cf.ifserver.engine.conversation import smoke
+    runtime=i.root()/'Dialogue/Runtime'/rs.VERSION/'StandardBrain'
+    if not (runtime/'manifest.json').is_file():
+        pytest.skip('Real upstream prebuilt not acquired; run Server Setup')
+    pytest.importorskip('py_mini_racer')
+    smoke(runtime,i.SERVER/'cf/ifserver/resources/Dialogue/smoke.rive')
+
+
+def test_conversation_native_promise_boundary():
+    """Exercise the emitted JS against a non-native thenable in real V8 (Node).
+
+    This is a boundary regression, not the packaged Standard Brain smoke.
+    """
+    import json, shutil, subprocess
+    from cf.ifserver.engine.conversation import Conversation
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node V8 unavailable for thenable boundary regression')
+
+    expressions = []
+
+    class CapturePromise:
+        def get(self, *, timeout):
+            assert timeout == 20
+            return 'test reply'
+
+    class CaptureContext:
+        def eval(self, expression, *, timeout_sec):
+            assert timeout_sec == 15
+            expressions.append(expression)
+            return CapturePromise()
+
+    bot = Conversation.__new__(Conversation)
+    bot.ctx = CaptureContext()
+    bot.set_user_vars('player-a', {'probe': 'north'})
+    assert bot.reply('player-a', 'message') == 'test reply'
+    assert bot.reply('player-b', 'message') == 'test reply'
+    with pytest.raises(ValueError):
+        bot.reply('', 'message')
+    code = r'''
+const assert = require('node:assert/strict');
+const { types } = require('node:util');
+const expressions = JSON.parse(process.argv[1]);
+const state = new Map();
+const thenable = (value) => ({then(resolve) {resolve(value)}});
+const bot = {
+    setUservars(user, fields) { return {then(resolve) {state.set(user, fields); resolve();}}; },
+    reply(user, message) { return thenable(state.get(user)?.probe ?? 'unknown'); }
+};
+(async () => {
+    assert.equal(types.isPromise(bot.reply('example', 'message')), false);
+    for (const [index, expected] of [undefined, 'north', 'unknown'].entries()) {
+        const promise = eval(expressions[index]);
+        assert.equal(types.isPromise(promise), true);
+        assert.equal(await promise, expected);
+    }
+    bot.reply = () => ({then(resolve, reject) {reject(new Error('fixture rejection'));}});
+    await assert.rejects(eval(expressions[1]), /fixture rejection/);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+'''
+    subprocess.run([node, '-e', code, json.dumps(expressions)], check=True, timeout=20)

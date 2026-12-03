@@ -1,0 +1,44 @@
+/* CinterForge Terminal Play defaults. Project Style/TerminalPlay.css can
+   override these variables and selectors; Build embeds the combined CSS. */
+:root {
+    color-scheme: dark;
+    --surface: #101713;
+    --ink: #c4e8ca;
+    --line: #304437;
+    --control: #192820;
+    --muted: #85b991;
+    --accent: #8adba1;
+    --terminal-font: ui-monospace, Menlo, Consolas, monospace;
+    --terminal-size: 14px;
+    --terminal-leading: 1.65;
+    --gutter: clamp(12px, 3vw, 32px);
+    --measure: 85ch;
+    --control-radius: 4px;
+}
+:root[data-style=amber] { --surface:#19140e; --ink:#f9d5a2; --line:#554330; --control:#2a2116; --muted:#c69b61; --accent:#ffbe6a; }
+:root[data-style=paper] { color-scheme:light; --surface:#faf7ef; --ink:#29251e; --line:#c8c0ad; --control:#efeadf; --muted:#615b4e; --accent:#47614e; }
+* { box-sizing:border-box; }
+html, body { height:100%; margin:0; }
+body { background:var(--surface); color:var(--ink); font:var(--terminal-size)/var(--terminal-leading) var(--terminal-font); display:flex; flex-direction:column; overflow:hidden; }
+header, footer, form { flex:0 0 auto; display:flex; gap:8px; align-items:center; padding:5px var(--gutter); flex-wrap:wrap; }
+header { border-bottom:1px solid var(--line); }
+header strong { font-size:10px; letter-spacing:.09em; color:var(--muted); }
+header label { font-size:11px; color:var(--muted); }
+#story-title { flex:1; min-width:0; overflow-wrap:anywhere; color:var(--ink); }
+#transcript { flex:1; min-height:0; overflow:auto; padding:var(--gutter); white-space:pre-wrap; overflow-wrap:anywhere; }
+#transcript p { margin:0 auto 1em; max-width:var(--measure); }
+.command { font-weight:bold; color:var(--accent); }
+form, footer { border-top:1px solid var(--line); }
+form label { color:var(--accent); }
+input, button, select { font:inherit; color:inherit; background:var(--control); border:1px solid var(--line); border-radius:var(--control-radius); padding:3px 8px; }
+#command { flex:1; min-width:60px; background:var(--surface); }
+button:disabled, input:disabled { opacity:.45; }
+button:not(:disabled) { cursor:pointer; }
+button:hover:not(:disabled) { border-color:var(--accent); }
+footer { font-size:11px; }
+#status { margin-left:auto; color:var(--muted); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+dialog { color:var(--ink); background:var(--control); border:1px solid var(--line); border-radius:var(--control-radius); padding:16px; max-width:90%; }
+dialog::backdrop { background:#0008; }
+dialog menu { display:flex; justify-content:flex-end; gap:8px; padding:0; margin:12px 0 0; }
+@media(max-width:600px) { header strong { display:none; } header,footer,form { gap:5px; } }

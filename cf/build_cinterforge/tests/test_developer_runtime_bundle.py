@@ -1118,9 +1118,13 @@ def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path, monkeypat
     path = d._environment_test_receipt(tmp_path, system, arch, profile)
     d._write_environment_json(path, receipt)
     if profile == 'RuntimeEnv':
+        with pytest.raises(RuntimeError, match='Missing Standard Brain conversation Test receipt'):
+            d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+        receipt['passed_probes'].append(d._DIALOGUE_SMOKE_PROBE)
+        d._write_environment_json(path, receipt)
         with pytest.raises(RuntimeError, match='Missing CraftU compile/play Test receipt'):
             d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
-        receipt['passed_probes'].append(d._CRAFTU_SMOKE_PROBE)
+        receipt['passed_probes'].extend((d._CRAFTU_SMOKE_PROBE, d._DIALOGUE_SMOKE_PROBE))
         d._write_environment_json(path, receipt)
         from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
         with pytest.raises(RuntimeError, match='no verified IF toolchain'):
@@ -1133,6 +1137,12 @@ def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path, monkeypat
 
 
 def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_publish(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     calls = []
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
@@ -1154,15 +1164,21 @@ def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_
     monkeypatch.setattr(d, '_build_runtime_candidate', fail)
     monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
     assert d.server_lifecycle(['all','mac','publish','beta']) == 0
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','test','stage-if',('publish','mac','beta'),'if-beta']
+    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if',('publish','mac','beta'),'if-beta']
     calls.clear()
     monkeypatch.setattr(d, '_test_environments', fail)
     assert d.server_lifecycle(['all','mac','publish','beta']) == 1
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if']
+    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test']
 
 
 
 def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     calls = []
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
@@ -1190,7 +1206,7 @@ def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, mon
     monkeypatch.setattr(d, '_verify_runtime_candidate', unexpected)
     monkeypatch.setattr(d, '_publish_hosting_candidates', unexpected)
     assert d.server_lifecycle(['all', 'runtimeenv', 'mac', 'publish', 'beta']) == 0
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','test','stage-if','publish','if-beta']
+    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if','publish','if-beta']
     assert d._selected_profiles(True) == ('RuntimeEnv',)
 
 def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeypatch):
@@ -1335,6 +1351,12 @@ def test_windows_recovery_links_match_previous_requirements(tmp_path):
 
 
 def test_all_platforms_finish_independently(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     calls = []
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
     def setup(target, log):
@@ -1365,12 +1387,18 @@ def test_all_platforms_finish_independently(tmp_path, monkeypatch):
     monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
     assert d.server_lifecycle(['all','all','publish','beta']) == 1
     assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
-    assert if_calls == [('mac', phase) for phase in ('setup','build','beta')]
+    assert if_calls == [('mac', phase) for phase in ('setup','build','test','beta')]
 
 
 @pytest.mark.parametrize('system', ['linux', 'win'])
 @pytest.mark.parametrize('runtime_only', [False, True])
 def test_foreign_lifecycle_has_only_target_if_hooks(tmp_path, monkeypatch, system, runtime_only):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     calls = []
     def unexpected(*args, **kwargs):
@@ -1401,6 +1429,12 @@ def test_foreign_lifecycle_has_only_target_if_hooks(tmp_path, monkeypatch, syste
 
 @pytest.mark.parametrize('phase', ['setup', 'build', 'stage', 'test', 'publish'])
 def test_direct_all_targets_only_mac_runs_if(tmp_path, monkeypatch, phase):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
+    monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
+    from cf.ifserver.maintenance.install import rivescript_install
+    monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     calls = []
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
@@ -1419,7 +1453,7 @@ def test_direct_all_targets_only_mac_runs_if(tmp_path, monkeypatch, phase):
     assert calls == {'setup': [('producer', 'setup', 'mac'), ('tools', 'linux', 'x64'), ('tools', 'win', 'x64')],
                      'build': [('producer', 'build', 'mac'), ('seal', 'mac', 'arm64'), ('seal', 'linux', 'x64'), ('seal', 'win', 'x64')],
                      'stage': [('validate', 'mac', 'arm64'), ('validate', 'linux', 'x64'), ('validate', 'win', 'x64'), ('stage',)],
-                     'test': [('stage',)],
+                     'test': [('stage',), ('producer', 'test', 'mac')],
                      'publish': [('stage',), ('producer', 'beta', 'mac')]}[phase]
 
 
@@ -1818,7 +1852,7 @@ def test_clean_environment_extraction_ignores_only_finder_metadata(tmp_path):
 def test_lockard_headless_real_bytecode_and_quetzal(tmp_path):
     """Supporting fixture: execute actual compiled 0.3.2 core, not a mock VM."""
     import base64, runpy, shutil, struct, subprocess
-    source = d.cinterforgeSiblingRepoPath('CinterForgeWebApp')/'static/Code/IFPlayer/Runtime/Libs/ZMachine'
+    source = d.RUNTIME_SOURCE.parent/'ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine'
     adapter = runpy.run_path(str(d.RUNTIME_SOURCE/'if_runtime.py'))
     bundle, inputs = adapter['bundle_zmachine'](source)
     assert source/'LICENSE' in inputs and 'globalThis.CinterZMachine' in bundle
@@ -1852,6 +1886,8 @@ def test_in_world_atlas_pff_overlays_zoom_and_exit(tmp_path):
     import io, runpy, struct, uuid
     from PIL import Image
     terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    if not terminal.is_dir():
+        terminal=d.RUNTIME_SOURCE.parents[2]/'CinterForgeTerminal'
     mod=runpy.run_path(str(terminal/'webapp/runtime/CinterForgeBedrockMap.py'))
     world=tmp_path/'World'; root=world/'CinterForge/Maps/World'; dim=root/'Overworld';dim.mkdir(parents=True)
     folder=tmp_path/'display-io';folder.mkdir()
@@ -1930,6 +1966,8 @@ def test_standalone_display_modes_survive_worker_restart(tmp_path, monkeypatch):
     import io, runpy, shutil, struct, sys, uuid
     from PIL import Image
     terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    if not terminal.is_dir():
+        terminal=d.RUNTIME_SOURCE.parents[2]/'CinterForgeTerminal'
     payload=tmp_path/'host';payload.mkdir()
     for name in ('display_host.py','if_runtime.py'):shutil.copyfile(d.RUNTIME_SOURCE/name,payload/name)
     shutil.copyfile(terminal/'webapp/runtime/CinterForgeBedrockMap.py',payload/'CinterForgeBedrockMap.py')
@@ -1998,7 +2036,10 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
         'terminal_mount':{k:None for k in ('SLOTS','blank','filled_panel','panel_geometry','tile_label','write_slot','remember_map_ids','repair_map_ids')},
     }.items():
         module=types.ModuleType(name);module.__dict__.update(attributes);monkeypatch.setitem(sys.modules,name,module)
-    source=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')/'webapp/bedrock_display/cinterforge_display.py'
+    terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    if not terminal.is_dir():
+        terminal=d.RUNTIME_SOURCE.parents[2]/'CinterForgeTerminal'
+    source=terminal/'webapp/bedrock_display/cinterforge_display.py'
     mod=runpy.run_path(str(source));plugin=mod['CinterForgeDisplay']()
     name='cinter_'+'1'*32
     class Screen:
@@ -2200,20 +2241,14 @@ def test_pack_only_update_reuses_both_mac_environment_archives(tmp_path, monkeyp
         assert d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile)) == checksum
 
 
-def test_relocated_inform_acceptance_source_has_bibliographic_paragraph():
-    import ast
-    tree = ast.parse(Path(d.__file__).read_text(encoding="utf-8"))
-    scripts = [node.value for node in ast.walk(tree)
-               if isinstance(node, ast.Constant) and isinstance(node.value, str)
-               and "Relocated Inform compilation PASS" in node.value]
-    assert len(scripts) == 1
-    script = ast.parse(scripts[0])
-    writers = [node for node in ast.walk(script)
-               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-               and node.func.attr == "write_text"
-               and isinstance(node.func.value, ast.Name) and node.func.value.id == "source"]
-    assert len(writers) == 1
-    assert ast.literal_eval(writers[0].args[0]) == '"Acceptance" by CinterForge\n\nThe Lab is a room.\n'
+def test_relocated_inform_acceptance_uses_shared_glulx_probe():
+    import inspect
+    code = inspect.getsource(d._test_environments)
+    assert 'inspect.getsource(_foreign_if_smoke)' in code
+    assert 'acceptance.z8' not in code
+    probe = inspect.getsource(d._foreign_if_smoke)
+    assert 'craftu.ulx' in probe and 'compile_ni_glulx' in probe
+    assert 'ZMachineHeadless' not in probe
 
 
 def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(tmp_path, monkeypatch):
@@ -2229,14 +2264,14 @@ def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(
         assert root == work and source_path == source and release
         calls.append('compile')
         output.write_bytes(b'compiled fixture')
-    monkeypatch.setattr(update_data, 'compile_inform7', compile_story)
-    monkeypatch.setattr(update_data, 'validate_zmachine', lambda output: calls.append('validate'))
+    monkeypatch.setattr(update_data, 'compile_ni_glulx', compile_story)
+    monkeypatch.setattr(update_data, 'validate_glulx', lambda output: calls.append('validate'))
     class Machine:
         finished = False
         startup_output = 'CraftMaster University\nFront Gate\n>'
         def __init__(self, output, root):
-            assert output.read_bytes() == b'compiled fixture' and root == work
-            assert (root/'zmachine.js').read_text() == 'linked JS fixture'
+            assert output.read_bytes() == b'compiled fixture' and root == p/'iftoolchain/Tools/Glulxe'
+            assert output.suffix == '.ulx'
             calls.append('start')
         def submit(self, command):
             assert command == 'north'
@@ -2245,7 +2280,7 @@ def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(
         def close(self): calls.append('close')
     def load_host(path):
         assert Path(path) == p/'iftoolchain/CinterForgeServer/cf/runtime/if_runtime.py'
-        return {'bundle_zmachine': lambda path: ('linked JS fixture', []), 'ZMachineHeadless': Machine}
+        return {'GlulxeHeadless': Machine}
     monkeypatch.setattr(d.runpy, 'run_path', load_host)
     monkeypatch.setattr(sys, 'path', sys.path[:])
     for name in ('CINTERFORGE_IF_TOOLCHAIN_ROOT','CINTERFORGE_STORAGE_ROOT','CINTERFORGE_IF_RUNTIME_ROOT','CINTERFORGE_INFORM_HOME','CINTERFORGE_IF_BROWSER_CODE_ROOT','CINTERFORGE_INFORM7_COMPILE','CINTERFORGE_INF7','CINTERFORGE_IF_TOOL_BIN'):
@@ -2368,7 +2403,7 @@ def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path
         receipt = d._environment_acceptance(tmp_path, system, arch, profile, staged, d._runtime_digest(staged), d._environment_native_status(system, profile))
         receipt['test_producer_sha256'] = previous
         if profile == 'RuntimeEnv':
-            receipt['passed_probes'].append(d._CRAFTU_SMOKE_PROBE)
+            receipt['passed_probes'].extend((d._CRAFTU_SMOKE_PROBE, d._DIALOGUE_SMOKE_PROBE))
             if change != 'legacy': receipt['craftu_sha256'] = d._runtime_digest(source)
             if change == 'producer': receipt['test_producer_sha256'] = '0'*64
         path = d._environment_test_receipt(tmp_path, system, arch, profile)

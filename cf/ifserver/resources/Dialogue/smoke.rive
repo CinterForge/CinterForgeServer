@@ -1,0 +1,13 @@
+! version = 2.0
+
++ cinter test identity
+- <bot name>
+
++ cinter remember *
+- <set cinter_probe=<star>>Stored.
+
++ cinter recall
+- <get cinter_probe>
+
++ cinter context probe
+- <get cinter_context_probe>

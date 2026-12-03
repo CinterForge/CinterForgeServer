@@ -3968,3 +3968,114 @@ def render_graphviz(dot_text: str, output_base: Path, *, canonical_layout: bool 
     finally:
         temp_target.unlink(missing_ok=True)
     return {"svg": str(target)}
+
+
+def source_story_website_preview(project: Path, semantic: dict[str, Any], profile: dict[str, Any]) -> dict[str, bytes]:
+    """Render the shared candidate, never a second Inform parser or a public site.
+
+    A flat authoring preview is intentionally part of the immutable candidate.
+    Preserve existing authored site/media and use its CSS when available. The
+    production website generator can later stage these same semantic sections.
+    """
+    from html import escape
+
+    project = Path(project).resolve()
+    data = project / 'Data'
+    if not data.resolve().is_relative_to(project):
+        raise PermissionError('Website Data escapes authored project')
+    if semantic['source_sha256'] != profile['source_sha256']:
+        raise ValueError('Website semantic/native source mismatch')
+
+    def read(path):
+        if not path.resolve().is_relative_to(data.resolve()):
+            raise PermissionError('Website input escapes authored Data')
+        return path.read_bytes()
+
+    config_path = data / 'website.json'
+    config = json.loads(read(config_path)) if config_path.is_file() else {}
+    if not isinstance(config, dict):
+        raise ValueError('website.json must be an object')
+    labels = config.get('labels', {})
+    visibility = config.get('visibility', {})
+    if not isinstance(labels, dict) or not isinstance(visibility, dict):
+        raise ValueError('Website labels and visibility must be objects')
+    if any(not isinstance(v, str) for v in labels.values()) or any(type(v) is not bool for v in visibility.values()):
+        raise ValueError('Website labels must be strings and visibility booleans')
+    title = str(config.get('title') or semantic['metadata'].get('title') or project.name)
+    subtitle = str(config.get('subtitle') or 'Story directory')
+    home = config.get('home', {})
+    if not isinstance(home, dict):
+        raise ValueError('Website home must be an object')
+
+    def text(value):
+        return escape(str(value if value is not None else ''), quote=True)
+
+    def article(name, description='', details=''):
+        return (f'<article class="school-card"><h3>{text(name)}</h3>'
+                + (f'<p>{text(description)}</p>' if description else '')
+                + (f'<pre>{text(details)}</pre>' if details else '') + '</article>')
+
+    sections = {}
+    for name, category, old_name in [('people','person','characters'), ('places','room','rooms'), ('things','thing','objects')]:
+        files = [p for p in (data / f'{name}.json', data / f'{old_name}.json') if p.is_file()]
+        if len(files) > 1:
+            raise ValueError(f'Ambiguous website catalog: {name}')
+        catalog = json.loads(read(files[0])) if files else []
+        if isinstance(catalog, dict) and isinstance(catalog.get('records'), dict):
+            catalog = list(catalog['records'].values())
+        if not isinstance(catalog, list):
+            raise ValueError(f'Website catalog must contain records: {name}')
+        # Only stable identifiers are joined. Legacy compiler numbers and
+        # similar display names never become authoritative identity matches.
+        records = {}
+        for item in catalog:
+            if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+                continue
+            ident = item['id']
+            if ident in records:
+                raise ValueError(f'Duplicate website catalog identity: {ident}')
+            records[ident] = item
+        rows = []
+        for entity in semantic['entities']:
+            if entity['category'] != category:
+                continue
+            props = entity.get('properties', {})
+            overlay = records.get(entity.get('key'), {})
+            label = overlay.get('name') or props.get('printed name', {}).get('value') or entity['name']
+            description = overlay.get('biography-text') or overlay.get('description') or props.get('description', {}).get('value') or ''
+            rows.append(article(label, description, entity.get('key') or 'Unresolved identity'))
+        if name == 'things':
+            keys = {e.get('key') for e in semantic['entities']}
+            for ident, overlay in sorted(records.items()):
+                if ident not in keys and overlay.get('runtime_representation') == 'external-only':
+                    rows.append(article(overlay.get('name', ident), overlay.get('description', ''), 'External catalog · ' + ident))
+        sections[name] = rows
+    sections['actions'] = [article(a['name'], a['definition']) for a in semantic['actions']]
+    sections['rules'] = [article(r['header'], details=r['body']) for r in semantic['rules']]
+    transitions = semantic.get('scene_transitions', [])
+    sections['scenes'] = [article(s['name'], 'Recurring' if s['recurring'] else 'Scene',
+                                '\n'.join(t['event'] + ' when ' + t['condition'] for t in transitions
+                                          if t['scene'].casefold() == s['name'].casefold())) for s in semantic['scenes']]
+    sections['tests'] = [article(t['name'], details=t['commands']) for t in semantic['tests']]
+    sections['scoring'] = [article('Maximum score', str(profile['max_score']) if profile.get('max_score') is not None else 'Not declared')]
+    # Include only sections requested for this private preview; absence of
+    # visibility configuration does not confer permission to publish spoilers.
+    visible = {k:v for k,v in sections.items() if visibility.get(k, True)}
+    nav = ''.join(f'<a href="#{k}">{text(labels.get(k,k.title()))}</a>' for k in visible)
+    content = ''.join(f'<section id="{k}"><h2>{text(labels.get(k,k.title()))} · {len(rows)}</h2>'
+                      + ('<div class="schoolgrid">' + ''.join(rows) + '</div>' if rows else '<p>No declarations.</p>')
+                      + '</section>' for k,rows in visible.items())
+    html = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<meta name="robots" content="noindex,nofollow">'
+            f'<title>{text(title)}</title><link rel="stylesheet" href="website.css"></head><body>'
+            f'<header><div class="masthead"><span class="brand">{text(title)}<small>{text(subtitle)}</small></span></div>'
+            f'<nav class="topnav" aria-label="Sections">{nav}</nav></header><main>'
+            '<p class="eyebrow">Private authoring preview · not a published website</p>'
+            f'<h1>{text(home.get("heading") or title)}</h1><p class="lead">{text(home.get("description") or semantic["metadata"].get("description") or "")}</p>'
+            f'{content}</main><footer>Source {text(semantic["source_sha256"])} · Experimental semantic candidate</footer></body></html>')
+    theme_paths = [data / 'WebsiteTheme/style.css', data / 'craftu/style.css']
+    theme = next((p for p in theme_paths if p.is_file()), None)
+    css = read(theme) if theme else b'body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#243640;background:#f7f8f7}header{background:#243640;color:white;padding:1rem}header a{color:white;margin-right:1rem}main,footer,.masthead,.topnav{max-width:70rem;margin:auto;padding:1rem}section{margin:2rem 0}.schoolgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem}.school-card{background:white;border:1px solid #d5d9dc;padding:1rem}small{display:block}'
+    css += b'\npre{white-space:pre-wrap;overflow-wrap:anywhere}footer{overflow-wrap:anywhere}\n'
+    return {'website.html':html.encode('utf-8'), 'website.css':css}

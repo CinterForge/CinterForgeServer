@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en" data-style="terminal">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%%TITLE%% — CinterForge Terminal</title>
+<style>%%CSS%%</style>
+<script>%%MODULES%%</script>
+</head>
+<body>
+<header><strong>CINTERFORGE TERMINAL</strong><span id="story-title">%%TITLE%%</span><label>Style <select id="style"><option value="terminal">Terminal</option><option value="amber">Amber</option><option value="paper">Paper</option></select></label></header>
+<main id="transcript" role="log" aria-live="polite"></main>
+<form id="prompt"><label for="command">&gt;</label><input id="command" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Game command" disabled><button id="send" disabled>Enter</button></form>
+<footer><button id="save" disabled>Save</button><button id="restore" disabled>Restore</button><button id="restart" disabled>Restart</button><input type="file" id="restore-file" accept=".json,application/json" hidden><span id="status" role="status">Starting story…</span></footer>
+<dialog id="restart-confirm"><p>Restart this story? Unsaved progress will be lost.</p><menu><button id="restart-cancel">Cancel</button><button id="restart-ok">Restart</button></menu></dialog>
+<script>%%CONFIG%%</script>
+<script>%%PLAYER%%</script>
+</body></html>

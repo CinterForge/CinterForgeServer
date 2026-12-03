@@ -72,7 +72,7 @@ class CinterZMachineRuntime {
     async snapshot() {
         if (!this.io || !this.io.pending || this.ended)
             throw new Error('Cannot save Z-machine state outside a live input boundary');
-        const {createQuetzalSave}=await import(this.host.resolveZMachineAsset('core/state/Quetzal.js'));
+        const {createQuetzalSave}=await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(this.host.resolveZMachineAsset('core/state/Quetzal.js'));
         const data=createQuetzalSave(this.machine.memory, this.machine.stack.snapshot(), this.machine.pc);
         const random=this.machine.executor;
         return {
@@ -87,7 +87,7 @@ class CinterZMachineRuntime {
     async restoreSnapshot(snapshot) {
         if (!snapshot || snapshot.schema !== 'cinterforge.if.quetzal.v1')
             throw new Error('Unsupported Z-machine save-state schema');
-        const {parseQuetzalSave,verifySaveCompatibility}=await import(
+        const {parseQuetzalSave,verifySaveCompatibility}=await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(
             this.host.resolveZMachineAsset('core/state/Quetzal.js'));
         const state=parseQuetzalSave(cinterBase64ToBytes(snapshot.data_base64));
         if (!verifySaveCompatibility(state, this.machine.memory))
@@ -109,7 +109,7 @@ class CinterZMachineRuntime {
         const zcode=extractZCode(this.binary,this.storyFileName);
         const story=zcode.buffer.slice(zcode.byteOffset,zcode.byteOffset+zcode.byteLength);
         this.io=new CinterBrowserZMachineIO(this);
-        const {ZMachine}=await import(this.host.resolveZMachineAsset('index.js'));
+        const {ZMachine}=await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(this.host.resolveZMachineAsset('index.js'));
         this.machine=ZMachine.load(story,this.io);
         this.machine.executor.setRandomSeed(this.randomSeed);
         // Restore before run() so the first instruction executes at the saved

@@ -1,8 +1,8 @@
 """Server-owned IF lifecycle adapter. Invokes the original producers, not replacement engines.
 
 Platform-neutral projects have one authority; native Tools are retained per target.
-Setup runs the full update-data producer. Build runs solution replay and the original
-product/Pack producers. Stage/Test/Publish validate complete project archives.
+Setup prepares native and web tools. Build runs the update-data producer, solution
+replay and the original product/Pack producers. Stage/Test/Publish validate complete project archives.
 """
 from __future__ import annotations
 import hashlib
@@ -524,7 +524,7 @@ def setup_target_tools(system, arch, report):
 
 
 def setup(python, report, *, target):
-    """Run the existing complete update-data producer during Setup."""
+    """Prepare the existing IF dependencies without building or testing stories."""
     root().mkdir(parents=True,exist_ok=True)
     _ensure_projects(report)
     tools=_native_tools(WORKSPACE,report)
@@ -538,25 +538,27 @@ def setup(python, report, *, target):
     durable=browser_root()/'Libs/Babylon/9.26.1'
     if not durable.is_dir() and fallback.is_dir(): _copy(fallback,durable)
     env=_environment(tools)
-    # Legacy full browser outputs are retained, including Bocfel's web assets;
-    # the actual story interpreter stays the existing JavaScript Z-machine.
+    # Legacy browser assets are retained; interpreter selection happens at Build.
     _run(python,'cf.build_cinterforge.interactiveFiction.build_if_collaboration',report,env,'--repo-root',WORKSPACE)
     _run(python,'cf.build_cinterforge.runtime.pin_ifplayer_browser_libs',report,env,'--repo-root',WORKSPACE)
     _run(python,'cf.build_cinterforge.runtime.external_frontend_libs',report,env,'--repo-root',WORKSPACE,'--runtime-subset')
     # update_data's original third-party archive stage requires the legacy Bocfel
     # browser output even when the JS interpreter is selected for gameplay.
     _run(python,'cf.build_cinterforge.interactiveFiction.lifecycle',report,env,'browser-inputs')
-    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE)
+    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--prepare-only')
     _run(python,'cf.build_cinterforge.runtime.client_vendor',report,env,'--repo-root',WORKSPACE)
     _run(python,'cf.build_cinterforge.runtime.frontend_dependency_audit',report,env,'--repo-root',WORKSPACE)
-    _record(root()/'Intermediates/RuntimeEnvIF/setup.json',{'schema':SCHEMA,'projects':sorted(p.name for p in (root()/'Projects').glob('STORY-*')),'native':list(native_target())})
-    report('[Cinter setup] PASS: existing complete IF update-data pipeline')
+    _record(root()/'Intermediates/RuntimeEnvIF/setup.json',{'schema':SCHEMA,'phase':'dependency-preparation','projects':sorted(p.name for p in (root()/'Projects').glob('STORY-*')),'native':list(native_target())})
+    report('[Cinter setup] PASS: IF dependency preparation; story production deferred to Build')
 
 def project_bundle(): return root()/'ToolBundles/InteractiveFictionStoryPacks'
 
 def build(python, report):
-    if not (root()/'Intermediates/RuntimeEnvIF/setup.json').is_file(): raise RuntimeError('Run RuntimeEnv Setup to execute the original IF update-data pipeline first')
+    receipt=root()/'Intermediates/RuntimeEnvIF/setup.json'
+    if not receipt.is_file() or json.loads(receipt.read_text()).get('phase')!='dependency-preparation':
+        raise RuntimeError('Run RuntimeEnv Setup to prepare IF dependencies first')
     tools=_validate_tools(root()/'Tools',*native_target()); env=_environment(tools)
+    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--produce-only')
     _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE)
     # Stage the original product trees before constructing project-owned Play.
     _run(python,'cf.build_cinterforge.interactiveFiction.stage_if_story_products',report,env,'--repo-root',WORKSPACE)
@@ -571,6 +573,13 @@ def build(python, report):
     # Keep full independent starter-resource publication, not merely the zcode files.
     _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
     report('[Cinter build] PASS: original IF solutions, story products and complete project packs')
+
+def test(python, report):
+    tools=_validate_tools(root()/'Tools',*native_target())
+    env=_environment(tools)
+    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--source-acceptance-only')
+    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--acceptance-only')
+
 
 def _headless_native_member(relative, system):
     """The maintainer Inform.app is not the distributed headless runtime."""
@@ -593,9 +602,14 @@ def _payload(system,arch):
             if rel.startswith('cf/ifserver/resources/Code/'): continue
             yield IF_PREFIX+'CinterForgeServer/'+rel,p
     yield IF_PREFIX+'CinterForgeServer/cf/__init__.py',SERVER/'cf/__init__.py'
-    if system in ('win', 'linux'):
-        # Reuse the exact production headless JavaScript host, not another VM.
-        yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_runtime.py',SERVER/'cf/runtime/if_runtime.py'
+    # Reuse the same headless host on all targets, including native macOS.
+    yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_runtime.py',SERVER/'cf/runtime/if_runtime.py'
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    for name,path in glulxe.verify_local_runtime(root()/'Glulxe/Runtime'/glulxe.VERSION).items():
+        yield IF_PREFIX+'Tools/Glulxe/'+name,path
+    from cf.ifserver.maintenance.install import rivescript_install as dialogue
+    for name,path in dialogue.verify_runtime(root()/'Dialogue/Runtime'/dialogue.VERSION/'StandardBrain').items():
+        yield IF_PREFIX+'Tools/Dialogue/'+name,path
     for p in _files(browser_root()):
         yield IF_PREFIX+'CinterForgeServer/cf/ifserver/resources/Code/'+p.relative_to(browser_root()).as_posix(),p
     native=tools_target(system,arch); _validate_tools(native,system,arch)
@@ -617,6 +631,7 @@ def seal(archive, system, arch, verify, report):
     previous={k:v for k,v in manifest['files'].items() if k.startswith(IF_PREFIX)}
     identity={'schema':SCHEMA,'platform':system,'arch':arch,'files':len(records)}
     if previous==records and manifest.get('if_toolchain')==identity:
+        validate_environment(manifest,system,arch)
         report(f'[Cinter build] Reusing verified IF toolchain in {archive}'); return
     manifest['files']={k:v for k,v in manifest['files'].items() if not k.startswith(IF_PREFIX)}|records
     manifest['if_toolchain']=identity
@@ -634,28 +649,118 @@ def seal(archive, system, arch, verify, report):
     finally: candidate.unlink(missing_ok=True)
     report(f'[Cinter build] IF toolchain sealed in {archive}: {len(records)} files')
 
+def _required_player_files():
+    player='CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/'
+    return tuple(player+n for n in (
+        'ifplayer.html', 'Style/ifplayer.css', 'terminalplay.html', 'Style/TerminalPlay.css',
+        'Runtime/Terminal/TerminalPlay.js', 'Runtime/Engine/Session/CinterZMachineRuntime.js', 'Runtime/Engine/Session/CinterIFSession.js', 'Runtime/Engine/Play/CIFBrowserHost.js',
+        stage_if_story_products.PLAY_BOOTSTRAP, stage_if_story_products.PLAY_FILE_RESOURCES,
+        'Runtime/Engine/Play/CIFRuntime.js','Runtime/Engine/Play/CIPlayRuntime.js',
+        'Runtime/Engine/Play/CIFRPGRuntime.js','Runtime/Engine/UI/CIFLobby.js',
+        'Runtime/Engine/Player/CIFPlayerRPG.js','Runtime/Engine/settings/ifplayer_settings.json',
+        'Runtime/Libs/HavokPhysics_umd.js','Runtime/Libs/HavokPhysics.wasm',
+        'Runtime/Libs/vue.global.prod.min.js','Runtime/Libs/Colyseus/colyseus.js',
+        'Runtime/Libs/vendor/babylon/9.26.1/babylon.js',
+        'Runtime/Libs/vendor/babylon/9.26.1/babylon.gui.min.js',
+        'Runtime/Libs/vendor/babylon/9.26.1/babylonjs.loaders.min.js',
+    )) + tuple('CinterForgeServer/cf/build_cinterforge/interactiveFiction/'+n for n in ('stage_if_story_products.py','build_if_packs.py','terminal_play.py'))
+
 def validate_environment(manifest,system,arch):
     data=manifest.get('if_toolchain',{})
     files={k for k in manifest['files'] if k.startswith(IF_PREFIX)}
     if data!={'schema':SCHEMA,'platform':system,'arch':arch,'files':len(files)}:
         raise RuntimeError('RuntimeEnv has no verified IF toolchain; run RuntimeEnv Setup and Build')
     required=('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json')
-    if system in ('win', 'linux'):
-        required += ('CinterForgeServer/cf/runtime/if_runtime.py',)
+    required += _required_player_files()
+    required += ('CinterForgeServer/cf/runtime/if_runtime.py',
+                 'CinterForgeServer/cf/ifserver/engine/conversation.py',
+                 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive',
+                 'Tools/Dialogue/manifest.json','Tools/Dialogue/rivescript.min.js',
+                 'Tools/Dialogue/RiveScript-LICENSE','Tools/Dialogue/StandardBrain-LICENSE',
+                 'Tools/Dialogue/StandardBrain/begin.rive','Tools/Dialogue/StandardBrain/clients.rive',
+                 'Tools/Dialogue/StandardBrain/admin.rive')
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+    required += tuple('Tools/Glulxe/'+name for name in glulxe.RUNTIME_SHA256)
     excluded=sorted(n for n in files if n.startswith(IF_PREFIX+'Tools/') and not _headless_native_member(n.removeprefix(IF_PREFIX+'Tools/'),system))
     if excluded:
         raise RuntimeError(f'RuntimeEnv contains non-headless macOS Inform application files; run Build: {excluded}')
     missing=[n for n in required if IF_PREFIX+n not in files]
+    for name,expected in glulxe.RUNTIME_SHA256.items():
+        record=manifest['files'].get(IF_PREFIX+'Tools/Glulxe/'+name)
+        if record is not None and record.get('sha256')!=expected:
+            raise RuntimeError(f'RuntimeEnv Glulxe member digest mismatch: {name}')
     if missing or not any(n.startswith(IF_PREFIX+'Tools/Inform7/') for n in files) or not any(n.startswith(IF_PREFIX+'ThirdPartyWebTools/') for n in files):
         raise RuntimeError(f'Incomplete RuntimeEnv IF closure: {missing}')
 
+def _validate_source_backed_release_readiness(*, require_test=False):
+    """Validate the actual local Story/Play closure, not merely a candidate.
+
+    Stage validates Build bytes without executing a game. Publish also requires
+    the matching Test receipt. Never accept cached Z-code products for .ni.
+    """
+    from cf.ifserver.data.project_source import authoritative_ni_source, verify_source_story_product
+    from .terminal_play import validate as validate_terminal
+    from cf.ifserver.maintenance.install.glulxe_wasm_install import RUNTIME_SHA256
+    import tarfile
+    for project in sorted((root()/'Projects').glob('STORY-*')):
+        if not project.is_dir() or authoritative_ni_source(project) is None:
+            continue
+        metadata=project/'Project/metaproject.json'
+        if metadata.is_file():
+            authored=json.loads(metadata.read_bytes())
+            if (authored.get('schema')=='cinterforge.if.project.v1'
+                    and authored.get('project_type')=='Series'
+                    and authored.get('play',{}).get('enabled') is False):
+                continue
+        manifest=project/'Play/manifest.json'
+        if not manifest.is_file():
+            raise RuntimeError(f'{project.name}: Inform 7 source requires Glulx/Glulxe Story/Play; run Build')
+        pack=json.loads(manifest.read_bytes())
+        identity=pack.get('source_candidate')
+        if pack.get('interpreter')!='glulxe' or not identity:
+            raise RuntimeError(f'{project.name}: Inform 7 source requires Glulx/Glulxe Story/Play; refusing stale legacy Pack')
+        receipt=verify_source_story_product(project/'Story',identity=identity,project=project)
+        verify_source_story_product(project/'Play/Story',identity=identity,project=project)
+        validate_terminal(project/'Play',project.name)
+        archive=project_bundle()/f'{project.name}.tar.gz'
+        if not archive.is_file():
+            raise RuntimeError(f'{project.name}: current source-backed distribution archive missing')
+        with tarfile.open(archive,'r:gz') as tf:
+            members=['Play/manifest.json','Play/index.html']
+            members.extend(f'{base}/{name}' for base in ('Story','Play/Story')
+                           for name in ('candidate.json',*receipt['files']))
+            members.extend(f'Play/Runtime/Libs/Glulxe/{name}' for name in RUNTIME_SHA256)
+            for rel in members:
+                try:
+                    member=tf.extractfile(f'{project.name}/{rel}')
+                except KeyError as exc:
+                    raise RuntimeError(f'{project.name}: missing source-backed archive member {rel}') from exc
+                if member is None or hashlib.sha256(member.read()).hexdigest()!=digest(project/rel):
+                    raise RuntimeError(f'{project.name}: stale source-backed archive member {rel}')
+        if require_test:
+            evidence=root()/'Intermediates/SourceStoryTests'/project.name/identity/'replay.json'
+            if not evidence.is_file():
+                raise RuntimeError(f'{project.name}: current source-backed Test receipt missing')
+            report=json.loads(evidence.read_bytes())
+            if (report.get('schema')!='cinterforge.inform7.source-test.v1' or report.get('candidate')!=identity
+                    or report.get('native_solution',{}).get('status')!='won'
+                    or report.get('glulxe_runtime_sha256')!=RUNTIME_SHA256 or not report.get('reference_victory_message')):
+                raise RuntimeError(f'{project.name}: invalid source-backed Test receipt')
+
+
 def stage(report):
+    _validate_source_backed_release_readiness()
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     report('[Cinter stage] verified complete independent IF project bundle')
 
 def publish(python, channel, report):
+    _validate_source_backed_release_readiness(require_test=True)
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     if channel=='dryrun': return
+    # Share the explicit release-owner decision with RuntimeEnv publication.
+    if any((p/'Story/candidate.json').is_file() for p in (root()/'Projects').glob('STORY-*')):
+        from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
+        require_redistribution_review(report=report)
     if channel not in ('internal','beta','release'):
         raise ValueError(f'Invalid IF publish channel: {channel}')
     # Match the environment distribution channel policy and the existing

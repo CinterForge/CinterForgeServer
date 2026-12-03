@@ -9,6 +9,12 @@ class CIFWorldData {
         if (!storyAlias) {
             throw new Error('WorldData load requires a Story alias');
         }
+        if (window.CINTERFORGE_IF_STANDALONE_GAME === true) {
+            const response = await fetch(CIFRuntime.storyResourceUrl(storyAlias, 'world_data.json'), {cache:'no-store'});
+            const payload = await response.json();
+            if (!response.ok || payload.ok === false || !payload.world_data) throw new Error('Packaged WorldData unavailable: '+storyAlias);
+            return payload.world_data;
+        }
         if (!window.CIFRuntime?.authoringFetch) {
             throw new Error('WorldData authoring bridge unavailable');
         }

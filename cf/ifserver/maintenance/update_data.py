@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Acquire curated Interactive Fiction, compile Inform sources, and stage the Starter Pack DLC payload.
+"""Interactive Fiction lifecycle producer.
 
-`Cinter setup --update-data` owns acquisition and normalization.  This producer downloads
-all authored runtime/source/artwork assets from `CinterForge IF Downloads CSV inputs`,
-compiles every located Inform source to Z8 when a compiler is available/required,
-validates every resulting Z-machine payload, generates portable STORY cards, and
-stages the normalized Starter Pack working payload under Builds/InteractiveFiction.
-`--update-dlcs` is responsible for copying only finalized Pack/Card distributables into
-the DLC output areas using the existing Pack/DLC mapping machinery.
+Setup prepares dependencies; Build generates source-backed candidates and the
+existing legacy Starter Pack; Test executes acceptance. Native Inform 7
+candidates are separate from the historical Z-machine catalog, graph and card
+pipeline. They must not be passed to legacy binary analysis or replace an
+accepted Story/Play product before the downstream consumers support them.
 """
 from __future__ import annotations
 
@@ -21,6 +19,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import struct
 import sys
 import tarfile
 import tempfile
@@ -468,7 +467,7 @@ def load_rows(path: Path) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any
     return rows, rights, excluded
 
 
-def merge_registered_local_stories(repo: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def merge_registered_local_stories(repo: Path, rows: list[dict[str, Any]], *, source_ids: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Add first-party/local-source stories declared by the IF story registry.
 
     The workbook remains the acquisition catalog for external titles.  A registered
@@ -496,7 +495,7 @@ def merge_registered_local_stories(repo: Path, rows: list[dict[str, Any]]) -> li
         if str(row.get("ifdb_title") or row.get("query_title") or "").strip()
     }
     for spec in story_specs():
-        if spec.story_id in existing_ids:
+        if spec.story_id in existing_ids or spec.story_id in source_ids:
             continue
         source_archive_rel = str(spec.maintainer_source_archive or "").strip()
         runtime_rel = str(spec.maintainer_runtime or "").strip()
@@ -1299,6 +1298,315 @@ def _install_inform7_dependencies(source_root: Path, project: Path, install: dic
             + "; ".join(still_missing)
         )
 
+def validate_glulx(path: Path) -> dict[str, Any]:
+    """Check raw Glulx executable integrity, not story semantics or bytecode."""
+    data = path.read_bytes()
+    if len(data) < 36 or len(data) % 256 or data[:4] != b"Glul":
+        raise RuntimeError(f"Glulx validation failed: invalid executable header/length: {path}")
+    version, ramstart, extstart, endmem, stacksize, startfunc, decoding, checksum = struct.unpack_from(">8I", data, 4)
+    if not (36 <= ramstart <= extstart == len(data) <= endmem and
+            all(value % 256 == 0 for value in (ramstart, extstart, endmem, stacksize)) and
+            stacksize > 0 and 36 <= startfunc < extstart and
+            (decoding == 0 or 36 <= decoding < extstart)):
+        raise RuntimeError(f"Glulx validation failed: invalid memory boundaries: {path}")
+    actual = (sum(word[0] for word in struct.iter_unpack(">I", data)) - checksum) & 0xffffffff
+    if actual != checksum:
+        raise RuntimeError(f"Glulx validation failed: checksum mismatch: {path}")
+    return {"header_version": version, "bytes": len(data), "sha256": sha256(path),
+            "checksum_ok": True, "test": "glulx-structural-v1"}
+
+
+def _translate_inform7_official(source_root: Path, project: Path, install: dict[str, Path], *, glulx: bool, release: bool) -> None:
+    """Shared official translator invocation; no Inform 6 executable generation."""
+    (project / "Build").mkdir(parents=True, exist_ok=True)
+    command = [str(install["ni"]), "-internal", str(install["internal"]), "-project", str(project),
+               "-format=Inform6/32" if glulx else "-format=Inform6/16"]
+    if release:
+        command.append("-release")
+    log("compile Inform 7 translator: " + " ".join(shlex.quote(part) for part in command))
+    try:
+        run_process(command, cwd=str(project if release else source_root), check=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Official Inform translator failed for {project}") from exc
+    if not (project / "Build" / "auto.inf").is_file():
+        raise RuntimeError(f"Official Inform translator produced no Build/auto.inf for {project}")
+
+
+def compile_inform7_world_model(project: Path, scratch_root: Path) -> dict[str, Any]:
+    """Return compiler-world evidence without generating a game executable."""
+    model, _, _ = _compile_inform7_source_snapshot(project, scratch_root)
+    return model
+
+
+def _copy_snapshot_extensions(project: Path, original: Path | None, target: Path) -> None:
+    """Copy only authored local extensions into the isolated compiler snapshot."""
+    if original:
+        extensions = _inform7_project_extensions_dir(original)
+        if extensions.is_dir():
+            for extension in sorted(extensions.rglob("*.i7x")):
+                if extension.name.startswith("._") or "__macosx" in {part.casefold() for part in extension.parts}:
+                    continue
+                if not extension.is_file() or not extension.resolve().is_relative_to(project / "Source"):
+                    raise PermissionError(f"Extension escapes authored Source: {extension}")
+                dest = _inform7_project_extensions_dir(target) / extension.relative_to(extensions)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(extension, dest)
+
+
+def _check_prepared_extensions(target: Path, install: dict[str, Path]) -> None:
+    """Walk the extension dependency closure using prepared inputs only."""
+    queue = list(_inform7_required_extensions(target))
+    visited = set()
+    while queue:
+        name, author, version = queue.pop()
+        key = (name.casefold(), author.casefold(), version.casefold())
+        if key in visited:
+            continue
+        visited.add(key)
+        dependency = _inform7_extension_installed(target, name, author, version, install)
+        if dependency is None:
+            raise RuntimeError(f"Inform extension unavailable in prepared inputs: {_dependency_label(name, author, version)}")
+        queue.extend(_inform7_required_extensions_from_file(dependency))
+
+
+def _compile_inform7_source_snapshot(project: Path, scratch_root: Path, *, glulx_reference: bool = False) -> tuple[dict[str, Any], bytes | None, dict[str, Any] | None]:
+    """Translate a fresh source snapshot and read its World index, never bytecode.
+
+    The caller supplies a Builds-owned scratch root. No existing Index, Build,
+    Story or Play data is copied. Dependencies must already exist (Setup owns
+    acquisition). This is the compiler-world evidence seam, not an Agatha or
+    whole-story acceptance gate; actions/rules/scenes still use source evidence.
+    """
+    from cf.ifserver.data.project_source import authoritative_ni_source
+    from cf.ifserver.engine.source_topology import inform7_source_outline, inform7_world_index, resolve_inform7_world_index
+
+    project = Path(project).resolve()
+    source = authoritative_ni_source(project)
+    if source is None:
+        raise RuntimeError(f"No authoritative Inform 7 source: {project}")
+    if not source.resolve().is_relative_to(project / "Source"):
+        raise PermissionError("Inform source escapes project")
+    install = _official_inform_installation()
+    if not install:
+        raise RuntimeError("Inform compiler unavailable; run the existing Setup acquisition")
+    scratch_root = Path(scratch_root).resolve()
+    if scratch_root.is_relative_to(project):
+        raise PermissionError("Semantic translation scratch must be outside authored project")
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="inform-world-", dir=scratch_root) as tmp:
+        work = Path(tmp)
+        original = source.parent.parent if source.parent.name.casefold() == "source" and source.parent.parent.suffix.casefold() == ".inform" else None
+        target = work / (original.name if original else "CinterForgeSource.inform")
+        entry = target / "Source" / "story.ni"
+        entry.parent.mkdir(parents=True)
+        source_bytes = source.read_bytes()
+        entry.write_bytes(source_bytes)
+        _copy_snapshot_extensions(project, original, target)
+        _check_prepared_extensions(target, install)
+        outline = inform7_source_outline(source_bytes.decode("utf-8"))
+        outline["source_entry"] = source.relative_to(project / "Source").as_posix()
+        _translate_inform7_official(work, target, install, glulx=True, release=False)
+        index = target / "Index" / "World.html"
+        if not index.is_file() or not index.resolve().is_relative_to(target):
+            raise RuntimeError("Fresh Inform translation produced no World index")
+        if source.read_bytes() != source_bytes:
+            raise RuntimeError("Inform source changed during translation; retry")
+        model = resolve_inform7_world_index(outline, inform7_world_index(index.read_text(encoding="utf-8")))
+        model["compiler_world"].update(fresh_translation=True, target="Inform6/32",
+            identity_resolved=not model["compiler_world"]["diagnostics"],
+            translator_sha256=sha256(install["ni"]))
+        reference = None
+        evidence = None
+        if glulx_reference:
+            # Complete the standard compiler pipeline using the very same
+            # auto.inf produced above. This is independent reference gameplay,
+            # never an input to semantic extraction or the native engine.
+            output = target / "Build" / "reference.ulx"
+            warning_root = scratch_root.parent.parent / "SourceStoryCompilerLogs" / project.name
+            warning_root.mkdir(parents=True, exist_ok=True)
+            # Logs are diagnostic artifacts, not deterministic candidate members.
+            # Keep the full compiler output, including previously suppressed warnings.
+            with tempfile.NamedTemporaryFile(prefix="inform6-", suffix=".log",
+                                             dir=warning_root, delete=False) as warning_log:
+                log(f"{project.name}: full Inform 6 diagnostics: {warning_log.name}")
+                _compile_inform6_translated(target, output, install, glulx=True,
+                                            release=False, diagnostics_stream=warning_log)
+            evidence = validate_glulx(output)
+            evidence.update(compiler_sha256=sha256(install["inform6"]), mode="debug", source_sha256=model["source_sha256"])
+            reference = output.read_bytes()
+            if hashlib.sha256(reference).hexdigest() != evidence["sha256"]:
+                raise RuntimeError("Glulx reference changed during compilation; retry")
+        if source.read_bytes() != source_bytes:
+            raise RuntimeError("Inform source changed during compilation; retry")
+        return model, reference, evidence
+
+
+def compile_inform7_native_profile(project: Path, scratch_root: Path) -> dict[str, Any]:
+    """Prepare an experimental native model with fresh compiler-world evidence.
+
+    No game binary is read. This is not the production Build acceptance gate.
+    """
+    model = compile_inform7_world_model(project, scratch_root)
+    return _native_profile_from_world_model(project, model)
+
+
+def _native_profile_from_world_model(project: Path, model: dict[str, Any]) -> dict[str, Any]:
+    from cf.ifserver.data.project_source import authoritative_ni_source
+    from cf.ifserver.engine.native_game import compile_native_profile
+    source = authoritative_ni_source(project)
+    if source is None:
+        raise RuntimeError("Inform source disappeared during native preparation")
+    profile = compile_native_profile(source.read_bytes().decode("utf-8"), outline=model)
+    profile["diagnostics"].extend(model["compiler_world"]["diagnostics"])
+    return profile
+
+
+def _candidate_json_bytes(value: Any) -> bytes:
+    """Canonical JSON representation used for candidate and Test receipts."""
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2,
+                       allow_nan=False) + "\n").encode("utf-8")
+
+
+def _write_source_record(path: Path, record: dict[str, Any]) -> None:
+    """Atomically replace a selection or Test report, never candidate members."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="record-",
+                                     delete=False) as pending:
+        temporary = Path(pending.name)
+        pending.write(_candidate_json_bytes(record))
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _commit_source_candidate(root: Path, payload: dict[str, bytes]) -> Path:
+    """Publish an immutable complete candidate; never overwrite prior bytes."""
+    identity = hashlib.sha256(payload["candidate.json"]).hexdigest()
+    destination = root / identity
+    def verify():
+        if destination.is_symlink() or not destination.is_dir() or {
+            p.name for p in destination.iterdir()
+            if p.name.casefold() not in {".ds_store", "__macosx"} and not p.name.startswith("._")
+        } != set(payload):
+            raise RuntimeError(f"Invalid retained native candidate: {destination}")
+        for name, data in payload.items():
+            path = destination / name
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                raise RuntimeError(f"Retained native candidate integrity mismatch: {path}")
+    if not destination.exists():
+        with tempfile.TemporaryDirectory(prefix="candidate-", dir=root) as scratch:
+            staged = Path(scratch) / "product"
+            staged.mkdir()
+            for name, data in payload.items():
+                (staged / name).write_bytes(data)
+            try:
+                staged.rename(destination)
+            except OSError:
+                if not destination.is_dir():
+                    raise
+    verify()
+    return destination
+
+
+def prepare_inform7_build_candidate(repo: Path, project: Path) -> Path:
+    """Generate one immutable, non-production semantic/native/reference candidate.
+
+    Build owns translation and generation; execution belongs to Test. Never
+    replace Story, Play, validation receipts, or authored overlays. No legacy
+    binaries are opened. Retain unsupported profiles with explicit diagnostics
+    for authoring, but do not mark them executable or release-certified.
+    """
+    from cf.ifserver.data.project_source import authoritative_ni_source, inspect_inform7_map, inform7_authored_input_sha256
+    from cf.ifserver.engine.visualization import source_story_website_preview
+    project = Path(project).resolve()
+    root = (if_intermediates_root(repo) / "SourceStoryCandidates" / project.name).resolve()
+    if root.is_relative_to(project):
+        raise PermissionError("Candidate output must be outside authored project")
+    root.mkdir(parents=True, exist_ok=True)
+    input_digest = inform7_authored_input_sha256(project)
+    model, reference, glulx_evidence = _compile_inform7_source_snapshot(project, root, glulx_reference=True)
+    if reference is None or glulx_evidence is None:
+        raise RuntimeError("Missing fresh Glulx reference product")
+    profile = _native_profile_from_world_model(project, model)
+    # Consume the same fresh model used by the native engine, not a second
+    # independent parse or a stale compiled object's identity.
+    products = {"semantic.json": model, "native_game.json": profile}
+    maps = [p for p in (project / "Data/map.json", project / "Data/map/map.json") if p.is_file()]
+    if maps:
+        products["reconciliation.json"] = inspect_inform7_map(project, outline=model)
+    else:
+        # An initial Lobby does not require a physical map to be playable.
+        from cf.ifserver.engine.source_topology import reconcile_inform7_map
+        products["reconciliation.json"] = reconcile_inform7_map(model, {"rooms": {}})
+    source = authoritative_ni_source(project)
+    if source is None or sha256(source) != model["source_sha256"]:
+        raise RuntimeError("Inform source changed during candidate generation; retry")
+    payload = {name: _candidate_json_bytes(value) for name, value in products.items()}
+    payload["reference.ulx"] = reference
+    payload.update(source_story_website_preview(project, model, profile))
+    if inform7_authored_input_sha256(project) != input_digest:
+        raise RuntimeError("Inform inputs changed during candidate generation; retry")
+    # Separate provenance, behavioral coverage and integrity from acceptance.
+    world_evidence_keys = (
+        "fresh_translation", "target", "identity_resolved",
+        "translator_sha256", "index_sha256",
+    )
+    receipt = {
+        "schema": "cinterforge.inform7.build-candidate.v1",
+        "authored_input_sha256": input_digest,
+        "story_id": project.name,
+        "source_entry": "Source/" + model["source_entry"],
+        "source_sha256": model["source_sha256"],
+        "compiler_world": {key: model["compiler_world"][key] for key in world_evidence_keys},
+        "glulx_reference": glulx_evidence,
+        "native_profile_supported": not profile["diagnostics"],
+        "native_diagnostics": profile["diagnostics"],
+        "production_certified": False,
+        "execution_tested": False,
+        "files": {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()},
+    }
+    payload["candidate.json"] = _candidate_json_bytes(receipt)
+    destination = _commit_source_candidate(root, payload)
+    log(f"{project.name}: source candidate {destination}; native diagnostics={len(profile['diagnostics'])}; production acceptance pending")
+    return destination
+
+
+def _compile_inform6_translated(
+    project: Path, output: Path, install: dict[str, Path], *,
+    glulx: bool, release: bool, diagnostics_stream=None,
+) -> None:
+    """Compile an already translated Inform project; do not read generated code."""
+    auto_inf = project / "Build" / "auto.inf"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    include_candidates = [
+        install["root"] / "Contents" / "Resources" / "Library",
+        install["root"] / "Library",
+    ]
+    include_root = next((p for p in include_candidates if p.is_dir()), None)
+    # Match the native CraftU release compilation, including memory statistics.
+    flags = ["-v8", "-wE2~S~D", "-z", "-s"] if release else ["-v8", "-wE2SD"]
+    if glulx:
+        flags[0] = "-G"
+    if diagnostics_stream is not None:
+        # Inform 6 -w suppresses warnings. Remove it for the source candidate
+        # diagnostic build, preserving all other flags and legacy behavior.
+        flags[1] = flags[1].replace("w", "", 1)
+    if include_root:
+        versions = sorted((p for p in include_root.iterdir() if p.is_dir()), reverse=True)
+        include = versions[0] if versions else include_root
+        flags.append(f"+include_path={include},.,../Source")
+
+    command = [str(install["inform6"]), *flags, str(auto_inf), str(output)]
+    log("compile Inform 7 via Inform 6: " + " ".join(shlex.quote(part) for part in command))
+    capture = {} if diagnostics_stream is None else {
+        "stdout": diagnostics_stream, "stderr": subprocess.STDOUT,
+    }
+    run_process(command, cwd=str(project), check=True, **capture)
+    (validate_glulx if glulx else validate_zmachine)(output)
+
+
+
 def _compile_inform7_official(source_root: Path, project: Path, output: Path, install: dict[str, Path], *, release: bool = False) -> Path:
     """Compile an Inform 7 project with the official app's command-line tools.
 
@@ -1313,40 +1621,17 @@ def _compile_inform7_official(source_root: Path, project: Path, output: Path, in
     build_dir = project / "Build"
     build_dir.mkdir(parents=True, exist_ok=True)
     _install_inform7_dependencies(source_root, project, install)
-    ni = install["ni"]
-    internal = install["internal"]
+    # Explicit raw .ulx requests are the first Glulx compiler seam. The
+    # production build still requests Z-code until runtime/solver acceptance.
+    glulx = output.suffix.casefold() == ".ulx"
+    validate = validate_glulx if glulx else validate_zmachine
     package_release = output.suffix.casefold() in {".zblorb", ".zlb"}
     release_build = release or package_release
-    translate_command = [str(ni), "-internal", str(internal), "-project", str(project), "-format=Inform6/16"]
-    if release_build:
-        translate_command.append("-release")
-    log("compile Inform 7 translator: " + " ".join(shlex.quote(part) for part in translate_command))
-    try:
-        run_process(translate_command, cwd=str(project if release_build else source_root), check=True)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Official Inform translator failed for {project}") from exc
-    if not (build_dir / "auto.inf").is_file():
-        raise RuntimeError(f"Official Inform translator produced no Build/auto.inf for {project}")
+    _translate_inform7_official(source_root, project, install, glulx=glulx, release=release_build)
 
-    auto_inf = build_dir / "auto.inf"
     output.parent.mkdir(parents=True, exist_ok=True)
-    include_candidates = [
-        install["root"] / "Contents" / "Resources" / "Library",
-        install["root"] / "Library",
-    ]
-    include_root = next((p for p in include_candidates if p.is_dir()), None)
-    # Match the native CraftU release compilation, including memory statistics.
-    flags = ["-v8", "-wE2~S~D", "-z", "-s"] if release_build else ["-v8", "-wE2SD"]
-    if include_root:
-        versions = sorted((p for p in include_root.iterdir() if p.is_dir()), reverse=True)
-        include = versions[0] if versions else include_root
-        flags.append(f"+include_path={include},.,../Source")
-
     i6_output = build_dir / "output.z8" if package_release else output
-    command = [str(install["inform6"]), *flags, str(auto_inf), str(i6_output)]
-    log("compile Inform 7 via Inform 6: " + " ".join(shlex.quote(part) for part in command))
-    run_process(command, cwd=str(project), check=True)
-    validate_zmachine(i6_output)
+    _compile_inform6_translated(project, i6_output, install, glulx=glulx, release=release_build)
 
     if package_release:
         blurb = project / "Release.blurb"
@@ -1362,7 +1647,7 @@ def _compile_inform7_official(source_root: Path, project: Path, output: Path, in
         run_process(release_command, cwd=str(project), check=True)
         if not output.is_file():
             raise RuntimeError(f"Inform Inblorb release did not produce expected output: {output}")
-        validate_zmachine(output)
+        validate(output)
     return output
 
 
@@ -1393,7 +1678,7 @@ def compile_inform7(source_root: Path, source_hint: Path | None, output: Path, *
         if target is None:
             raise RuntimeError(f"Could not locate an Inform 7 project/story.ni under {source_root}")
         release_output = release or output.suffix.casefold() in {".zblorb", ".zlb"}
-        if inf7 and not release_output:
+        if inf7 and not release_output and output.suffix.casefold() != ".ulx":
             command = [inf7, "compile", "--format", "zcode", str(target)]
             log("compile Inform 7: " + " ".join(shlex.quote(part) for part in command))
             run_process(command, cwd=str(output.parent), check=True)
@@ -1421,7 +1706,28 @@ def compile_inform7(source_root: Path, source_hint: Path | None, output: Path, *
             _compile_inform7_official(source_root, project, output, install, release=release)
     if not output.is_file():
         raise RuntimeError(f"Inform 7 compilation did not produce expected output: {output}")
-    validate_zmachine(output)
+    (validate_glulx if output.suffix.casefold() == ".ulx" else validate_zmachine)(output)
+    return output
+
+
+def compile_ni_glulx(source_root: Path, source: Path, output: Path, *, release: bool = True) -> Path:
+    """Compile a current .ni to raw Glulx without a Z-code fallback.
+
+    This is the compile-only seam. It does not certify interpreter execution,
+    solver compatibility, or a complete Story/Play product. Validate a fresh
+    candidate before promoting it; preserve the previous output on failure.
+    """
+    source_root, source, output = Path(source_root), Path(source), Path(output)
+    if source.suffix.casefold() != ".ni" or not source.is_file():
+        raise RuntimeError(f"Glulx compilation requires an existing .ni source: {source}")
+    if output.suffix.casefold() != ".ulx":
+        raise RuntimeError(f"Inform 7 source requires a .ulx compile target: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="glulx-compile-", dir=output.parent) as scratch:
+        candidate = Path(scratch) / output.name
+        compile_inform7(source_root, source, candidate, release=release)
+        validate_glulx(candidate)
+        candidate.replace(output)
     return output
 
 
@@ -1857,20 +2163,7 @@ def _assistant_series_is_non_runnable(repo: Path, story_id: str) -> bool:
     return isinstance(play, dict) and play.get("enabled") is False
 
 
-def _select_assistant_story_rows(
-    repo: Path,
-    rows: list[dict[str, Any]],
-    *,
-    target_alias: str | None = None,
-) -> list[dict[str, Any]]:
-    """Join optional acquisition metadata onto Agatha's authored story authority.
-
-    Agatha's STORY-* folders determine membership.  The acquisition workbook can
-    enrich an authored runnable Story, but it can never create membership.
-    Non-runnable Series projects are valid authored Agatha entries and are omitted
-    only from the runtime Starter Pack build because, by definition, they do not
-    own a Z-machine runtime.
-    """
+def _selected_assistant_story_ids(repo: Path, target_alias: str | None) -> list[str]:
     authored_ids = _assistant_story_ids(repo)
     if target_alias:
         # An Editor Build operates on one selected first-class story. Resolve
@@ -1885,6 +2178,25 @@ def _select_assistant_story_rows(
         if len(matches) != 1:
             raise RuntimeError(f"Unknown or ambiguous authored Interactive Fiction story alias: {target_alias}")
         authored_ids = matches
+    return authored_ids
+
+
+def _select_assistant_story_rows(
+    repo: Path,
+    rows: list[dict[str, Any]],
+    *,
+    target_alias: str | None = None,
+    source_ids: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """Join optional acquisition metadata onto Agatha's authored story authority.
+
+    Agatha's STORY-* folders determine membership.  The acquisition workbook can
+    enrich an authored runnable Story, but it can never create membership.
+    Non-runnable Series projects are valid authored Agatha entries and are omitted
+    only from the runtime Starter Pack build because, by definition, they do not
+    own a Z-machine runtime.
+    """
+    authored_ids = _selected_assistant_story_ids(repo, target_alias)
     rows_by_story_id: dict[str, dict[str, Any]] = {}
     for row in rows:
         title = str(row.get("ifdb_title") or row.get("query_title") or "").strip()
@@ -1899,17 +2211,26 @@ def _select_assistant_story_rows(
     skipped_series: list[str] = []
 
     for story_id in authored_ids:
-        row = rows_by_story_id.get(story_id)
-        if row is not None:
-            selected.append(row)
-            continue
-
+        if story_id in source_ids:
+            continue  # A verified source product has its own producer.
+        from cf.ifserver.data.project_source import (
+            authoritative_ni_source, require_glulx_pipeline,
+        )
+        project = _installed_agatha_projects_root() / story_id
         if _assistant_series_is_non_runnable(repo, story_id):
             skipped_series.append(story_id)
             log(
                 f"authored Agatha Series is non-runnable and has no standalone runtime; "
                 f"keeping Assistant membership but omitting runtime Starter Pack row: {story_id}"
             )
+            continue
+
+        ni_source = authoritative_ni_source(project)
+        if ni_source is not None:
+            require_glulx_pipeline(ni_source)
+        row = rows_by_story_id.get(story_id)
+        if row is not None:
+            selected.append(row)
             continue
 
         project = _installed_agatha_projects_root() / story_id
@@ -2001,11 +2322,244 @@ def _select_assistant_story_rows(
     return selected
 
 
-def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str | None = None, explicit_rebuild: bool = False) -> None:
+def _source_candidate_projects(repo: Path, target_alias: str | None = None) -> list[Path]:
+    """Select standalone Inform 7 projects by format, not by story name."""
+    from cf.ifserver.data.project_source import authoritative_ni_source
+
+    root = _installed_agatha_projects_root()
+    return [root / story_id for story_id in _selected_assistant_story_ids(repo, target_alias)
+            if not _assistant_series_is_non_runnable(repo, story_id)
+            and authoritative_ni_source(root / story_id) is not None]
+
+
+def _source_candidate_selection(repo: Path) -> Path:
+    return if_intermediates_root(repo) / "SourceStorySelection.json"
+
+
+def build_source_candidates(repo: Path, target_alias: str | None = None) -> dict[str, Path]:
+    """Build the source lane and record its exact outputs for later Test.
+
+    The selection is not a production catalog. A failed translation cannot
+    replace the previous complete selection. Targeted builds do not overwrite
+    the aggregate selection used by Test.
+    """
+    projects = _source_candidate_projects(repo, target_alias)
+    candidates = {project.name: prepare_inform7_build_candidate(repo, project)
+                  for project in projects}
+    if target_alias is None and candidates:
+        selection = _source_candidate_selection(repo)
+        receipt = {
+            "schema": "cinterforge.inform7.source-selection.v1",
+            "candidates": {name: path.name for name, path in candidates.items()},
+        }
+        _write_source_record(selection, receipt)
+    return candidates
+
+
+def build(repo: Path, workbook: Path, force: bool = False, *,
+          target_alias: str | None = None, explicit_rebuild: bool = False) -> None:
+    """Build both formats into the existing catalog, with distinct producers."""
+    candidates = build_source_candidates(repo, target_alias)
+    from cf.ifserver.data.project_source import verified_source_candidate
+    for sid, candidate in candidates.items():
+        verified_source_candidate(_installed_agatha_projects_root() / sid, candidate)
+    if candidates:
+        _build_legacy_catalog(repo, workbook, force, target_alias=target_alias,
+                              explicit_rebuild=explicit_rebuild, source_candidates=candidates)
+    else:
+        _build_legacy_catalog(repo, workbook, force, target_alias=target_alias,
+                              explicit_rebuild=explicit_rebuild)
+
+
+def test_source_candidates(repo: Path) -> dict[str, Any]:
+    """Test the exact aggregate Build selection, not a newly extracted model.
+
+    Replay a native winning route against Glulxe, checking the final authored
+    victory message. This is bounded behavioral evidence, not full parity or
+    production certification. No authored files or candidate bytes are changed.
+    """
+    from cf.ifserver.data.project_source import (
+        read_inform7_candidate_member, read_inform7_candidate_receipt,
+        verify_inform7_candidate_source,
+    )
+    from cf.ifserver.engine.native_game import NativeGame, reference_command, solve_native_profile
+    from cf.ifserver.maintenance.install import glulxe_wasm_install
+    from cf.runtime.if_runtime import GlulxeHeadless
+
+    projects = _source_candidate_projects(repo)
+    if not projects:
+        return {}
+    selection = json.loads(_source_candidate_selection(repo).read_bytes())
+    selected = selection.get("candidates", {})
+    if (selection.get("schema") != "cinterforge.inform7.source-selection.v1"
+            or set(selected) != {project.name for project in projects}):
+        raise RuntimeError("Source candidate selection is stale; run source candidate Build")
+    engine_root = builds_root(repo) / "InteractiveFiction/Glulxe/Runtime" / glulxe_wasm_install.VERSION
+    glulxe_wasm_install.verify_local_runtime(engine_root)
+    results = {}
+    for project in projects:
+        identity = selected[project.name]
+        if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{64}", identity):
+            raise RuntimeError(f"Invalid source candidate identity: {identity!r}")
+        candidate = if_intermediates_root(repo) / "SourceStoryCandidates" / project.name / identity
+        receipt = read_inform7_candidate_receipt(candidate)
+        verify_inform7_candidate_source(project, receipt)
+        for name in receipt["files"]:
+            read_inform7_candidate_member(candidate, receipt, name)
+        model = json.loads(read_inform7_candidate_member(candidate, receipt, "native_game.json"))
+        if (not receipt["native_profile_supported"] or model["diagnostics"]
+                or model["source_sha256"] != receipt["source_sha256"]
+                or not receipt["compiler_world"]["identity_resolved"]):
+            raise RuntimeError(f"{project.name}: unsupported native semantics; inspect candidate diagnostics")
+        reference = candidate / "reference.ulx"
+        if validate_glulx(reference)["sha256"] != receipt["files"]["reference.ulx"]:
+            raise RuntimeError(f"{project.name}: reference integrity mismatch")
+        solution = solve_native_profile(model)
+        if solution["status"] != "won":
+            raise RuntimeError(f"{project.name}: native winning route not established: {solution['status']}")
+        native = NativeGame(model, provisional=True)
+        route = solution["route"]
+        commands = [reference_command(model, step) for step in route]
+        if not commands:
+            raise RuntimeError(f"{project.name}: startup-only victory replay not supported")
+        machine = GlulxeHeadless(reference, engine_root)
+        transcript = []
+        startup = machine.startup_output
+        try:
+            for step, command in zip(route, commands):
+                outcome = native.act(**step)
+                if not outcome['accepted']:
+                    raise RuntimeError(f"{project.name}: native replay rejected {step!r}")
+                reference_state = machine.submit(command)
+                transcript.append({"command": command, "native": outcome,
+                                   "reference": reference_state})
+            # The authored final message is independent of standard Inform
+            # score/formatting prose. Require its first appearance at the final
+            # command; a cumulative transcript could otherwise hide an early win.
+            expected = native.messages[-1] if native.messages else ""
+            actual = transcript[-1]["reference"]["output"]
+            earlier = [startup, *(row["reference"]["output"] for row in transcript[:-1])]
+
+            def normalize(value: str) -> str:
+                return " ".join(value.casefold().split())
+
+            if (not native.state["won"] or not expected
+                    or normalize(expected) not in normalize(actual)
+                    or any(normalize(expected) in normalize(value) for value in earlier)):
+                raise RuntimeError(f"{project.name}: reference replay did not show the native victory message at the final action: {expected!r}")
+        finally:
+            machine.close()
+        verify_inform7_candidate_source(project, receipt)
+        report = {
+            "schema": "cinterforge.inform7.source-test.v1",
+            "candidate": identity,
+            "native_solution": solution,
+            "reference_startup": startup,
+            "reference_transcript": transcript,
+            "reference_victory_message": expected,
+            "glulxe_runtime_sha256": dict(glulxe_wasm_install.RUNTIME_SHA256),
+            "production_certified": False,
+            "scope": "bounded winning-route reference replay; not full parity",
+        }
+        report_root = if_intermediates_root(repo) / "SourceStoryTests" / project.name / identity
+        _write_source_record(report_root / "replay.json", report)
+        results[project.name] = report
+        log(f"{project.name}: bounded native/reference winning-route replay PASS; no production certification")
+    return results
+
+
+def _stage_source_catalog_item(repo: Path, payload_root: Path, candidate: Path,
+                               acquisition: dict, rights: dict, index: int) -> dict:
+    """Emit the current source executable through the ordinary Story catalog.
+
+    Graph/semantic products are kept in the source candidate, not fabricated to
+    fit the legacy graph schema. The Story packager joins this row to that exact
+    candidate. Card artwork uses the existing authored thumbnail or cover path.
+    """
+    from cf.ifserver.data.project_source import verified_source_candidate
+    from cf.ifserver.data.story_registry import BY_STORY_ID
+    from cf.ifserver.data.world_data import story_alias
+    from cf.io.CinterUCI import UCI, writeEXIF
+    from cf.build_cinterforge.interactiveFiction.stage_if_story_products import _replace_generated_tree
+
+    sid = candidate.parent.name
+    project = _installed_agatha_projects_root() / sid
+    receipt = verified_source_candidate(project, candidate)
+    spec = BY_STORY_ID.get(sid)
+    title = str(acquisition.get("ifdb_title") or acquisition.get("query_title") or
+                (spec.title if spec else sid[6:].replace("-", " ")))
+    alias = story_alias(sid, title)
+    runtime_dir = payload_root / "Stories" / sid
+    runtime_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="source-runtime-", dir=runtime_dir.parent) as tmp:
+        pending = Path(tmp) / sid
+        pending.mkdir()
+        shutil.copy2(candidate / "reference.ulx", pending / "reference.ulx")
+        _replace_generated_tree(pending, runtime_dir)
+    runtime = runtime_dir / "reference.ulx"
+    validation = validate_glulx(runtime)
+    if validation["sha256"] != receipt["files"]["reference.ulx"]:
+        raise RuntimeError(f"{sid}: staged reference digest mismatch")
+    cover = payload_root / "Artwork" / f"{sid}.jpg"
+    thumbnail = next((project / name for name in ("thumbnail.jpg", "thumbnail.png", "thumbnail.jpeg")
+                      if (project / name).is_file()), None)
+    retained = builds_root(repo) / "InteractiveFiction" / "Artwork" / f"{sid}.jpg"
+    if thumbnail or retained.is_file():
+        from PIL import Image
+        with Image.open(thumbnail or retained) as image:
+            image.convert("RGB").save(cover, format="JPEG", quality=92)
+        cover_report = {"status": "authored" if thumbnail else "cached"}
+    else:
+        cover_report = download_cover(str(acquisition.get("image_thumbnail_url") or ""), cover, title)
+    ifdb_id = str(acquisition.get("ifdb_id") or "")
+    rights_row = rights.get(ifdb_id, {})
+    metadata = {
+        "schema": "cinterforge.story.v2", "card_type": "STORY", "story_id": sid,
+        "alias": alias, "title": title, "author": str(acquisition.get("author") or (spec.author if spec else "") or "CinterForge"),
+        "genre": str(acquisition.get("genre") or (spec.genre if spec else "") or "Interactive Fiction"),
+        "tags": str(acquisition.get("ifdb_tags") or "Inform 7"), "ifdb_id": ifdb_id,
+        "source_filename": Path(receipt["source_entry"]).name,
+        "runtime_filename": runtime.name, "runtime_format": ".ulx", "interpreter": "glulxe",
+        "source_candidate": candidate.name, "source_sha256": receipt["source_sha256"],
+        "runtime_relative_path": runtime.relative_to(payload_root).as_posix(),
+        "artwork_relative_path": cover.relative_to(payload_root).as_posix(),
+        "cover_acquisition": cover_report, "source_compile_kind": "inform7",
+        "source_compile_status": "compiled", "source_acquired": True,
+        "source_compile_validation": validation, "runtime_validation": validation,
+        "assistant_id": "agatha", "conversation_template": "CONV-STORY",
+        "libfizmo_compatible": False, "license": str(rights_row.get("license_text") or ""),
+        "license_url": str(rights_row.get("license_url") or ""),
+        "rights_tier": str(rights_row.get("rights_tier") or ""),
+        "commercial_use": str(rights_row.get("commercial_use") or rights_row.get("commercial_story_use") or ""),
+    }
+    uci = UCI("")
+    uci.initialize_from_generated_card("CINTER", "STRY", datetime.now(timezone.utc).strftime("%Y%m%d"), slug(title, 8), str(index), "en")
+    metadata["uci"] = uci.getCardUCIString()
+    card = payload_root / "Cards" / f"{sid}.jpg"
+    shutil.copy2(cover, card)
+    writeEXIF(str(card), json.dumps(metadata, ensure_ascii=False), str(cover), str(runtime))
+    template_output = builds_root(repo) / "Templates" / "Output"
+    template_output.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(card, template_output / card.name)
+    log(f"{sid}: staged Glulx catalog runtime; source candidate={candidate.name}")
+    return {**metadata, "card_relative_path": card.relative_to(payload_root).as_posix(),
+            "runtime_payload": runtime.relative_to(payload_root).as_posix(),
+            "sha256": validation["sha256"], "bytes": validation["bytes"]}
+
+
+def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
+                          target_alias: str | None = None, explicit_rebuild: bool = False,
+                          source_candidates: dict[str, Path] | None = None) -> None:
+    """Existing catalog and legacy producer, with a separate source-product lane."""
+    source_candidates = source_candidates or {}
+    source_ids = frozenset(source_candidates)
     rows, rights, excluded = load_rows(workbook)
-    rows = merge_registered_local_stories(repo, rows)
-    rows = _select_assistant_story_rows(repo, rows, target_alias=target_alias)
-    if not rows:
+    acquisition_by_id = {story_card_id(str(row.get("ifdb_title") or row.get("query_title") or "").strip()): row
+                         for row in rows if row.get("ifdb_title") or row.get("query_title")}
+    rows = (merge_registered_local_stories(repo, rows, source_ids=source_ids)
+            if source_ids else merge_registered_local_stories(repo, rows))
+    rows = _select_assistant_story_rows(repo, rows, target_alias=target_alias, source_ids=source_ids)
+    if not rows and not source_candidates:
         raise RuntimeError("Agatha Assistant has no authored STORY titles")
     for item in excluded:
         log(f"exclude non-English Starter Pack title: {item['title']} ({item['reason']})")
@@ -2018,7 +2572,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
     # while explicitly rebuilding the Inform 7 Dracula story) makes the Editor
     # Build depend on tools it will never invoke.
     preflight_rows = rows
-    if target_alias:
+    if target_alias and rows:
         from cf.ifserver.data.world_data import story_alias as _target_story_alias
         preflight_rows = [
             row for row in rows
@@ -2030,8 +2584,9 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
         if not preflight_rows:
             raise RuntimeError(f"Unknown or unstaged Interactive Fiction story alias: {target_alias}")
 
-    toolchain = preflight_toolchain(preflight_rows)
-    log("toolchain preflight: " + json.dumps(toolchain, sort_keys=True))
+    if preflight_rows:
+        toolchain = preflight_toolchain(preflight_rows)
+        log("toolchain preflight: " + json.dumps(toolchain, sort_keys=True))
     log("IF graph maintenance mode: preserve compatible canonical graph/checkpoint; reconcile all derived graph/presentation output")
 
     # Card I/O is only needed after the maintainer toolchain preflight passes.
@@ -2222,6 +2777,16 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
                 f"{card_id}: {declared_kind} source is advertised but no curated source artifact "
                 "was acquired; retaining the validated existing Z-machine runtime"
             )
+
+        # The source may have been acquired during this Build rather than being
+        # present at catalog preflight. Never use a curated Z-code file or a
+        # pinned graph checkpoint as a fallback for an authored .ni project.
+        from cf.ifserver.data.project_source import authoritative_ni_source, require_glulx_pipeline
+        ni_source = authoritative_ni_source(project)
+        if ni_source is not None:
+            require_glulx_pipeline(ni_source)
+        if source_file is not None and source_file.is_file() and source_file.suffix.casefold() == ".ni":
+            require_glulx_pipeline(source_file)
 
         # Keep the curated/prebuilt runtime available while source compilation is
         # attempted. Inform compilation is part of the future Book pipeline and
@@ -2518,16 +3083,16 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
         )
 
         staged_source_paths: list[str] = []
-        source_candidates: list[Path] = []
+        legacy_source_files: list[Path] = []
         if source_file and source_file.is_file():
-            source_candidates.append(source_file)
-        source_candidates.extend(path for path in extracted_source_files if path.is_file())
-        if source_candidates:
+            legacy_source_files.append(source_file)
+        legacy_source_files.extend(path for path in extracted_source_files if path.is_file())
+        if legacy_source_files:
             source_dest_root = payload_sources / card_id
             source_dest_root.mkdir(parents=True, exist_ok=True)
             source_seen: set[str] = set()
             source_card_root = (projects / card_id / "Source").resolve()
-            for candidate in source_candidates:
+            for candidate in legacy_source_files:
                 key = candidate.resolve().as_posix()
                 if key in source_seen:
                     continue
@@ -2579,7 +3144,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
                 "transition_count": graph_report["transition_count"],
                 "truncated": graph_report["truncated"],
             },
-            "inform_source_found": bool(source_candidates),
+            "inform_source_found": bool(legacy_source_files),
             "inform_source_declared": str(row.get("inform_source_found") or ""),
             "inform_source_files": staged_source_paths,
             "inform_source_url": str(row.get("inform_source_url") or ""),
@@ -2622,50 +3187,62 @@ def build(repo: Path, workbook: Path, force: bool = False, *, target_alias: str 
             f"source={kind or 'none'} compile={compile_status} tested=V{runtime_validation['header_version']}"
         )
 
-    if target_alias and not items:
+    if target_alias and not items and not source_candidates:
         raise RuntimeError(f"Unknown or unstaged Interactive Fiction story alias: {target_alias}")
 
-    # Fresh canonical graphs are now complete.  Generate the unified spatial
-    # atlas before later asset-candidate/packaging stages.  This reads topology
-    # but never writes back into canonical_graph.json.
-    from .spatial_scene import generate_unified_scene, sync_frobozz_all_map
-    if target_alias:
-        staged_story_ids = {path.name for path in payload_graphs.iterdir() if path.is_dir() and (path / "canonical_graph.json").is_file()}
-    else:
-        staged_story_ids = {str(item.get("story_id") or "").strip() for item in items}
-        staged_story_ids.discard("")
-    default_scene_path, unified_scene_path = generate_unified_scene(
-        payload_graphs,
-        payload_root / "UnifiedScene",
-        story_ids=staged_story_ids,
-    )
-    log(f"generated unified IFPlayer spatial atlas default={default_scene_path} editable={unified_scene_path}")
-    unified_scene_payload = json.loads(unified_scene_path.read_text(encoding="utf-8"))
-    frobozz_map_path, frobozz_added_rooms = sync_frobozz_all_map(unified_scene_payload)
-    log(
-        f"synchronized Frobozz authored map path={frobozz_map_path} "
-        f"new_rooms={len(frobozz_added_rooms)}"
-    )
-
-    # Emit neutral Minecraft geometry plans from the *merged* editable scene.
-    # These contain no Bedrock serialization; HopeSteam/MCBedrockWorld remains
-    # the only world writer.  A story gets a plan whenever its graph exists, so
-    # newly staged stories such as Dracula enter this path without a code branch.
-    from cf.ifserver.data.story_registry import story_specs
-    from .minecraft_spatial import write_spatial_plan
-    minecraft_plan_root = payload_root / "MinecraftPlans"
     minecraft_plans: dict[str, str] = {}
-    for story_spec in story_specs():
-        graph_path = payload_graphs / story_spec.story_id / "canonical_graph.json"
-        if not graph_path.is_file():
-            continue
-        plan_path = write_spatial_plan(
-            unified_scene_path,
-            story_spec.alias,
-            minecraft_plan_root / f"{story_spec.alias}.json",
+    if items:
+        # Fresh canonical graphs are now complete.  Generate the unified spatial
+        # atlas before later asset-candidate/packaging stages.  This reads topology
+        # but never writes back into canonical_graph.json.
+        from .spatial_scene import generate_unified_scene, sync_frobozz_all_map
+        if target_alias:
+            staged_story_ids = {path.name for path in payload_graphs.iterdir() if path.is_dir() and path.name not in source_ids and (path / "canonical_graph.json").is_file()}
+        else:
+            staged_story_ids = {str(item.get("story_id") or "").strip() for item in items}
+            staged_story_ids.discard("")
+        default_scene_path, unified_scene_path = generate_unified_scene(
+            payload_graphs,
+            payload_root / "UnifiedScene",
+            story_ids=staged_story_ids,
         )
-        minecraft_plans[story_spec.alias] = plan_path.relative_to(payload_root).as_posix()
-        log(f"generated IF->Minecraft spatial plan story={story_spec.alias} path={plan_path}")
+        log(f"generated unified IFPlayer spatial atlas default={default_scene_path} editable={unified_scene_path}")
+        unified_scene_payload = json.loads(unified_scene_path.read_text(encoding="utf-8"))
+        frobozz_map_path, frobozz_added_rooms = sync_frobozz_all_map(unified_scene_payload)
+        log(
+            f"synchronized Frobozz authored map path={frobozz_map_path} "
+            f"new_rooms={len(frobozz_added_rooms)}"
+        )
+
+        # Emit neutral Minecraft geometry plans from the *merged* editable scene.
+        # These contain no Bedrock serialization; HopeSteam/MCBedrockWorld remains
+        # the only world writer.  A story gets a plan whenever its graph exists, so
+        # newly staged stories such as Dracula enter this path without a code branch.
+        from cf.ifserver.data.story_registry import story_specs
+        from .minecraft_spatial import write_spatial_plan
+        minecraft_plan_root = payload_root / "MinecraftPlans"
+        minecraft_plans: dict[str, str] = {}
+        for story_spec in story_specs():
+            graph_path = payload_graphs / story_spec.story_id / "canonical_graph.json"
+            if story_spec.story_id in source_ids or story_spec.story_id not in staged_story_ids or not graph_path.is_file():
+                continue
+            plan_path = write_spatial_plan(
+                unified_scene_path,
+                story_spec.alias,
+                minecraft_plan_root / f"{story_spec.alias}.json",
+            )
+            minecraft_plans[story_spec.alias] = plan_path.relative_to(payload_root).as_posix()
+            log(f"generated IF->Minecraft spatial plan story={story_spec.alias} path={plan_path}")
+
+    elif target_alias:
+        prior = payload_root / "interactive_fiction.json"
+        if prior.is_file():
+            minecraft_plans = dict(json.loads(prior.read_text(encoding="utf-8")).get("minecraft_spatial_plans") or {})
+    for sid, candidate in source_candidates.items():
+        item = _stage_source_catalog_item(repo, payload_root, candidate,
+                                          acquisition_by_id.get(sid, {}), rights, len(items) + 1)
+        minecraft_plans.pop(item["alias"], None)  # Never advertise stale Z-machine geometry.
+        items.append(item)
 
     if target_alias:
         prior_manifest_path = payload_root / "interactive_fiction.json"
@@ -2742,13 +3319,19 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("CINTERFORGE_UPDATE_DATA_PIPELINE") != "1":
         raise RuntimeError(
             "update_interactive_fiction.py is an internal CinterForge data producer. "
-            "Run it through ./Cinter setup runtimeenv <platform>"
+            "Run it through ./Cinter setup/build/test runtimeenv <platform>"
         )
 
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT_DEFAULT)
     parser.add_argument("--input-family", type=Path)
     parser.add_argument("--force", action="store_true")
+    phases = parser.add_mutually_exclusive_group()
+    phases.add_argument("--prepare-only", action="store_true", help="Internal Setup: acquire web tools, not story products.")
+    phases.add_argument("--produce-only", action="store_true", help="Internal Build: use prepared tools and generate story products.")
+    phases.add_argument("--acceptance-only", action="store_true", help="Internal Test: run the existing Code bridge acceptance.")
+    phases.add_argument("--source-candidates-only", action="store_true", help="Internal Build: prepare only Inform 7 candidates.")
+    phases.add_argument("--source-acceptance-only", action="store_true", help="Internal Test: replay the selected source candidates.")
     parser.add_argument("--linux", action="store_true", help="Run the Linux-portable IFPlayer maintainer slice used for CI/sandbox acceptance.")
     parser.add_argument(
         "--codeoss-override", "--skip-codeoss",
@@ -2800,68 +3383,81 @@ def main(argv: list[str] | None = None) -> int:
     from cf.ifserver.data.project_paths import migrate_legacy_projects
     for legacy_project, project in migrate_legacy_projects():
         log(f"migrated IF project: {legacy_project} -> {project}")
+    if args.source_candidates_only:
+        build_source_candidates(repo)
+        return 0
+    if args.source_acceptance_only:
+        test_source_candidates(repo)
+        return 0
     os.environ["CINTERFORGE_IF_ZMACHINE_BACKEND"] = args.zmachine_backend
     log(f"Z-machine maintenance test backend: {args.zmachine_backend}")
-    if args.blockbench_override:
-        # Propagate the explicit maintainer bypass to presentation generation,
-        # which also calls ensure_blockbench() while staging IFPlayer HTML.
-        os.environ["CINTERFORGE_SKIP_BLOCKBENCH"] = "1"
-    # Blockbench is part of the IFPlayer toolchain. update-data owns refreshing
-    # the official Git checkout and staging its web build under Builds/InteractiveFiction/Blockbench.
-    # Maintainers may explicitly bypass that optional presentation dependency
-    # for offline/core-data work; normal update-data behavior is unchanged.
-    if args.blockbench_override:
-        log("Blockbench override enabled (--blockbench-override); bootstrap/refresh/staging disabled for this run.")
-    else:
-        ensure_blockbench(repo, refresh=True, force=args.force)
-    if args.codeoss_override:
-        log("Code - OSS override enabled (--codeoss-override); bootstrap/refresh/staging disabled for this run.")
-    else:
-        ensure_codeoss(repo, refresh=True, force=args.force)
-    if args.graphviz_wasm_override:
-        log("Graphviz WASM override enabled (--graphviz-wasm-override); bootstrap/refresh/staging disabled for this run.")
-    else:
-        ensure_graphviz_wasm(repo, refresh=True, force=args.force)
-    if args.zmachine_backend in {"bocfel", "both"}:
-        if args.bocfel_wasm_override:
-            log("Bocfel WASM override enabled (--bocfel-wasm-override); bootstrap/refresh/staging disabled for this run.")
+    if not args.produce_only and not args.acceptance_only:
+        if args.blockbench_override:
+            # Propagate the explicit maintainer bypass to presentation generation,
+            # which also calls ensure_blockbench() while staging IFPlayer HTML.
+            os.environ["CINTERFORGE_SKIP_BLOCKBENCH"] = "1"
+        # Blockbench is part of the IFPlayer toolchain. update-data owns refreshing
+        # the official Git checkout and staging its web build under Builds/InteractiveFiction/Blockbench.
+        # Maintainers may explicitly bypass that optional presentation dependency
+        # for offline/core-data work; normal update-data behavior is unchanged.
+        if args.blockbench_override:
+            log("Blockbench override enabled (--blockbench-override); bootstrap/refresh/staging disabled for this run.")
         else:
-            ensure_bocfel_wasm(repo, refresh=True, force=args.force)
-    else:
-        log("Z-machine backend is JavaScript; Bocfel WASM bootstrap is not required.")
+            ensure_blockbench(repo, refresh=True, force=args.force)
+        if args.codeoss_override:
+            log("Code - OSS override enabled (--codeoss-override); bootstrap/refresh/staging disabled for this run.")
+        else:
+            ensure_codeoss(repo, refresh=True, force=args.force)
+        if args.graphviz_wasm_override:
+            log("Graphviz WASM override enabled (--graphviz-wasm-override); bootstrap/refresh/staging disabled for this run.")
+        else:
+            ensure_graphviz_wasm(repo, refresh=True, force=args.force)
+        if args.zmachine_backend in {"bocfel", "both"}:
+            if args.bocfel_wasm_override:
+                log("Bocfel WASM override enabled (--bocfel-wasm-override); bootstrap/refresh/staging disabled for this run.")
+            else:
+                ensure_bocfel_wasm(repo, refresh=True, force=args.force)
+        else:
+            log("Z-machine backend is JavaScript; Bocfel WASM bootstrap is not required.")
 
-    # Deterministic acceptance is independent of producer refresh.  It validates
-    # the staged workbench/extension, authoritative Python bridge, filesystem
-    # adapter, compile diagnostics, and shared IF terminal/session without a
-    # browser or @vscode/test-web dependency.
-    acceptance = repo / "CinterForgeServer" / "cf" / "ifserver" / "maintenance" / "tests" / "code_bridge_acceptance.py"
-    codeoss_build = Path(os.environ.get("CINTERFORGE_CODEOSS_ACCEPTANCE_BUILD") or (codeoss_root(repo) / "Web"))
-    test_node = ensure_codeoss_test_node(repo)
-    completed = subprocess.run(
-        [sys.executable, str(acceptance), "--codeoss-build", str(codeoss_build), "--node", str(test_node)],
-        cwd=str(repo), text=True,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError("Code - OSS / IFPlayer deterministic bridge acceptance failed")
+    if not args.prepare_only and not args.produce_only:
+        # Deterministic acceptance is independent of producer refresh.  It validates
+        # the staged workbench/extension, authoritative Python bridge, filesystem
+        # adapter, compile diagnostics, and shared IF terminal/session without a
+        # browser or @vscode/test-web dependency.
+        acceptance = repo / "CinterForgeServer" / "cf" / "ifserver" / "maintenance" / "tests" / "code_bridge_acceptance.py"
+        codeoss_build = Path(os.environ.get("CINTERFORGE_CODEOSS_ACCEPTANCE_BUILD") or (codeoss_root(repo) / "Web"))
+        test_node = ensure_codeoss_test_node(repo)
+        completed = subprocess.run(
+            [sys.executable, str(acceptance), "--codeoss-build", str(codeoss_build), "--node", str(test_node)],
+            cwd=str(repo), text=True,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError("Code - OSS / IFPlayer deterministic bridge acceptance failed")
 
-    if args.linux:
-        log("Linux update-data acceptance complete: deterministic Code - OSS/IFPlayer bridge contract passed.")
+    if args.linux or args.acceptance_only:
+        log("IF acceptance complete: deterministic Code - OSS/IFPlayer bridge contract passed.")
         return 0
 
-    # Freeze the complete consumer-only web-tool set only after every enabled
-    # producer has staged its Web tree. Full product publish uploads this exact
-    # generated archive; normal setup installs it without Git/Node/npm/Source.
-    if not args.blockbench_override and not args.codeoss_override and not args.graphviz_wasm_override and not args.bocfel_wasm_override:
-        build_tools_dir = repo / "CinterForgeServer" / "cf" / "build_cinterforge"
-        if str(build_tools_dir) not in sys.path:
-            sys.path.insert(0, str(build_tools_dir))
-        from cf.build_cinterforge.runtime.third_party_web_tools import prepare_archives
-        web_tools_dir = if_intermediates_root(repo) / "Publish" / "ThirdPartyWebTools"
-        prepared = prepare_archives(repo, web_tools_dir)
-        log(
-            "Third-party web runtime packages staged independently: "
-            + ", ".join(f"{name}={item['archive']}" for name, item in sorted(prepared.items()))
-        )
+    if not args.produce_only:
+        # Freeze the complete consumer-only web-tool set only after every enabled
+        # producer has staged its Web tree. Full product publish uploads this exact
+        # generated archive; normal setup installs it without Git/Node/npm/Source.
+        if not args.blockbench_override and not args.codeoss_override and not args.graphviz_wasm_override and not args.bocfel_wasm_override:
+            build_tools_dir = repo / "CinterForgeServer" / "cf" / "build_cinterforge"
+            if str(build_tools_dir) not in sys.path:
+                sys.path.insert(0, str(build_tools_dir))
+            from cf.build_cinterforge.runtime.third_party_web_tools import prepare_archives
+            web_tools_dir = if_intermediates_root(repo) / "Publish" / "ThirdPartyWebTools"
+            prepared = prepare_archives(repo, web_tools_dir)
+            log(
+                "Third-party web runtime packages staged independently: "
+                + ", ".join(f"{name}={item['archive']}" for name, item in sorted(prepared.items()))
+            )
+    if args.prepare_only:
+        ensure_codeoss_test_node(repo)  # acquire only; do not execute acceptance
+        log("IF dependency preparation complete; no story compiled or analyzed.")
+        return 0
     from cf.build_cinterforge.common.input_csv import family_exists
     workbook = args.input_family or (repo / "CinterForgeServer" / "cf" / "build_cinterforge" / "input" / "Interactive Fiction.csv")
     if not family_exists(workbook):

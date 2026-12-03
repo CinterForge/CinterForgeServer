@@ -839,8 +839,8 @@ class CIFPlayerRPG {
         if (window.CINTERFORGE_IF_HOST_API_INIT) {
             await window.CINTERFORGE_IF_HOST_API_INIT;
         }
-        if (window.CINTERFORGE_IF_HOST_API_READY !== true ||
-            !String(window.CINTERFORGE_IF_AUTHORING_BASE || '').trim()) {
+        if (window.CINTERFORGE_IF_STANDALONE_GAME !== true && (window.CINTERFORGE_IF_HOST_API_READY !== true ||
+            !String(window.CINTERFORGE_IF_AUTHORING_BASE || '').trim())) {
             throw new Error('Cannot load Test physics: IFPlayer authoring bridge is not ready');
         }
         await this.LoadPhysicsSettings(true);
@@ -862,7 +862,7 @@ class CIFPlayerRPG {
         const {
             default: SceneManager
         }
-            = await import(moduleUrl);
+            = await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl);
         this.Log('info', 'RPG imported OWB entrypoint', {
             sceneManagerType: typeof SceneManager
         });
@@ -1095,7 +1095,7 @@ class CIFPlayerRPG {
                 SKILLS
             }, {
                 NPC
-            }] = await Promise.all([import(moduleUrl('Runtime/Engine/Combat/SPELLS.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Combat/spell.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Combat/effect.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Character/health.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Character/damagePopup.js')), import(moduleUrl('Runtime/Engine/Character/equips/held.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Character/enemy.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Asset/CIFAssetLoader.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/Combat/visual/VFX.js?cinterforge_combat=4')), import(moduleUrl('Runtime/Engine/Combat/skills/SkillData.js?cinterforge_combat=3')), import(moduleUrl('Runtime/Engine/NPC/npc.js?cinterforge_combat=3'))]);
+            }] = await Promise.all([(window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Combat/SPELLS.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Combat/spell.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Combat/effect.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Character/health.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Character/damagePopup.js')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Character/equips/held.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Character/enemy.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Asset/CIFAssetLoader.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Combat/visual/VFX.js?cinterforge_combat=4')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/Combat/skills/SkillData.js?cinterforge_combat=3')), (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl('Runtime/Engine/NPC/npc.js?cinterforge_combat=3'))]);
             if (typeof addFireball !== 'function') {
                 throw new Error('RPG fireball VFX unavailable');
             }
@@ -2669,7 +2669,7 @@ class CIFPlayerRPG {
             let manager = this.manager;
             if (!manager || manager.sharedWorld?.scene !== sharedWorld.scene) {
                 const moduleUrl = new URL('Runtime/Engine/Play/CIFRPGRuntime.js?component-attach-20260930-2', document.baseURI).href;
-                const { default: SceneManager } = await import(moduleUrl);
+                const { default: SceneManager } = await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(moduleUrl);
                 manager = new SceneManager('map-canvas', sharedWorld);
                 this.manager = manager;
                 window.SCENE_MANAGER = manager;

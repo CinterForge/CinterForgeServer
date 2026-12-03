@@ -71,12 +71,14 @@ def run(repo:Path, alias:str)->None:
     from cf.ifserver.data.project_paths import project_root_for_story_id
     project=project_root_for_story_id(story_id)
     story=project/'Story'
-    runtimes=[p for p in story.iterdir() if p.is_file() and p.suffix.casefold() in {'.z1','.z2','.z3','.z4','.z5','.z6','.z7','.z8','.zblorb'}] if story.is_dir() else []
+    runtimes=[p for p in story.iterdir() if p.is_file() and p.suffix.casefold() in {'.z1','.z2','.z3','.z4','.z5','.z6','.z7','.z8','.zblorb','.ulx'}] if story.is_dir() else []
     if len(runtimes)!=1:
         raise RuntimeError(f'Project Story runtime is missing/ambiguous for {alias}: {story} found={len(runtimes)}')
     pack_entry=project/'Play'/'index.html'
     if not pack_entry.is_file():
         raise RuntimeError(f'Project Play entry was not generated for {alias}: {pack_entry}')
+    from cf.build_cinterforge.interactiveFiction.build_if_packs import _validate_pack
+    _validate_pack(project/'Play',story_id)
     print(f'[story-build] PROJECT {project}',flush=True)
     print(f'[story-build] PACK {pack_entry}',flush=True)
     print(f'[story-build] BUILD SUCCESS alias={alias}',flush=True)

@@ -3286,7 +3286,9 @@ def _verified_environment_acceptance(root, system, arch, profile, data, *, requi
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
                                 '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):
         raise RuntimeError(f'Stale environment Test receipt; run ./Cinter test {system}')
-    if system in ('win', 'linux') and profile == 'RuntimeEnv':
+    if profile == 'RuntimeEnv':
+        if _DIALOGUE_SMOKE_PROBE not in receipt.get('passed_probes', []):
+            raise RuntimeError(f'Missing Standard Brain conversation Test receipt; run ./Cinter test {system}')
         if _CRAFTU_SMOKE_PROBE not in receipt.get('passed_probes', []):
             raise RuntimeError(f'Missing CraftU compile/play Test receipt; run ./Cinter test {system}')
         from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
@@ -3338,6 +3340,10 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
         for profile in _selected_profiles(runtime_only):
             _, _, _, data = _profile_inputs(system, arch, profile, runtime_only)
             targets[system, arch].append(_verified_environment_acceptance(root, system, arch, profile, data))
+    if channel != 'dryrun' and any(receipt.get('profile') == 'RuntimeEnv' and _CRAFTU_SMOKE_PROBE in receipt.get('passed_probes', [])
+                                   for artifacts in targets.values() for _, receipt in artifacts):
+        from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
+        require_redistribution_review(report=report)
     # The current Test contract is intentionally scoped beta acceptance. Do
     # not advertise untested older OS support or complete isolation as release.
     if channel == 'release' and any(receipt['native_status']['limitations']
@@ -3588,7 +3594,8 @@ def _publish_hosting_candidates(root, selection, channel, report):
     finally:
         sys.path.remove(str(terminal))
 
-_CRAFTU_SMOKE_PROBE = 'CraftU release compile and JavaScript north command'
+_CRAFTU_SMOKE_PROBE = 'CraftU Glulx release compile and Glulxe north command'
+_DIALOGUE_SMOKE_PROBE = 'RiveScript Standard Brain offline conversation and player isolation'
 
 
 def _craftu_source(builds):
@@ -3605,7 +3612,7 @@ def _foreign_if_smoke(python_root):
     server = bundle / 'CinterForgeServer'
     work = p.parent / 'IFAcceptance'
     source = work / 'story.ni'
-    output = work / 'craftu.z8'
+    output = work / 'craftu.ulx'
     for key in ('CINTERFORGE_INFORM7_COMPILE', 'CINTERFORGE_INF7', 'CINTERFORGE_IF_TOOL_BIN'):
         os.environ.pop(key, None)
     os.environ.update(CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle),
@@ -3614,13 +3621,11 @@ def _foreign_if_smoke(python_root):
                       CINTERFORGE_INFORM_HOME=str(bundle / 'Tools/Inform7'),
                       CINTERFORGE_IF_BROWSER_CODE_ROOT=str(server / 'cf/ifserver/resources/Code'))
     sys.path.insert(0, str(server))
-    from cf.ifserver.maintenance.update_data import compile_inform7, validate_zmachine
-    compile_inform7(work, source, output, release=True)
-    validate_zmachine(output)
+    from cf.ifserver.maintenance.update_data import compile_ni_glulx, validate_glulx
+    compile_ni_glulx(work, source, output, release=True)
+    validate_glulx(output)
     host = runpy.run_path(str(server / 'cf/runtime/if_runtime.py'))
-    js, _ = host['bundle_zmachine'](server / 'cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine')
-    (work / 'zmachine.js').write_text(js, encoding='utf-8')
-    machine = host['ZMachineHeadless'](output, work)
+    machine = host['GlulxeHeadless'](output, bundle / 'Tools/Glulxe')
     try:
         if machine.finished or not re.search(r'(?im)^\s*Front Gate\s*$', machine.startup_output):
             raise RuntimeError('CraftU did not start at Front Gate: ' + machine.startup_output[-2000:])
@@ -3629,7 +3634,7 @@ def _foreign_if_smoke(python_root):
             raise RuntimeError('CraftU north command did not reach Moat Bridge: ' + result['output'][-2000:])
     finally:
         machine.close()
-    print('CraftU compile and play PASS: Front Gate -> Moat Bridge', flush=True)
+    print('CraftU Glulx compile and Glulxe play PASS: Front Gate -> Moat Bridge', flush=True)
 
 
 def _linux_acceptance_native(job, native_parent='/tmp'):
@@ -3845,16 +3850,14 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         code = inspect.getsource(_exercise_mac_fonts) + '\nimport sys\n_exercise_mac_fonts(sys.argv[1])'
                         execute(['-c', code, expected])
                     execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg; print("Runtime Python imports loaded")'])
-                    if system == 'mac' and profile == 'RuntimeEnv':
-                        execute(['-c', "import os,sys,pathlib; p=pathlib.Path(sys.argv[1]); bundle=p/'iftoolchain'; server=bundle/'CinterForgeServer'; os.environ['CINTERFORGE_IF_TOOLCHAIN_ROOT']=str(bundle); os.environ['CINTERFORGE_STORAGE_ROOT']=str(p.parent/'IFAcceptance'); os.environ['CINTERFORGE_IF_BROWSER_CODE_ROOT']=str(server/'cf/ifserver/resources/Code'); os.environ['CINTERFORGE_IF_RUNTIME_ROOT']=str(bundle/'Tools'); os.environ['CINTERFORGE_INFORM_HOME']=str(bundle/'Tools/Inform7'); sys.path.insert(0,str(server)); from cf.ifserver.maintenance.update_data import compile_inform7, validate_zmachine; from cf.ifserver.maintenance import solution_validation; work=p.parent/'IFAcceptance'; work.mkdir(exist_ok=True); source=work/'story.ni'; source.write_text('\"Acceptance\" by CinterForge\\n\\nThe Lab is a room.\\n'); output=work/'acceptance.z8'; compile_inform7(work,source,output); validate_zmachine(output); print('Relocated Inform compilation PASS')", expected])
-
-                    if system in ('win', 'linux') and profile == 'RuntimeEnv':
+                    if profile == 'RuntimeEnv':
                         import inspect
                         work = scratch / 'IFAcceptance'
                         work.mkdir()
                         _runtime_copy_file(_craftu_source(builds), work / 'story.ni')
                         craftu_sha256 = _runtime_digest(work / 'story.ni')
                         execute(['-c', inspect.getsource(_foreign_if_smoke) + '\nimport sys\n_foreign_if_smoke(sys.argv[1])', expected])
+                        execute(['-c', 'import sys\nfrom pathlib import Path\nbundle=Path(sys.argv[1])/"iftoolchain"\nserver=bundle/"CinterForgeServer"\nsys.path.insert(0,str(server))\nfrom cf.ifserver.engine.conversation import smoke\nsmoke(bundle/"Tools/Dialogue",server/"cf/ifserver/resources/Dialogue/smoke.rive")', expected])
 
                     # mini-racer is the distribution name, py_mini_racer is
                     # its import namespace (also used by Bocfel maintenance).
@@ -3913,11 +3916,11 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                     else:
                         status = _environment_native_status(system, profile)
                 receipt = _environment_acceptance(root, system, arch, profile, staged, digest, status)
-                if system in ('win', 'linux') and profile == 'RuntimeEnv':
+                if profile == 'RuntimeEnv':
                     if not craftu_sha256 or _runtime_digest(_craftu_source(builds)) != craftu_sha256:
                         raise RuntimeError('CraftU source changed during Test')
                     receipt['craftu_sha256'] = craftu_sha256
-                    receipt['passed_probes'].append(_CRAFTU_SMOKE_PROBE)
+                    receipt['passed_probes'].extend((_CRAFTU_SMOKE_PROBE, _DIALOGUE_SMOKE_PROBE))
                 _write_environment_json(_environment_test_receipt(root, system, arch, profile), receipt)
                 say(f'[Cinter test] PASS {system}/{arch} {profile}: scoped environment Test receipt issued; standalone Endstone not tested')
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
@@ -3994,6 +3997,8 @@ def _run_if_producer(phase, selection, log, report):
                 story_pipeline.setup(exe, report, target=selected)
         elif phase == 'build':
             story_pipeline.build(exe, report)
+        elif phase == 'test':
+            story_pipeline.test(exe, report)
         else:
             story_pipeline.publish(exe, phase, report)
 
@@ -4020,6 +4025,13 @@ def server_lifecycle(arguments):
             parser.error('publish requires an explicit channel')
     elif args.tail:
         parser.error('unexpected arguments; publishing is explicit and follows acceptance')
+    if (args.phase == 'publish' or (args.phase == 'all' and args.tail)) and args.tail[-1] != 'dryrun':
+        from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
+        try:
+            require_redistribution_review(prompt=True)
+        except RuntimeError as exc:
+            print(f'[Cinter publish] {exc}', flush=True)
+            return 1
     if args.phase == 'all' and args.platform == 'all':
         failed = []
         for system, _ in _selected_environment_targets('all'):
@@ -4057,6 +4069,14 @@ def server_lifecycle(arguments):
             for phase in phases:
                 report(f'[Cinter {phase}] {"RuntimeEnv only / " if runtime_only else ""}{args.platform}')
                 if phase == 'setup':
+                    # One portable upstream prebuilt for every target. Acquire before
+                    # native tooling/project work, which may fail independently.
+                    from cf.ifserver.maintenance.install import glulxe_wasm_install
+                    glulxe_cache = cinterforgeBuildsRootPath() / 'InteractiveFiction/Glulxe/Acquisition' / glulxe_wasm_install.VERSION
+                    glulxe_wasm_install.acquire_glulxe_prebuilt(glulxe_cache, report)
+                    glulxe_wasm_install.prepare_local_runtime(glulxe_cache, report)
+                    from cf.ifserver.maintenance.install import rivescript_install
+                    rivescript_install.acquire_dialogue(cinterforgeBuildsRootPath()/'InteractiveFiction/Dialogue', report)
                     bases = _environment_bases(args.platform, log)
                     report(json.dumps(bases, indent=2))
                     results = _provision_python_wheels(bases, log, **options)
@@ -4066,7 +4086,7 @@ def server_lifecycle(arguments):
                         report('[Cinter setup] Python dependency acquisition complete for ' + result['inputs']['platform'])
                     if include_if:
                         _run_if_producer('setup', 'mac', log, report)
-                        report('[Cinter setup] PASS: environment acquisition and IF update-data complete for current packaging scope')
+                        report('[Cinter setup] PASS: environment acquisition and IF dependencies prepared; no story build')
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     for system, arch in _selected_environment_targets(args.platform):
                         if system != 'mac':
@@ -4120,6 +4140,7 @@ def server_lifecycle(arguments):
                     if include_if:
                         from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                         story_pipeline.stage(report)
+                        _run_if_producer('test', 'mac', log, report)
                     else:
                         report('[Cinter test] IF: one target CraftU compile/play smoke only')
                     _test_environments(root, args.platform, log, **options)

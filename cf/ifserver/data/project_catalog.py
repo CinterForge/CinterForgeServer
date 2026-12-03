@@ -51,7 +51,7 @@ def _has_editor_launch_runtime(project: Path) -> bool:
         return True
     for runtime_root in (project / "Story", project / "Source" / "Release"):
         if runtime_root.is_dir() and any(
-            candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() == ".zblorb")
+            candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() in {".zblorb", ".ulx"})
             for candidate in runtime_root.rglob("*")
         ):
             return True
@@ -178,7 +178,7 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
         elif str(mode).casefold() == "player":
             runtime_roots = (project / "Story", project / "Source" / "Release")
             runnable = any(
-                candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() == ".zblorb")
+                candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() in {".zblorb", ".ulx"})
                 for runtime_root in runtime_roots if runtime_root.is_dir()
                 for candidate in runtime_root.rglob("*")
             )

@@ -161,6 +161,8 @@ def _iter_distribution_files(pack: Path):
 
 def _copy_delta(pack,starter,stage,progress=None):
     files=[]; omitted=0
+    play_manifest=pack/'Play/manifest.json'
+    terminal=play_manifest.is_file() and json.loads(play_manifest.read_text(encoding='utf-8')).get('presentation')=='terminal'
     sources=sorted(_iter_distribution_files(pack),key=lambda p:p.as_posix().casefold())
     total=len(sources)
     for index,src in enumerate(sources,1):
@@ -175,7 +177,7 @@ def _copy_delta(pack,starter,stage,progress=None):
         # editor-capable Project rather than a Play-only shell.
         play_relative = Path(*rel.parts[1:]) if rel.parts and rel.parts[0] == 'Play' else None
         common = bool(play_relative and play_relative.parts and play_relative.parts[0] in SHARED_TOP)
-        if common and _same(src, starter / play_relative):
+        if not terminal and common and _same(src, starter / play_relative):
             omitted += 1
             continue
 
@@ -517,20 +519,22 @@ def install(bundle_root,root,starter_root):
         play=stage/'Play'
         play.mkdir(parents=True)
         try:
-            starter_html=starter/'ifplayer.html'
-            if not starter_html.is_file():
-                raise RuntimeError(f'{sid}: Starter Pack player entry is missing: {starter_html}')
-            shutil.copy2(starter_html,play/'index.html')
-            for name in COMMON:
-                src=starter/name
-                if not src.exists(): raise RuntimeError(f'{sid}: Starter Pack shared runtime missing: {src}')
-                shutil.copytree(src,play/name) if src.is_dir() else shutil.copy2(src,play/name)
-            # Shared Assets never belong in an IF story Pack. They are owned by
-            # the platform's Cloudflare-backed Assets library and resolved through
-            # the canonical /Assets namespace at runtime.
-            with tempfile.TemporaryDirectory(prefix='cinterforge-if-story-install-') as td:
+            # Extract first: Terminal packs own their entire minimal closure and
+            # must not inherit the full RPG Starter Pack on installation.
+            with _packaging_stage(root,'terminal-install-') as td:
                 with tarfile.open(archive,'r:gz') as tf: _extract_tar_data_compatible(tf,td)
                 extracted=Path(td)/sid
+                play_manifest=extracted/'Play/manifest.json'
+                terminal=play_manifest.is_file() and json.loads(play_manifest.read_text(encoding='utf-8')).get('presentation')=='terminal'
+                if not terminal:
+                    starter_html=starter/'ifplayer.html'
+                    if not starter_html.is_file():
+                        raise RuntimeError(f'{sid}: Starter Pack player entry is missing: {starter_html}')
+                    shutil.copy2(starter_html,play/'index.html')
+                    for name in COMMON:
+                        src=starter/name
+                        if not src.exists(): raise RuntimeError(f'{sid}: Starter Pack shared runtime missing: {src}')
+                        shutil.copytree(src,play/name,ignore=shutil.ignore_patterns('.DS_Store','__MACOSX','._*')) if src.is_dir() else shutil.copy2(src,play/name)
                 for src in extracted.rglob('*'):
                     if src.name=='story_pack_delta.json': continue
                     rel=src.relative_to(extracted)
@@ -544,6 +548,9 @@ def install(bundle_root,root,starter_root):
                     target=stage/rel
                     if src.is_dir(): target.mkdir(parents=True,exist_ok=True)
                     elif src.is_file(): target.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(src,target)
+            if terminal:
+                from cf.build_cinterforge.interactiveFiction.terminal_play import validate as validate_terminal
+                validate_terminal(play,sid)
             _replace_directory(stage,dst)
         except Exception:
             if stage.exists(): _rmtree_strict(stage)

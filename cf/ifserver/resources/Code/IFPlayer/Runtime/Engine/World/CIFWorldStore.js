@@ -156,6 +156,10 @@ class CIFWorldStore {
         if (game === 'catalog' || window.CINTERFORGE_IF_CATALOG_ACTIVE === true) {
             return {};
         }
+        if (window.CINTERFORGE_IF_STANDALONE_GAME === true) {
+            const data = await this.loadWorldDataForGame(game, force);
+            return {...(data?.physics?.settings || {})};
+        }
         if (!window.CIFRuntime?.authoringFetch) {
             throw new Error('Physics WorldData authoring bridge unavailable');
         }

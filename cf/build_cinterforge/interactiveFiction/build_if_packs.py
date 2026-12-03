@@ -9,7 +9,7 @@ from pathlib import Path
 _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parents[3]
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
-import argparse,fnmatch,hashlib,json,shutil,stat,sys,tarfile,re,os,time
+import argparse,base64,fnmatch,hashlib,json,shutil,stat,sys,tarfile,re,os,time
 from pathlib import Path
 SERVER_ROOT=Path(__file__).resolve().parent.parents[2]
 if str(SERVER_ROOT) not in sys.path: sys.path.insert(0,str(SERVER_ROOT))
@@ -17,7 +17,8 @@ from cf.build_cinterforge.interactiveFiction.if_build_layout import if_root,pack
 SCHEMA='cinterforge.if.packs.v4'
 PLAY_DIRS=('Runtime','Story','Style','Media')
 STARTER_DIRS=('Runtime','Style','Media','Authoring')
-STARTER_IGNORE=('__pycache__','*.pyc','.DS_Store')
+STARTER_IGNORE=('__pycache__','*.pyc','.DS_Store','__MACOSX','._*','Thumbs.db','desktop.ini')
+from cf.build_cinterforge.interactiveFiction.stage_if_story_products import PLAY_BOOTSTRAP, PLAY_FILE_RESOURCES, PLAY_CATALOG, _is_runtime_file, _standalone_catalog, _standalone_module_sources
 
 
 from cf.ifserver.engine.build_layout import if_browser_code_root
@@ -106,7 +107,7 @@ def _validate_product(p:Path,sid:str):
     # ProductStaging is the disposable editor/player shell. The successful Story
     # is Project-owned and is deliberately not required here. Pack assembly joins
     # this shell with Projects/<story>/Story below.
-    required=('ifplayer.html','ifeditor.html','Runtime','Style','Media','Authoring')
+    required=('ifplayer.html','ifeditor.html','Runtime','Style','Media','Authoring',PLAY_BOOTSTRAP,PLAY_FILE_RESOURCES)
     missing=[x for x in required if not (p/x).exists()]
     if missing: raise RuntimeError(f'{sid}: staged IFPlayer product incomplete: {missing}')
     # Shared Assets are never part of a staged story product. Projects retain
@@ -117,6 +118,10 @@ def _validate_product(p:Path,sid:str):
         raise RuntimeError(f'{sid}: shared Assets leaked into staged IFPlayer product')
 
 def _validate_pack(p:Path,sid:str):
+    manifest=p/'manifest.json'
+    if manifest.is_file() and json.loads(manifest.read_text(encoding='utf-8')).get('presentation')=='terminal':
+        from cf.build_cinterforge.interactiveFiction import terminal_play
+        return terminal_play.validate(p,sid)
     required=('index.html',*PLAY_DIRS); missing=[x for x in required if not (p/x).exists()]
     if missing: raise RuntimeError(f'{sid}: Pack Play closure incomplete: {missing}')
     forbidden=('ifeditor.html','Authoring','Server')
@@ -131,17 +136,65 @@ def _validate_pack(p:Path,sid:str):
     # through that verified shared cache. A Pack containing Assets is a build error.
     if (p/'Assets').exists():
         raise RuntimeError(f'{sid}: shared Assets leaked into story Pack')
-    file_bundle=p/'Runtime/Engine/ifplayer_file_resources.js'
+    file_bundle=p/PLAY_FILE_RESOURCES
     if not file_bundle.is_file():
         raise RuntimeError(f'{sid}: Pack direct-file resource bundle missing: {file_bundle}')
     bundle_text=file_bundle.read_text(encoding='utf-8',errors='replace')
     if '"Assets/' in bundle_text:
         raise RuntimeError(f'{sid}: shared Assets leaked into direct-file resource bundle')
+    bootstrap=p/PLAY_BOOTSTRAP
+    if not bootstrap.is_file():
+        raise RuntimeError(f'{sid}: Pack standalone bootstrap missing: {bootstrap}')
+    boot=bootstrap.read_text(encoding='utf-8')
+    for flag in ('STANDALONE_GAME', 'RESOURCE_ONLY', 'AUTO_PLAY'):
+        if f'window.CINTERFORGE_IF_{flag} = true;' not in boot:
+            raise RuntimeError(f'{sid}: Pack bootstrap missing {flag}')
+    story_url=re.search(r'window\.CINTERFORGE_IF_STORY_URL = ("[^"\n]+");',boot)
+    if not story_url or not (p/json.loads(story_url.group(1))).is_file():
+        raise RuntimeError(f'{sid}: Pack bootstrap references a missing story runtime')
+    if 'CINTERFORGE_IF_AUTHORING_BASE' in boot:
+        raise RuntimeError(f'{sid}: authoring bootstrap leaked into standalone Pack')
+    catalog=(p/PLAY_CATALOG)
+    if not catalog.is_file() or 'window.CINTERFORGE_IF_PROJECTS' not in catalog.read_text(encoding='utf-8'):
+        raise RuntimeError(f'{sid}: Pack local catalog bootstrap missing')
+    prefix='window.CINTERFORGE_IF_FILE_RESOURCES='
+    resource_line=next((line for line in bundle_text.splitlines() if line.startswith(prefix)),None)
+    if not resource_line or 'window.CINTERFORGE_IF_INSTALL_FILE_FETCH();' not in bundle_text:
+        raise RuntimeError(f'{sid}: Pack has an unconfigured file resource adapter')
+    resources=json.loads(resource_line[len(prefix):].removesuffix(';'))
+    expected_resources={path.relative_to(p).as_posix():path for top in ('Story','Runtime/Engine/settings') for path in (p/top).rglob('*') if _is_runtime_file(path)}
+    if set(resources)!=set(expected_resources):
+        raise RuntimeError(f'{sid}: Pack embedded resource inventory does not match its physical Story/settings closure')
+    for key,path in expected_resources.items():
+        if base64.b64decode(resources[key],validate=True)!=path.read_bytes():
+            raise RuntimeError(f'{sid}: Pack embedded resource differs from physical file: {key}')
+    module_prefix='window.CINTERFORGE_IF_FILE_MODULES='
+    module_line=next((line for line in bundle_text.splitlines() if line.startswith(module_prefix)),None)
+    if not module_line or json.loads(module_line[len(module_prefix):].removesuffix(';'))!=_standalone_module_sources(p):
+        raise RuntimeError(f'{sid}: Pack direct-file module closure missing or stale')
     graph=json.loads((p/'Story/canonical_graph.json').read_text(encoding='utf-8'))
     structural_edges=[edge for edge in (graph.get('edges') or []) if isinstance(edge,dict) and edge.get('type') in {'structural_exit','structural_procedural_bridge'}]
     if structural_edges and 'class=\"edge\"' not in (p/'Story/world_svg.svg').read_text(encoding='utf-8'):
         raise RuntimeError(f'{sid}: Pack graph has {len(structural_edges)} structural connections but world_svg.svg has no rendered Graphviz edges')
     html=(p/'index.html').read_text(encoding='utf-8')
+    from html.parser import HTMLParser
+    from urllib.parse import urlsplit, unquote
+    class EntryResources(HTMLParser):
+        def __init__(self):
+            super().__init__(); self.paths=[]
+        def handle_starttag(self,tag,attrs):
+            attrs=dict(attrs)
+            ref=attrs.get('src') if tag=='script' else attrs.get('href') if tag=='link' and 'stylesheet' in (attrs.get('rel') or '').split() else None
+            if ref:
+                url=urlsplit(ref)
+                if not url.scheme and not url.netloc: self.paths.append(unquote(url.path))
+    refs=EntryResources(); refs.feed(html)
+    for entry in (PLAY_BOOTSTRAP,PLAY_FILE_RESOURCES,PLAY_CATALOG):
+        if entry not in refs.paths:
+            raise RuntimeError(f'{sid}: Pack HTML does not load required entrypoint: {entry}')
+    for entry in refs.paths:
+        if not (p/entry).is_file():
+            raise RuntimeError(f'{sid}: Pack HTML references missing resource: {entry}')
     if re.search(r'(?:src|href)=["\']/[^"\']+',html): raise RuntimeError(f'{sid}: Player HTML contains root-absolute resource URLs')
 
 def _progress(message):
@@ -253,7 +306,7 @@ def _mismatch(destination,expected,hashes,*,starter=False):
     if not destination.is_dir() or destination.is_symlink():
         return 'missing or invalid destination'
     try:
-        dirs,files=_tree(destination,hashes,destination=True)
+        dirs,files=_tree(destination,hashes,ignore=STARTER_IGNORE,destination=True)
     except (OSError,RuntimeError) as exc:
         return str(exc)
     expected_dirs,expected_files=expected
@@ -386,23 +439,29 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
         for index,row in enumerate(rows,1):
             sid=str(row['story_id'])
             product=products/sid
-            _validate_product(product,sid)
+            if row.get('source_candidate'):
+                if not (product/'Media/cinterforge-logo.png').is_file():
+                    raise RuntimeError(f'{sid}: source-backed product missing Terminal media')
+            else:
+                _validate_product(product,sid)
             # Project Story is authoritative; staging provides the player shell.
             project_story=projects_root(repo)/sid/'Story'
             if not project_story.is_dir():
                 raise RuntimeError(f'{sid}: successful Project Story is missing: {project_story}')
             pack=temp/sid
             destination=story_play_root(repo,sid)
-            bootstrap=product/'Runtime/Engine/ifplayer_bootstrap.js'
-            text=bootstrap.read_text(encoding='utf-8')
-            text='\n'.join(line for line in text.splitlines() if 'CINTERFORGE_IF_AUTHORING_BASE' not in line)+'\n'
-            manifest=json.dumps({'schema':SCHEMA,'kind':'playable-pack','story_id':sid,'entry':'index.html'},indent=2,sort_keys=True)+'\n'
-            generated={'Runtime/Engine/ifplayer_bootstrap.js':text.replace('\n',os.linesep).encode('utf-8'),
-                       'manifest.json':manifest.replace('\n',os.linesep).encode('utf-8')}
+            from cf.build_cinterforge.interactiveFiction import terminal_play
+            shell=temp/(sid+'-TerminalShell')
+            terminal_play.create_shell(shell,ifp,product,project_story,row)
+            pack_metadata={'schema':SCHEMA,'kind':'playable-pack','presentation':'terminal','story_id':sid,'entry':'index.html'}
+            if row.get('source_candidate'):
+                pack_metadata.update(interpreter='glulxe',source_candidate=row['source_candidate'])
+            manifest=json.dumps(pack_metadata,indent=2,sort_keys=True)+'\n'
+            generated={'manifest.json':manifest.encode('utf-8')}
             if _assemble(f'{index}/{len(rows)} {sid}',pack,destination,
-                         {name:project_story if name=='Story' else product/name for name in PLAY_DIRS},
-                         {'index.html':product/'ifplayer.html'},hashes,generated=generated,
-                         validate=lambda path:_validate_pack(path,sid)):
+                         {name:project_story if name=='Story' else shell/name for name in PLAY_DIRS},
+                         {'index.html':shell/'index.html'},hashes,generated=generated,ignore=STARTER_IGNORE,
+                         validate=lambda path:terminal_play.validate(path,sid)):
                 replacements.append((pack,destination)); rebuilt+=1
             else:
                 reused+=1

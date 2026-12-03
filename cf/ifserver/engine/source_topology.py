@@ -1,14 +1,15 @@
 # =============================================================================
 # CINTERFORGE IF FILE PURPOSE
-# Recovers authored ZIL room topology for build-time deterministic map closure.
-# This module is deliberately source/build-time only: it never exposes walkthrough
-# commands or source-specific navigation shortcuts to the runtime solver.
+# Two separate source readers: historical topology recovery for legacy stories,
+# and the Inform 7 source/World-index model for native story authoring.
+# The new reader never inspects a game executable. Legacy helpers remain intact.
 # =============================================================================
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -1023,6 +1024,632 @@ _I7_DIRECTION_INVERSE = {
     "northwest":"southeast", "southeast":"northwest",
     "above":"down", "below":"up", "up":"down", "down":"up",
 }
+
+
+def _mask_inform7_comments(text: str) -> tuple[str, bool, bool]:
+    """Return offset-preserving source, generated marker, and unfinished-text flag."""
+    # Mask comments without changing source offsets. Brackets in strings are
+    # Inform substitutions, not comments. Nested comments are legal.
+    chars = list(text)
+    depth = 0
+    quoted = False
+    generated = False
+    comment_start = None
+    for pos, char in enumerate(text):
+        if depth:
+            if char == '[':
+                depth += 1
+            elif char == ']':
+                depth -= 1
+                if depth == 0 and text[comment_start + 1:pos].strip().casefold() == 'cinterforge: generated source':
+                    generated = True
+            if char != '\n':
+                chars[pos] = ' '
+        elif char == '"':
+            quoted = not quoted
+        elif char == '[' and not quoted:
+            comment_start = pos
+            depth = 1
+            chars[pos] = ' '
+    return ''.join(chars), generated, bool(depth or quoted)
+
+
+def _scan_inform7_declarations(text, masked, span, issue):
+    """Separate top-level declarations, headings and rule bodies with source spans."""
+    # Parse only non-indented declarations. A colon starts a rule body; its
+    # statements are not initial-world assertions. Table rows and embedded I6
+    # are deliberately opaque. Preserve offsets for editor navigation.
+    statements: list[tuple[str, dict[str, int]]] = []
+    headings: list[dict[str, Any]] = []
+    title = None
+    rules: list[dict[str, Any]] = []
+    start: int | None = None
+    offset = 0
+    table = False
+    embedded = False
+    heading_pattern = re.compile(r'(?i)^(volume|book|part|chapter|section)\s+(.+)$')
+    for line in masked.splitlines(keepends=True):
+        stripped = line.strip()
+        if not stripped:
+            table = False
+            offset += len(line)
+            continue
+        # An embedded I6 block can contain arbitrary unindented punctuation.
+        if embedded or stripped.startswith('(-') or stripped.casefold().startswith('include (-'):
+            embedded = '-)' not in stripped
+            offset += len(line)
+            continue
+        if table or re.match(r'(?i)^table\s+of\b', stripped):
+            if not table:
+                issue('opaque-table', 'Table requires compiler semantic analysis', span(offset, offset + len(line)))
+            table = True
+            offset += len(line)
+            continue
+        if start is None and line[0].isspace():
+            offset += len(line)
+            continue
+        heading = heading_pattern.fullmatch(stripped)
+        if start is None and heading:
+            headings.append({'level': heading[1].casefold(), 'name': heading[2], 'span': span(offset, offset + len(line))})
+            offset += len(line)
+            continue
+        if start is None and (title_match := re.fullmatch(r'"([^"\n]*)"(?:\s+by\s+(.+))?', stripped, re.I)):
+            if title is None and not statements:
+                title = {'title': title_match[1], 'author': title_match[2]}
+            offset += len(line)
+            continue
+        if start is None:
+            start = offset + len(line) - len(line.lstrip())
+        # Rescan pending multiline declaration from its start so punctuation
+        # in quotes on previous lines cannot be mistaken for a terminator.
+        end = offset + len(line)
+        cursor = start
+        for token in re.finditer(r'"[^"\n]*(?:\n[^"\n]*)*"|"|[.:]', masked[start:end]):
+            value = token.group()
+            if value == '"':
+                break  # unfinished string: wait for a later line
+            if value.startswith('"'):
+                quote_end = start + token.end()
+                # Inform accepts the sentence's period inside a final quoted
+                # description. Do not concatenate the next declaration with it.
+                if value[-2:-1] in {'.', '!', '?'} and not masked[quote_end:end].strip():
+                    candidate = masked[cursor:quote_end].strip()
+                    first = cursor + len(masked[cursor:quote_end]) - len(masked[cursor:quote_end].lstrip())
+                    if candidate:
+                        statements.append((candidate, span(first, quote_end)))
+                    cursor = quote_end
+                continue
+            pos = start + token.start()
+            candidate = masked[cursor:pos].strip()
+            if not candidate:
+                cursor = pos + 1
+                continue
+            first = cursor + len(masked[cursor:pos]) - len(masked[cursor:pos].lstrip())
+            where = span(first, pos + 1)
+            if value == ':':
+                body_end = end
+                for body_line in masked[end:].splitlines(keepends=True):
+                    if body_line.strip() and not body_line[0].isspace():
+                        break
+                    body_end += len(body_line)
+                rules.append({'header': candidate, 'span': where,
+                              'body': text[pos + 1:body_end].strip(),
+                              'body_span': span(pos + 1, body_end)})
+                cursor = end
+                break
+            # Normalize grammar whitespace only, never literal text.
+            normalized = re.sub(r'"[^"]*"|\s+', lambda m: m.group() if m.group().startswith('"') else ' ', candidate)
+            statements.append((normalized, where))
+            cursor = pos + 1
+        remainder = masked[cursor:end]
+        start = cursor + len(remainder) - len(remainder.lstrip()) if remainder.strip() else None
+        offset = end
+    if start is not None:
+        issue('incomplete-declaration', 'Unterminated top-level declaration', span(start, len(text)))
+    return statements, headings, title, rules
+
+
+def inform7_source_outline(text: str) -> dict[str, Any]:
+    """Read the supported declarative Inform 7 profile without a story binary.
+
+    This is provisional source evidence, not a compiler or a solver. All
+    identities are source-local unless an explicit authored key is supplied.
+    Physical overlays remain independent inputs; no JSON or executable access.
+    """
+    masked, generated, incomplete = _mask_inform7_comments(text)
+    diagnostics: list[dict[str, Any]] = []
+    def span(start: int, end: int) -> dict[str, int]:
+        return {'start': start, 'end': end, 'line': text.count('\n', 0, start) + 1,
+                'column': start - text.rfind('\n', 0, start)}
+    def issue(code: str, message: str, where: dict[str, int]) -> None:
+        diagnostics.append({'code': code, 'message': message, 'span': where})
+    if incomplete:
+        issue('incomplete-text', 'Unclosed comment or quoted text', span(0, len(text)))
+
+    statements, headings, title, rules = _scan_inform7_declarations(text, masked, span, issue)
+
+    def name(value: str) -> str:
+        return re.sub(r'^the\s+', '', value.strip(), flags=re.I)
+    def key(value: str) -> str:
+        return name(value).casefold()
+    kinds = {'room': None, 'person': None, 'thing': None, 'man': 'person', 'woman': 'person',
+             'animal': 'person', 'container': 'thing', 'supporter': 'thing', 'door': 'thing',
+             'device': 'thing', 'vehicle': 'thing', 'backdrop': 'thing', 'region': None}
+    for statement, where in statements:
+        match = re.fullmatch(r'(?i)(?:a|an) (.+?) is a kind of (?:a |an )?(.+)', statement)
+        if match:
+            child, parent = map(key, match.groups())
+            if child in kinds and kinds[child] != parent:
+                issue('kind-conflict', statement, where)
+            else:
+                kinds[child] = parent
+    def category(kind: str) -> str | None:
+        seen = set()
+        while kind not in seen:
+            if kind in {'room', 'person', 'thing', 'region'}:
+                return kind
+            seen.add(kind)
+            parent = kinds.get(kind)
+            if parent is None:
+                break
+            kind = parent
+        return None
+
+    entities: dict[str, dict[str, Any]] = {}
+    properties = []
+    placements = []
+    directions = []
+    actions = []
+    scenes = []
+    scene_transitions = []
+    tests = []
+    start_room = None
+    player_name = None
+    door_sides = []
+    initial_assertions = []
+    metadata = dict(title or {})
+    kind_defaults = []
+    grammar = []
+    keyed_things = {key(m[1]) for statement, _ in statements
+                    if (m := re.fullmatch(r'(?i)(?:the )?thing-key of (.+?) is "[^"]+"', statement))}
+    for statement, where in statements:
+        if (maximum := re.fullmatch(r'(?i)the maximum score is (\d+)', statement)):
+            metadata['maximum_score'] = int(maximum[1])
+            continue
+        if (default := re.fullmatch(r'(?i)(?:a|an) (.+?) is usually (.+)', statement)):
+            kind_defaults.append({'kind': key(default[1]), 'state': key(default[2]), 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)the story (headline|genre|description) is "(.*)"', statement)
+        if match:
+            metadata[match[1].casefold()] = match[2]
+            continue
+        match = re.fullmatch(r'(?i)(?:the )?player is (?!in |a |an )(.+)', statement)
+        if match:
+            player_name = name(match[1])
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is (north|south|east|west|northeast|northwest|southeast|southwest|above|below|up|down)(?: of| from)? (.+?) and (north|south|east|west|northeast|northwest|southeast|southwest|above|below|up|down)(?: of| from)? (.+)', statement)
+        if match:
+            door_sides.append((*match.groups(), where))
+            continue
+        match = re.fullmatch(r'(?i)(.+?) are (animals|scenery) in (.+)', statement)
+        if match:
+            subject, kind, parent = match.groups()
+            cat = 'person' if kind.casefold() == 'animals' else 'thing'
+            entities[key(subject)] = {'name': name(subject), 'kind': kind.casefold(), 'category': cat,
+                                      'key': None, 'properties': {}, 'span': where}
+            placements.append((name(subject), 'in', name(parent), where))
+            continue
+        match = re.fullmatch(r'(?i)(.+?) are (in|on|carried by|worn by|part of) (.+)', statement)
+        if match and key(match[1]) in keyed_things:
+            subject, relation, parent = match.groups()
+            entities[key(subject)] = {'name': name(subject), 'kind': 'thing', 'category': 'thing',
+                                      'key': None, 'properties': {}, 'span': where}
+            placements.append((name(subject), relation.casefold(), name(parent), where))
+            continue
+        if re.fullmatch(r'(?i)(?:a|an) .+? is a kind of .+', statement):
+            continue
+        match = re.fullmatch(r'(?i)(?:the )?player is in (.+)', statement)
+        if match:
+            if start_room is not None and key(start_room['room']) != key(match[1]):
+                issue('conflicting-start', statement, where)
+            start_room = {'room': name(match[1]), 'span': where}
+            continue
+        match = re.fullmatch(r'(?i)understand ("[^"]+"(?:\s+or\s+"[^"]+")*) as (.+)', statement)
+        if match:
+            grammar.append({'patterns': re.findall(r'"([^"]+)"', match[1]), 'target': name(match[2]), 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is an? action (.+)', statement)
+        if match:
+            actions.append({'name': name(match[1]), 'definition': match[2], 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is an? (recurring )?scene', statement)
+        if match:
+            scenes.append({'name': name(match[1]), 'recurring': bool(match[2]), 'span': where})
+            continue
+        # Named endings and alternative transition syntax must not vanish
+        # from executable coverage just because the outline is provisional.
+        if re.fullmatch(r'(?i)(.+?) ends (?!when\b).+ when .+', statement):
+            issue('unsupported-scene-transition', statement, where)
+            continue
+        match = re.fullmatch(r'(?i)(.+?) (begins|ends) when (.+)', statement)
+        if match:
+            scene_transitions.append({'scene': name(match[1]), 'event': match[2].casefold(),
+                                      'condition': match[3], 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)test (.+?) with "(.*)"', statement)
+        if match:
+            tests.append({'name': match[1], 'commands': match[2], 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)(?:the )?([\w-]+(?: name)?) of (.+?) is (.+)', statement)
+        if match:
+            properties.append((match[1].casefold(), name(match[2]), match[3], where))
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is (north|south|east|west|northeast|northwest|southeast|southwest|above|below|up|down|inside|outside|in|out)(?: of| from)? (.+)', statement)
+        if match:
+            directions.append((name(match[1]), match[2].casefold(), name(match[3]), where))
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is an? (.+?)(?: (in|on|carried by|worn by|part of) (.+))?', statement)
+        if match:
+            subject, kind, relation, parent = match.groups()
+            if re.match(r'(?i)^(?:a|an|every|some|each)\s+', subject):
+                continue
+            kind = key(kind)
+            cat = category(kind)
+            if cat:
+                identity = key(subject)
+                if identity in entities:
+                    issue('duplicate-declaration', statement, where)
+                    continue
+                entities[identity] = {'name': name(subject), 'kind': kind, 'category': cat,
+                                      'key': None, 'properties': {}, 'span': where}
+                if relation:
+                    placements.append((name(subject), relation.casefold(), name(parent), where))
+                continue
+        match = re.fullmatch(r'(?i)(.+?) is (in|on|carried by|worn by|part of) (.+)', statement)
+        if match:
+            placements.append((name(match[1]), match[2].casefold(), name(match[3]), where))
+            continue
+        match = re.fullmatch(r'(?i)(.+?) is (canonical|inferred|lockable|locked|unlocked|open|closed|openable|fixed in place)(?: and (canonical|inferred|lockable|locked|unlocked|open|closed|openable|fixed in place))?', statement)
+        if match:
+            initial_assertions.append({'subject': name(match[1]), 'states': [v.casefold() for v in match.groups()[1:] if v], 'span': where})
+            continue
+        match = re.fullmatch(r'(?i)(.+?) unlocks (.+)', statement)
+        if match:
+            placements.append((name(match[1]), 'unlocks', name(match[2]), where))
+            continue
+        # Keep unsupported constructs as evidence rather than guessing. Shared
+        # kind/property declarations, grammar, rules and options are not errors.
+        if not re.match(r'(?i)^(use |understand |include |(?:a|an|the) .+ (?:has|can be|is usually) |the maximum score is )', statement):
+            issue('unresolved-declaration', statement, where)
+
+    # Second pass: resolve property assignments after all declarations exist.
+    # Stable keys are authored, globally unique, and never compiler object IDs.
+    seen_keys = {}
+    for prop, subject, raw, where in properties:
+        entity = entities.get(key(player_name if key(subject) == 'player' and player_name else subject))
+        if entity is None:
+            issue('unresolved-property-subject', subject, where)
+            continue
+        if prop in entity['properties']:
+            issue('duplicate-property', f'{subject}: {prop}', where)
+            continue
+        literal: Any = raw
+        if re.fullmatch(r'"[^"\n]*"', raw):
+            literal = raw[1:-1]
+        elif re.fullmatch(r'-?\d+', raw):
+            literal = int(raw)
+        entity['properties'][prop] = {'value': literal, 'span': where}
+        if prop in {'location-key', 'character-key', 'thing-key'}:
+            if not raw.startswith('"') or not raw.endswith('"') or not isinstance(literal, str) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', literal):
+                issue('invalid-key', f'{subject}: {literal}', where)
+                continue
+            if literal in seen_keys or entity['key'] is not None:
+                issue('duplicate-key', literal, where)
+                continue
+            seen_keys[literal] = subject
+            entity['key'] = literal
+    for entity in entities.values():
+        if entity['key'] is None:
+            issue('missing-key', entity['name'], entity['span'])
+    # Third pass: resolve references to stable identities, retaining diagnostics
+    # for incomplete or conflicting declarations.
+    edges = []
+    exit_targets: dict[tuple[str, str], str] = {}
+    for child, direction, parent, where in directions:
+        if not all(entities.get(key(n), {}).get('category') == 'room' for n in (child, parent)):
+            issue('unresolved-direction', f'{child} {direction} {parent}', where)
+            continue
+        normalized = {'above': 'up', 'below': 'down', 'inside': 'in', 'outside': 'out'}.get(direction, direction)
+        slot = (key(parent), normalized)
+        if slot in exit_targets:
+            issue('conflicting-exit' if exit_targets[slot] != key(child) else 'duplicate-exit',
+                  f'{parent} {normalized} {child}', where)
+            continue
+        exit_targets[slot] = key(child)
+        edges.append({'from': entities[key(parent)]['name'], 'to': entities[key(child)]['name'],
+                      'from_key': entities[key(parent)]['key'], 'to_key': entities[key(child)]['key'],
+                      'direction': normalized, 'basis': 'authored', 'span': where})
+    portals = []
+    opposites = {'north':'south', 'south':'north', 'east':'west', 'west':'east',
+                 'northeast':'southwest', 'southwest':'northeast', 'northwest':'southeast',
+                 'southeast':'northwest', 'up':'down', 'down':'up', 'above':'below', 'below':'above'}
+    for door, direction_a, room_a, direction_b, room_b, where in door_sides:
+        d, a, b = (entities.get(key(n)) for n in (door, room_a, room_b))
+        direction_a, direction_b = direction_a.casefold(), direction_b.casefold()
+        if not d or d['kind'] != 'door' or not a or not b or a['category'] != 'room' or b['category'] != 'room' or opposites.get(direction_a) != direction_b:
+            issue('unresolved-door', f'{door}: {room_a}, {room_b}', where)
+            continue
+        portals.append({'name': d['name'], 'key': d['key'], 'sides': [{'room': a['name'], 'room_key': a['key'], 'direction': direction_a}, {'room': b['name'], 'room_key': b['key'], 'direction': direction_b}], 'span': where})
+    relations = []
+    for subject, relation, parent, where in placements:
+        if player_name and key(parent) == 'player':
+            parent = player_name
+        if key(subject) not in entities or key(parent) not in entities:
+            issue('unresolved-placement', f'{subject} {relation} {parent}', where)
+            continue
+        relations.append({'from': entities[key(subject)]['name'], 'to': entities[key(parent)]['name'],
+                          'from_key': entities[key(subject)]['key'], 'to_key': entities[key(parent)]['key'],
+                          'relation': relation, 'basis': 'authored', 'span': where})
+    if start_room and entities.get(key(start_room['room']), {}).get('category') != 'room':
+        issue('unresolved-start', start_room['room'], start_room['span'])
+    return {'schema': 'cinterforge.inform7.source-outline.v1', 'evidence': 'provisional-authored-source',
+            'compiler_resolved': False, 'source_mode': 'generated' if generated else 'authored',
+            'source_editable': not generated, 'source_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(),
+            'entities': list(entities.values()), 'exits': edges, 'placements': relations, 'start': start_room,
+            'headings': headings, 'actions': actions, 'rules': rules, 'scenes': scenes, 'scene_transitions': scene_transitions, 'tests': tests,
+            'portals': portals, 'player': player_name, 'metadata': metadata, 'grammar': grammar,
+            'initial_assertions': initial_assertions, 'kind_defaults': kind_defaults, 'diagnostics': diagnostics}
+
+
+
+
+def inform7_world_index(html_text: str) -> dict[str, Any]:
+    """Read Inform 10.1's World index, not auto.inf, gameinfo.dbg or bytecode.
+
+    This is a reader for the pinned compiler's HTML output. It reports what the
+    index contains; callers must establish freshness separately. Repeated door
+    records are merged, and missing authored identities are never guessed.
+    """
+    import html
+
+    def plain(markup: str) -> str:
+        return ' '.join(html.unescape(re.sub(r'<[^>]*>', '', markup)).split())
+
+    records: dict[tuple[str, str], dict[str, Any]] = {}
+    diagnostics: list[dict[str, Any]] = []
+    current = None
+    for paragraph in re.finditer(r'<p\s+class="(tightin1|hangingin1)"[^>]*>(.*?)</p>', html_text, re.S | re.I):
+        style, markup = paragraph.groups()
+        value = plain(markup)
+        # A World-index object starts with a kind hierarchy followed by its
+        # bold canonical name. The following paragraphs are its properties.
+        header = re.fullmatch(r'(room|thing)(?:\s*>\s*[^>]+)*\s*>\s*(.+)', value)
+        if style == 'tightin1' and header and re.search(r'<b>.*?</b>\s*$', markup, re.S | re.I):
+            names = value.split(' > ')
+            if len(names) < 2:
+                current = None
+                continue
+            name = names[-1]
+            kinds = names[:-1]
+            category = 'room' if kinds[0] == 'room' else 'person' if 'person' in kinds else 'thing'
+            line = re.search(r'href="source:story\.ni#line(\d+)"', markup)
+            record_key = (category, name.casefold())
+            current = records.setdefault(record_key, {'name':name, 'category':category,
+                'kind':kinds[-1], 'kind_path':kinds, 'key':None, 'properties':{},
+                'source_line':int(line[1]) if line else None, 'exits':[]})
+            if current['kind_path'] != kinds:
+                diagnostics.append({'code':'index-kind-conflict','message':name})
+            continue
+        if current is None:
+            continue
+        if style == 'hangingin1':
+            prop = re.match(r'^([^:]+):\s*<span\s+class="indexdullblue"[^>]*>(.*?)</span>', markup, re.S | re.I)
+            if prop:
+                label, literal = plain(prop[1]), plain(prop[2])
+                if literal.startswith('"') and literal.endswith('"'):
+                    literal = literal[1:-1]
+                old = current['properties'].get(label)
+                if old is not None and old != literal:
+                    diagnostics.append({'code':'index-property-conflict','message':f'{current["name"]}: {label}'})
+                else:
+                    current['properties'][label] = literal
+        elif style == 'tightin1' and value.startswith('initial location:'):
+            location = value.removeprefix('initial location:').strip()
+            old = current.get('initial_location')
+            if old is not None and old != location:
+                diagnostics.append({'code':'index-location-conflict','message':current['name']})
+            else:
+                current['initial_location'] = location
+        elif style == 'tightin1' and current['category'] == 'room':
+            exit_match = re.fullmatch(r'(north|south|east|west|northeast|northwest|southeast|southwest|up|down|inside|outside|in|out) to (.+?)(?: via (.+))?', value, re.I)
+            if exit_match:
+                direction, target, portal = exit_match.groups()
+                edge = {'direction':{'inside':'in','outside':'out'}.get(direction.casefold(),direction.casefold()), 'target':target, 'portal':portal}
+                if edge not in current['exits']:
+                    current['exits'].append(edge)
+    for row in records.values():
+        prop = {'room':'location-key','person':'character-key','thing':'thing-key'}[row['category']]
+        literal = row['properties'].get(prop)
+        if isinstance(literal, str) and re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', literal):
+            row['key'] = literal
+    if not any(row['category'] == 'room' for row in records.values()):
+        raise ValueError('Inform World index contains no recognized room records')
+    return {'entities':list(records.values()), 'diagnostics':diagnostics,
+            'index_sha256':hashlib.sha256(html_text.encode('utf-8')).hexdigest()}
+
+
+def resolve_inform7_world_index(outline: dict[str, Any], index: dict[str, Any]) -> dict[str, Any]:
+    """Join compiler World records to source identities without object numbers.
+
+    The result is candidate evidence; only a successful fresh compiler run may
+    mark the world resolved. Source actions/rules/scenes remain source evidence.
+    """
+    from copy import deepcopy
+    result = deepcopy(outline)
+    diagnostics = list(index['diagnostics'])
+    keyed: dict[str, list[dict]] = {}
+    for row in index['entities']:
+        if row['key']:
+            keyed.setdefault(row['key'], []).append(row)
+    authored = {e['key']:e for e in outline['entities'] if e.get('key')}
+    if len(authored) != len(outline['entities']):
+        diagnostics.append({'code':'source-identity-incomplete','message':'Every authored entity must have a unique stable key'})
+    # The standard Inform player is an engine object, not an authored entity.
+    # Do not suppress a user-authored player with an explicit key.
+    unkeyed = [r for r in index['entities'] if not r['key'] and not
+               (r['category']=='person' and r['name'].casefold()=='yourself' and
+                not any(e['name'].casefold()=='yourself' for e in outline['entities']))]
+    for row in unkeyed:
+        diagnostics.append({'code':'compiler-missing-key','message':row['name']})
+    for key, rows in keyed.items():
+        if len(rows) != 1:
+            diagnostics.append({'code':'compiler-duplicate-key','message':key})
+        elif key not in authored:
+            diagnostics.append({'code':'compiler-only-key','message':key})
+    for entity in result['entities']:
+        matches = keyed.get(entity.get('key'), [])
+        if len(matches) != 1 or matches[0]['category'] != entity['category']:
+            diagnostics.append({'code':'compiler-identity-unresolved','message':entity['name']})
+            continue
+        entity['compiler'] = matches[0]
+    names: dict[str, list[dict]] = {}
+    for row in index['entities']:
+        if row['key'] and row['category'] == 'room':
+            names.setdefault(row['name'].casefold(), []).append(row)
+    exits = []
+    for row in index['entities']:
+        if row['category'] != 'room' or not row['key']:
+            continue
+        for edge in row['exits']:
+            targets = names.get(edge['target'].casefold(), [])
+            if len(targets) != 1:
+                diagnostics.append({'code':'compiler-exit-unresolved','message':f'{row["name"]} {edge["direction"]} {edge["target"]}'})
+                continue
+            exits.append({'from_key':row['key'],'to_key':targets[0]['key'],
+                          'from':row['name'],'to':targets[0]['name'],
+                          'direction':edge['direction'],'portal':edge['portal'],
+                          'basis':'inform-world-index'})
+    result['compiler_world'] = {'index_sha256':index['index_sha256'], 'entities':index['entities'],
+                                'exits':exits, 'diagnostics':diagnostics}
+    result['compiler_resolved'] = False
+    return result
+
+
+def reconcile_inform7_map(outline: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """Compare authored room identities with map.json, without changing either.
+
+    Compiler object numbers are opaque overlay keys, never source identities.
+    A missing match is provisional until compiler semantics are resolved.
+    """
+    rooms = overlay.get('rooms')
+    if not isinstance(rooms, dict):
+        raise ValueError('map.json rooms must be an object')
+    entities = [e for e in outline.get('entities', []) if e.get('category') == 'room']
+    by_key: dict[str, list] = {}
+    by_location: dict[str, list] = {}
+    by_name: dict[str, list] = {}
+    def label_key(value: str) -> str:
+        return ' '.join(value.casefold().replace('’', "'").replace('-', ' ').split())
+    for entity in entities:
+        printed = entity.get('properties', {}).get('printed name', {}).get('value')
+        for label in {entity['name'], printed or entity['name']}:
+            by_name.setdefault(label_key(label), [])
+            if entity not in by_name[label_key(label)]:
+                by_name[label_key(label)].append(entity)
+    composition = outline.get('composition') or {}
+    members = {row['alias']: row['story_id'] for row in composition.get('members', [])}
+    for e in entities:
+        if e.get('key'):
+            by_key.setdefault(e['key'], []).append(e)
+    for map_key, node in rooms.items():
+        if isinstance(node, dict) and isinstance(node.get('location_id'), str) and node['location_id']:
+            by_location.setdefault(node['location_id'], []).append(map_key)
+    conflicts = {d.get('message') for d in outline.get('diagnostics', []) if d.get('code') == 'duplicate-key'}
+    results = []
+    for map_key, node in rooms.items():
+        node = node if isinstance(node, dict) else {}
+        key = node.get('location_id')
+        key = key if isinstance(key, str) and key else None
+        candidates = by_key.get(key, [])
+        coord = node.get('localXYZ')
+        valid = isinstance(coord, list) and len(coord) == 3 and all(type(v) in (int, float) and math.isfinite(v) for v in coord)
+        member = members.get(node.get('game'))
+        if member or not key or key in conflicts or len(candidates) > 1 or len(by_location.get(key, [])) > 1:
+            status = 'ambiguous'
+        elif not candidates:
+            status = 'map-only' if outline.get('compiler_resolved') else 'unconfirmed-map-only'
+        else:
+            status = 'matched' if valid else 'unplaced'
+        row = {'status': status, 'location_id': key, 'map_key': map_key,
+               'name': node.get('name') or map_key, 'xyz': coord if valid else None,
+               'source': candidates[0] if len(candidates) == 1 and status != 'ambiguous' else None}
+        if member:
+            row['constituent_story_id'] = member
+            row['reason'] = 'constituent-semantic-output-required'
+        elif not key and isinstance(node.get('name'), str):
+            suggested = by_name.get(label_key(node['name']), [])
+            if len(suggested) == 1 and suggested[0].get('key') not in conflicts and suggested[0].get('key'):
+                row['suggested_location_id'] = suggested[0]['key']
+                row['reason'] = 'exact-name-suggestion-not-confirmed-identity'
+        results.append(row)
+    for e in entities:
+        key = e.get('key')
+        if not key or key not in by_location:
+            results.append({'status': 'unplaced' if key else 'ambiguous',
+                            'location_id': key, 'map_key': None, 'name': e['name'],
+                            'xyz': None, 'source': e})
+    return {'schema': 'cinterforge.inform7.map-reconciliation.v1',
+            'compiler_resolved': bool(outline.get('compiler_resolved')),
+            'source_mode': outline.get('source_mode', 'authored'),
+            'source_editable': outline.get('source_editable', True),
+            'coordinate_frame': 'project-local XYZ (excludes global scene group offsets)',
+            'composition': composition or None, 'nodes': results}
+
+
+def reconcile_inform7_inventory(outline: dict[str, Any], rows: list, category: str) -> dict[str, Any]:
+    """Compare existing authored entity catalogs by stable IDs only.
+
+    External-only merchandise is deliberately outside the Inform world. A
+    provisional outline cannot establish that a catalog record is obsolete.
+    """
+    if category not in {'room', 'person', 'thing'} or not isinstance(rows, list):
+        raise ValueError('Expected a room/person/thing catalog array')
+    entities = [e for e in outline.get('entities', []) if e.get('category') == category]
+    conflicts = {d.get('message') for d in outline.get('diagnostics', []) if d.get('code') == 'duplicate-key'}
+    by_key = {}
+    for entity in entities:
+        if entity.get('key'):
+            by_key.setdefault(entity['key'], []).append(entity)
+    catalog_keys = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get('id'), str) and row['id']:
+            catalog_keys[row['id']] = catalog_keys.get(row['id'], 0) + 1
+    results = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('Catalog entries must be objects')
+        key = row.get('id')
+        key = key if isinstance(key, str) and key else None
+        candidates = by_key.get(key, [])
+        if not key or re.fullmatch(r'(?i)object:\d+', key) or key in conflicts or catalog_keys[key] != 1 or len(candidates) > 1:
+            status = 'ambiguous'
+        elif row.get('runtime_representation') == 'external-only':
+            status = 'external-only' if not candidates else 'external-conflict'
+        elif candidates:
+            status = 'matched'
+        else:
+            status = 'catalog-only' if outline.get('compiler_resolved') else 'unconfirmed-catalog-only'
+        results.append({'id': key, 'name': row.get('name') or key or '(unnamed)', 'status': status})
+    for entity in entities:
+        key = entity.get('key')
+        if not key or key not in catalog_keys:
+            results.append({'id': key, 'name': entity['name'], 'status': 'story-only' if key else 'ambiguous',
+                            'source_line': entity.get('span', {}).get('line')})
+    counts = {}
+    for result in results:
+        status = result['status']
+        counts[status] = counts.get(status, 0) + 1
+    return {'counts': counts, 'issues': [r for r in results if r['status'] not in {'matched', 'external-only'}]}
 
 
 def _inform7_cinterforge_export_topology(source_root: Path, room_ids: set[str], graph_nodes: list[dict[str, Any]]) -> dict[str, Any]:

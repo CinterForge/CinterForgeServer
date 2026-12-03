@@ -1440,7 +1440,7 @@ class CITestRegressionWorld {
         try{
             const base=window.CIFPlayerRPG?.RuntimeBase?.();
             if(base){
-                const npcModule=await import(`${base}/Runtime/Engine/NPC/npc.js?cinterforge_regression=1`);
+                const npcModule=await (window.CINTERFORGE_IF_IMPORT_MODULE || (url => import(url)))(`${base}/Runtime/Engine/NPC/npc.js?cinterforge_regression=1`);
                 const body=cylinder('npc-editor-target',[npcPoint.x,npcPoint.y,npcPoint.z],2.0*B,.78*B,mats.plaster,{collide:false});
                 body.metadata={...(body.metadata||{}),regression:true,displayName:'Test NPC'};
                 const dummyHealth={health:60,maxHealth:60,isAlive:true,setMaxHealth(value){this.maxHealth=Math.max(1,Number(value)||1);

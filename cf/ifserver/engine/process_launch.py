@@ -239,7 +239,7 @@ def run_process(
     if (sys.platform.startswith("linux") and command
             and Path(command[0]).name == "inform7"
             and "-internal" in command and "-project" in command
-            and "-format=Inform6/16" in command
+            and any(flag in command for flag in ("-format=Inform6/16", "-format=Inform6/32"))
             and "-no-census-update" not in command):
         command.append("-no-census-update")
     return subprocess.run(command, **merged)

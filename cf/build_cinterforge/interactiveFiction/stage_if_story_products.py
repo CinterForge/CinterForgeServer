@@ -23,6 +23,13 @@ from cf.io.CinterIO import cinterforgeBuildsRootPath
 Z_SUFFIXES={f'.z{i}' for i in range(1,9)}|{'.zblorb','.zlb'}
 SOURCE_TREES=(('Runtime','Runtime'),('Style','Style'),('Media','Media'),('Authoring','Authoring'))
 ROOT_HTML=('ifplayer.html','ifeditor.html')
+PLAY_BOOTSTRAP='Runtime/Engine/Play/CIFPlayBootstrap.js'
+PLAY_FILE_RESOURCES='Runtime/Engine/Play/CIFPlayFileResources.js'
+PLAY_CATALOG='Runtime/projects.js'
+
+def _is_runtime_file(path:Path)->bool:
+    return path.is_file() and not any(part in {'.DS_Store','__MACOSX','__pycache__','Thumbs.db','desktop.ini'} or part.startswith('._') or part.endswith('.pyc') for part in path.parts)
+
 
 from cf.ifserver.engine.build_layout import if_browser_code_root
 
@@ -61,7 +68,7 @@ def _replace_generated_tree(staged:Path, destination:Path) -> None:
 
 def _copytree(src:Path,dst:Path):
     if not src.is_dir(): raise RuntimeError(f'Required IFPlayer source directory missing: {src}')
-    shutil.copytree(src,dst,ignore=shutil.ignore_patterns('__pycache__','*.pyc','.DS_Store'),dirs_exist_ok=True)
+    shutil.copytree(src,dst,ignore=shutil.ignore_patterns('__pycache__','*.pyc','.DS_Store','__MACOSX','._*','Thumbs.db','desktop.ini'),dirs_exist_ok=True)
 
 def _registry(server_root:Path):
     p=server_root/'cf/ifserver/data/story_registry.json'
@@ -97,6 +104,34 @@ def _effective_registry(server_root:Path, staging:Path):
             by_id[sid]=merged
     return list(by_id.values())
 
+# Only module source is transformed, never classic scripts or shared assets.
+# Stable bare names allow native ES module cycles and shared module identity to
+# survive opaque file:// origins without an HTTP server.
+def _standalone_module_sources(root:Path)->dict:
+    import posixpath
+    modules={}
+    declaration=re.compile(r'^\s*(?:import\s+(?!\()|export\s+)',re.M)
+    static_ref=re.compile(r"""(?m)(^\s*(?:import|export)\b[^;\n]*?\bfrom\s*|^\s*import\s*|\bimport\(\s*)(["'])(\.{1,2}/[^"']+)\2""")
+    candidates=[* (root/'Runtime/Engine').rglob('*.js'), * (root/'Runtime/Libs/ZMachine/dist').rglob('*.js'), root/'Runtime/Libs/HavokPhysics_wasm.js']
+    for path in sorted(set(candidates)):
+        if not _is_runtime_file(path) or path.name in {'CIFPlayFileResources.js','CIFPlayBootstrap.js'}: continue
+        source=path.read_text(encoding='utf-8')
+        if not declaration.search(source): continue
+        key=path.relative_to(root).as_posix()
+        def resolve(match):
+            target=posixpath.normpath(posixpath.join(posixpath.dirname(key),match.group(3)))
+            if not (root/target).is_file(): raise RuntimeError(f'Standalone module {key} references missing {target}')
+            return match.group(1)+match.group(2)+'cinterforge-play/'+target+match.group(2)
+        source=static_ref.sub(resolve,source)
+        source=source.replace('import.meta.url',f'new URL({json.dumps(key)}, document.baseURI).href')
+        modules[key]=base64.b64encode(source.encode('utf-8')).decode('ascii')
+    for key,encoded in modules.items():
+        text=base64.b64decode(encoded).decode('utf-8')
+        for target in re.findall(r'''["']cinterforge-play/([^"']+)["']''',text):
+            if target not in modules: raise RuntimeError(f'Standalone module {key} has no mapped dependency {target}')
+    return modules
+
+
 def _write_file_resource_bundle(root:Path, *, include_assets:bool=False):
     """Embed story-owned Player resources for direct file:// execution.
 
@@ -109,7 +144,7 @@ def _write_file_resource_bundle(root:Path, *, include_assets:bool=False):
     for top in (('Story','Assets') if include_assets else ('Story',)):
         owned=root/top
         if not owned.is_dir(): continue
-        for path in sorted(p for p in owned.rglob('*') if p.is_file()):
+        for path in sorted(p for p in owned.rglob('*') if _is_runtime_file(p)):
             rel=top+'/'+path.relative_to(owned).as_posix()
             resources[rel]=base64.b64encode(path.read_bytes()).decode('ascii')
 
@@ -121,7 +156,7 @@ def _write_file_resource_bundle(root:Path, *, include_assets:bool=False):
     settings_root=root/'Runtime'/'Engine'/'settings'
     if not settings_root.is_dir():
         raise RuntimeError(f'Standalone Player settings folder missing: {settings_root}')
-    for path in sorted(p for p in settings_root.rglob('*') if p.is_file()):
+    for path in sorted(p for p in settings_root.rglob('*') if _is_runtime_file(p)):
         rel='Runtime/Engine/settings/'+path.relative_to(settings_root).as_posix()
         resources[rel]=base64.b64encode(path.read_bytes()).decode('ascii')
     payload=json.dumps(resources,separators=(',',':'))
@@ -138,11 +173,13 @@ def _write_file_resource_bundle(root:Path, *, include_assets:bool=False):
         "window.CINTERFORGE_IF_FILE_RESOURCE_URL=function(key){ key=String(key||'').replace(/^\\/+/, ''); const b64=window.CINTERFORGE_IF_FILE_RESOURCES[key]; if(b64===undefined)return ''; window.CINTERFORGE_IF_FILE_RESOURCE_URLS=window.CINTERFORGE_IF_FILE_RESOURCE_URLS||{}; if(window.CINTERFORGE_IF_FILE_RESOURCE_URLS[key])return window.CINTERFORGE_IF_FILE_RESOURCE_URLS[key]; const bin=atob(b64),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i); const url=URL.createObjectURL(new Blob([bytes])); window.CINTERFORGE_IF_FILE_RESOURCE_URLS[key]=url; return url; };\n"
         "window.CINTERFORGE_IF_INSTALL_FILE_FETCH=function(){\n"
         " if(location.protocol!=='file:')return; const nativeFetch=window.fetch.bind(window);\n"
-        " window.fetch=async function(input,init){ const raw=typeof input==='string'?input:(input&&input.url)||''; let u; try{u=new URL(raw,document.baseURI);}catch(_){return nativeFetch(input,init); }\n"
+        " window.fetch=async function(input,init){ const raw=typeof input==='string'?input:input instanceof URL?input.href:(input&&input.url)||''; let u; try{u=new URL(raw,document.baseURI);}catch(_){return nativeFetch(input,init); }\n"
         "  if(u.protocol==='file:'){ const root=new URL('.',document.baseURI); let key=''; try{key=decodeURIComponent(u.pathname.slice(root.pathname.length)).replace(/^\\/+/, '');}catch(_){} const b64=window.CINTERFORGE_IF_FILE_RESOURCES[key]; if(b64!==undefined){const bin=atob(b64),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);return new Response(bytes,{status:200});}} return nativeFetch(input,init); };\n"
         "}; window.CINTERFORGE_IF_INSTALL_FILE_FETCH();\n"
     )
-    (root/'Runtime/Engine/ifplayer_file_resources.js').write_text(js,encoding='utf-8')
+    js += "window.CINTERFORGE_IF_FILE_MODULES="+json.dumps(_standalone_module_sources(root),separators=(',',':'))+";\n"
+    js += "window.CINTERFORGE_IF_INSTALL_FILE_MODULES=function(){\n if(location.protocol!=='file:')return;\n const modules=window.CINTERFORGE_IF_FILE_MODULES, imports={};\n for(const [key,bytes] of Object.entries(modules)) imports['cinterforge-play/'+key]='data:text/javascript;base64,'+bytes;\n const map=document.createElement('script'); map.type='importmap'; map.textContent=JSON.stringify({imports}); document.head.appendChild(map);\n window.CINTERFORGE_IF_IMPORT_MODULE=function(value){\n  const url=new URL(value,document.baseURI),root=new URL('.',document.baseURI);\n  if(url.protocol==='file:' && url.pathname.startsWith(root.pathname)){\n   const key=decodeURIComponent(url.pathname.slice(root.pathname.length));\n   if(!Object.prototype.hasOwnProperty.call(modules,key))return Promise.reject(new Error('Pack module unavailable: '+key));\n   return import('cinterforge-play/'+key);\n  }\n  return import(url.href);\n };\n}; window.CINTERFORGE_IF_INSTALL_FILE_MODULES();\n"
+    (root/PLAY_FILE_RESOURCES).write_text(js,encoding='utf-8')
     # Standalone Player must own the humanoid contract in the embedded file bundle;
     # otherwise OWB would escape the Pack as file:///Assets/... at runtime.
     humanoid_key='Assets/Default/humanoid_animation_manifest.json'
@@ -224,6 +261,11 @@ def _known_missing_asset_paths(value, out:set[str]|None=None)->set[str]:
     return out
 
 
+def _standalone_catalog()->bytes:
+    # Only the published Player needs this local script. Hosted authoring
+    # retains the server-generated full catalog. Standalone startup skips it.
+    return ('window.CINTERFORGE_IF_PROJECTS = '+json.dumps({'schema':'cinterforge.if.projects.v1','default':None,'projects':[]})+';\n').encode('utf-8')
+
 def _write_bootstrap(root:Path,row:dict,story_name:str,*,authoring:bool,asset_base_url:str,known_missing_asset_urls=None):
     alias=str(row.get('alias') or row['story_id']); title=str(row.get('title') or alias); primary=str(row.get('primary_agent') or 'Player')
     lines=[
@@ -248,7 +290,40 @@ def _write_bootstrap(root:Path,row:dict,story_name:str,*,authoring:bool,asset_ba
         "window.CINTERFORGE_IF_ZMACHINE_BASE_URL = './Runtime/Libs/ZMachine/dist/';",
     ]
     if authoring: lines.append("window.CINTERFORGE_IF_AUTHORING_BASE = window.location.origin;")
-    (root/'Runtime/Engine/ifplayer_bootstrap.js').write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    if not authoring:
+        (root/PLAY_CATALOG).write_bytes(_standalone_catalog())
+    (root/PLAY_BOOTSTRAP).write_text('\n'.join(lines)+'\n',encoding='utf-8')
+
+def _stage_source_story(repo: Path, product: Path, row: dict, project: Path, ifp: Path) -> None:
+    """Stage the exact Glulx reference and shared semantic outputs, not Z-code graphs."""
+    from cf.ifserver.data.project_source import verified_source_candidate, verify_source_story_product
+    identity = row.get('source_candidate')
+    if not isinstance(identity, str) or not re.fullmatch(r'[a-f0-9]{64}', identity):
+        raise RuntimeError(f"{project.name}: invalid source candidate identity")
+    candidate = cinterforgeBuildsRootPath(repo) / 'InteractiveFiction/Intermediates/SourceStoryCandidates' / project.name / identity
+    receipt = verified_source_candidate(project, candidate)
+    if row.get('runtime_format') != '.ulx' or row.get('sha256') != receipt['files']['reference.ulx']:
+        raise RuntimeError(f"{project.name}: source catalog/runtime mismatch")
+    story = product / 'Story'
+    story.mkdir(parents=True)
+    for name in ('candidate.json', *receipt['files']):
+        shutil.copy2(candidate / name, story / name)
+    if (project / 'Data').is_dir():
+        _copytree(project / 'Data', story / 'data')
+        # Only authored overlay copies are normalized. Never alter semantic or
+        # reference bytes, since they are bound to the compiler receipt.
+        for path in sorted((story / 'data').rglob('*.json')):
+            value = _portable_asset_references(json.loads(path.read_text(encoding='utf-8')))
+            path.write_text(json.dumps(value, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8')
+    (story / 'program.json').write_text(json.dumps({
+        'interpreter': 'glulxe', 'random_seed': 1, 'source_candidate': identity,
+        'verification': 'pending Test', 'commands': [], 'verified_flow': [],
+    }, indent=2) + '\n', encoding='utf-8')
+    (product / 'Media').mkdir()
+    shutil.copy2(ifp / 'Media/cinterforge-logo.png', product / 'Media/cinterforge-logo.png')
+    verify_source_story_product(story, identity=identity, project=project)
+    print(f'[if-product-stage] {project.name}: source-backed Story ready ({identity})', flush=True)
+
 
 def stage(repo_root:Path,target_story:str|None=None)->dict:
     repo=Path(repo_root).resolve(); staging=product_staging_root(repo); products=staging/'Products'
@@ -266,6 +341,10 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
         if len(rows)!=1: raise RuntimeError(f'Expected exactly one IF story for scoped stage {target_story!r}, found {len(rows)}')
     for row in rows:
         sid=str(row['story_id']); root=temp/sid
+        if row.get('source_candidate'):
+            from cf.ifserver.data.project_paths import project_root_for_story_id
+            _stage_source_story(repo, root, row, project_root_for_story_id(sid), ifp)
+            continue
         for source_name,destination_name in SOURCE_TREES: _copytree(ifp/source_name,root/destination_name)
         for name in ROOT_HTML:
             src=ifp/name
