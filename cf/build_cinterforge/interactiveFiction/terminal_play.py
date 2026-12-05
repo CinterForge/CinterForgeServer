@@ -87,9 +87,12 @@ def create_shell(shell, source, product, story, row):
         dest=shell/name; dest.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(origin,dest)
     # The authored project can customize its standalone presentation. Do not
     # edit generated Play/Style: Build replaces that output transactionally.
-    override=story.parent/CSS
+    project=story.parent.parent if story.name=='Intermediates' and story.parent.name=='Source' else story.parent
+    override=project/'Data/GameTheme/TerminalPlay.css'
+    if not override.is_file():
+        override=project/CSS
     if override.is_file():
-        if override.is_symlink() or not override.resolve().is_relative_to(story.parent.resolve()):
+        if override.is_symlink() or not override.resolve().is_relative_to(project.resolve()):
             raise RuntimeError(f'Unsafe project Play stylesheet: {override}')
         custom=override.read_text(encoding='utf-8')
         if re.search(r'</style',custom,re.I):
@@ -103,7 +106,7 @@ def create_shell(shell, source, product, story, row):
         receipt=verify_source_story_product(story,identity=row['source_candidate'])
         if receipt.get('story_id')!=row['story_id'] or binary.name!='reference.ulx':
             raise RuntimeError('Source-backed Story runtime identity mismatch')
-        runtime=cinterforgeBuildsRootPath()/'InteractiveFiction/Glulxe/Runtime'/glulxe.VERSION
+        runtime=glulxe.runtime_root(cinterforgeBuildsRootPath())
         members=glulxe.verify_local_runtime(runtime)
         destination=shell/'Runtime/Libs/Glulxe'
         destination.mkdir(parents=True)

@@ -89,7 +89,106 @@ def editable_dir(alias: str, story_id: str = "") -> Path | None:
     return Path(root).expanduser() / requested_story_id / "Data"
 
 
+CATALOG_FILES = {"rooms": "places.json", "objects": "things.json", "characters": "people.json"}
+
+
+def canonical_catalog_path(root: Path, kind: str) -> Path | None:
+    filename = CATALOG_FILES.get(kind)
+    path = Path(root) / filename if filename else None
+    return path if path is not None and path.is_file() else None
+
+
+def _canonical_catalog_dataset(root: Path, kind: str) -> dict[str, Any] | None:
+    path = canonical_catalog_path(root, kind)
+    if path is None:
+        return None
+    legacy = Path(root) / f"{kind}.json"
+    if legacy.exists():
+        raise ValueError(f"Multiple authored catalog candidates: {path}, {legacy}")
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError(f"Expected canonical catalog array: {path}")
+    world_path = Path(root) / "world.json"
+    world = json.loads(world_path.read_text(encoding="utf-8")) if world_path.exists() else {}
+    if not isinstance(world, dict) or not isinstance(world.get("legacy_catalog_metadata", {}), dict):
+        raise ValueError(f"Invalid catalog metadata: {world_path}")
+    metadata = world.get("legacy_catalog_metadata", {}).get(kind, {})
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Invalid catalog metadata for {kind}: {world_path}")
+    payload = {"schema": WORLD_DATA_SCHEMA, "story_id": Path(root).parent.name,
+               "story_alias": story_alias(Path(root).parent.name), "kind": kind,
+               "categories": [], **deepcopy(metadata), "records": {}}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            raise ValueError(f"Invalid canonical catalog entry: {path}")
+        stable = row["id"]
+        # Even the compatibility editor uses stable keys. Old compiled IDs are
+        # retained as provenance only, never matched against a regenerated graph.
+        if stable in seen:
+            raise ValueError(f"Duplicate canonical catalog entry: {path}: {stable}")
+        seen.add(stable)
+        payload["records"][stable] = dict(row)
+    return payload
+
+
+def write_catalog_dataset(root: Path, kind: str, payload: dict[str, Any]) -> str:
+    """Write legacy asset edits back to the one authored catalog, when migrated.
+
+    A bulk legacy graph save cannot drop canonical rows or invent numeric
+    identities. Existing fields remain intact unless explicitly edited.
+    """
+    root = Path(root)
+    path = canonical_catalog_path(root, kind)
+    if path is None:
+        return _write_world_data_json(root / f"{kind}.json", payload)
+    existing = _canonical_catalog_dataset(root, kind)
+    records = payload.get("records", {})
+    if not isinstance(records, dict):
+        raise ValueError(f"Invalid catalog records: {kind}")
+    updated = []
+    for stable, old in existing["records"].items():
+        incoming = records.get(stable, {})
+        if not isinstance(incoming, dict):
+            raise ValueError(f"Invalid catalog edit: {stable}")
+        if incoming.get("id", stable) != stable:
+            raise ValueError(f"Conflicting stable catalog identity: {stable}")
+        # Preserve the stable identity and the original opaque legacy binding.
+        row = {**old, **incoming, "id": stable}
+        if "legacy_id" in old:
+            row["legacy_id"] = old["legacy_id"]
+        updated.append(row)
+    # New entities must be authored in the canonical JSON, not inferred from
+    # compiled-object IDs supplied by an older graph editor.
+    known = set(existing["records"])
+    unknown = set(records) - known
+    if unknown:
+        raise ValueError(f"Unbound legacy catalog records; edit {path.name} directly: {sorted(unknown)}")
+    world_path = root / "world.json"
+    world = json.loads(world_path.read_text(encoding="utf-8")) if world_path.exists() else {}
+    if not isinstance(world, dict) or not isinstance(world.get("legacy_catalog_metadata", {}), dict):
+        raise ValueError(f"Invalid catalog metadata: {world_path}")
+    meta = world.setdefault("legacy_catalog_metadata", {})
+    entry = deepcopy(meta.get(kind, {}))
+    for key, value in payload.items():
+        if key not in {"records", "unassigned"}:
+            entry[key] = deepcopy(value)
+    # Retain any parked legacy metadata, without treating it as active entities.
+    if payload.get("unassigned"):
+        entry.setdefault("unassigned", {}).update(deepcopy(payload["unassigned"]))
+    meta[kind] = entry
+    _write_world_data_json(world_path, world)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("[\n" + ",\n".join("  " + json.dumps(row, ensure_ascii=False) for row in updated) + "\n]\n", encoding="utf-8")
+    tmp.replace(path)
+    return str(path)
+
+
 def _read(path: Path) -> dict[str, Any] | None:
+    if path.stem in CATALOG_FILES and path.suffix == ".json":
+        canonical = _canonical_catalog_dataset(path.parent, path.stem)
+        if canonical is not None:
+            return canonical
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else None
@@ -426,8 +525,9 @@ def normalize_with_authored(graph: dict[str, Any], *, write_canonical: bool = Fa
         if write_canonical:
             from .project_paths import project_root_for_story_id
             path = (project_root_for_story_id(story_id) / "Data" if story_id else canonical_dir(alias)) / f"{kind}.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n", encoding="utf-8")
+            if canonical_catalog_path(path.parent, kind) is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n", encoding="utf-8")
     return result
 
 
@@ -475,8 +575,7 @@ def save_editable_dataset(alias: str, kind: str, payload: dict[str, Any]) -> str
     working_root = editable_dir(alias)
     if working_root is None:
         raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
-    working_path = working_root / f"{kind}.json"
-    return _write_world_data_json(working_path, payload)
+    return write_catalog_dataset(working_root, kind, payload)
 
 
 def save_auxiliary(alias: str, name: str, payload: dict[str, Any]) -> str:
@@ -759,7 +858,8 @@ def reconcile_loaded_world_data_provenance(alias: str) -> dict[str, Any]:
         return {"story": alias, "total": 0, "known": 0, "recovered": 0, "unknown": 0, "changed_files": 0, "changed_paths": []}
 
     for source in sorted(root.rglob("*.json")):
-        payload = _read(source)
+        kind = next((k for k, name in CATALOG_FILES.items() if source.parent == root and source.name == name), None)
+        payload = _canonical_catalog_dataset(root, kind) if kind else _read(source)
         if payload is None:
             continue
         label = source.relative_to(root).as_posix()
@@ -1097,12 +1197,17 @@ def _write_record(alias: str, kind: str, node_id: str, mutate, *, story_id: str 
         raise FileNotFoundError(target)
     records = payload.get("records") if isinstance(payload.get("records"), dict) else {}
     record = records.get(node_id)
+    if not isinstance(record, dict) and canonical_catalog_path(editable, kind) is not None:
+        # Explicit legacy editor requests may resolve the exact retained old ID.
+        # Never use this alias during graph reconciliation or bulk writes.
+        aliases = [row for row in records.values() if isinstance(row, dict) and row.get("legacy_id") == node_id]
+        if len(aliases) == 1:
+            record = aliases[0]
     if not isinstance(record, dict):
         raise KeyError(f"Unknown IF {kind[:-1]} {node_id!r} for {alias}")
     mutate(record)
     payload["records"] = records
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_catalog_dataset(target.parent, kind, payload)
 
     # Saving authored WorldData is local-only. Do not register or publish a
     # collaboration change here; explicit Push/Sync owns local -> Cloudflare.
@@ -1211,10 +1316,9 @@ def migrate_terrain_categories(alias: str) -> dict[str, Any]:
     if not isinstance(payload,dict): return {}
     payload, changed=_classify_terrain_payload(payload)
     if changed:
-        path.write_text(json.dumps(payload,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+        write_catalog_dataset(path.parent, "objects", payload)
         root=editable_dir(alias)
-        if root:
-            root.mkdir(parents=True,exist_ok=True)
-            (root/"objects.json").write_text(json.dumps(payload,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+        if root and root != path.parent:
+            write_catalog_dataset(root, "objects", payload)
     return payload
 

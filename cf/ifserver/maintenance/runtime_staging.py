@@ -20,7 +20,9 @@ def if_root(repo: Path) -> Path:
     return cinterforgeBuildsRootPath(repo) / 'InteractiveFiction'
 
 def projects_root(repo: Path)->Path: return if_root(repo)/'Projects'
-def story_pack(repo: Path, story_id: str)->Path: return projects_root(repo)/story_id/'Play'
+def story_pack(repo: Path, story_id: str)->Path:
+    from cf.ifserver.data.project_paths import project_game_root
+    return project_game_root(projects_root(repo)/story_id)
 def runtime_root(repo: Path)->Path: return if_root(repo)/'Runtime'
 
 def _overlay(src:Path,dst:Path)->None:

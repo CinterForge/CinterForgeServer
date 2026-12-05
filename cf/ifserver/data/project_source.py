@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SOURCE_SUFFIXES = {".inf", ".ni", ".i7", ".zil"}
-GENERATED_SOURCE_COMPONENTS = {"cinterforgesource.inform"}
+GENERATED_SOURCE_COMPONENTS = {"cinterforgesource.inform", "intermediates"}
 
 
 def _is_generated_source_copy(path: Path, source_root: Path) -> bool:
@@ -184,7 +184,10 @@ def verify_inform7_candidate_source(project: Path, receipt: dict) -> None:
 
 
 def verified_source_candidate(project: Path, folder: Path) -> dict:
-    """Require a fresh, supported compiler-backed Build before staging it."""
+    """Require a fresh, intact compiler-backed Build before staging it.
+
+    Native execution coverage is independent of Glulx reference play.
+    """
     receipt = read_inform7_candidate_receipt(folder)
     verify_inform7_candidate_source(project, receipt)
     _verify_source_product_payload(folder, receipt)
@@ -199,11 +202,26 @@ def _verify_source_product_payload(folder: Path, receipt: dict) -> None:
     for name in receipt["files"]:
         read_inform7_candidate_member(folder, receipt, name)
     model = json.loads(read_inform7_candidate_member(folder, receipt, "native_game.json"))
+    # Existing sealed v1 products remain readable. Newly built semantic views
+    # form a complete projection of the same profile, never another authority.
+    from cf.ifserver.engine.story_bindings import generated_semantics
+    views = generated_semantics(model)
+    if set(views) & set(receipt['files']):
+        for name, expected in views.items():
+            if json.loads(read_inform7_candidate_member(folder, receipt, name)) != expected:
+                raise RuntimeError(f'Inconsistent generated semantic view: {name}')
     evidence = receipt.get("compiler_world", {})
-    if (not receipt.get("native_profile_supported") or model.get("diagnostics")
-            or model.get("source_sha256") != receipt.get("source_sha256")
-            or not evidence.get("fresh_translation") or not evidence.get("identity_resolved")):
-        raise RuntimeError(f"Unsupported or unresolved native semantics: {folder}")
+    if (model.get("source_sha256") != receipt.get("source_sha256")
+            or not evidence.get("fresh_translation")
+            or type(evidence.get("identity_resolved")) is not bool):
+        raise RuntimeError(f"Invalid compiler-backed semantic provenance: {folder}")
+    # Native execution coverage is not reference Game/Site integrity.
+    # Keep the diagnostic evidence intact; reject inconsistent claims.
+    diagnostics = model.get("diagnostics")
+    if (not isinstance(diagnostics, list)
+            or receipt.get("native_diagnostics") != diagnostics
+            or receipt.get("native_profile_supported") is not (not diagnostics)):
+        raise RuntimeError(f"Inconsistent native coverage evidence: {folder}")
 
 
 def verify_source_story_product(story: Path, *, identity: str, project: Path | None = None) -> dict:
@@ -271,6 +289,7 @@ def _last_matching_semantic_candidate(project: Path) -> tuple[dict | None, str]:
 def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
     """Reconcile the authored map overlay with source-only room declarations."""
     from cf.ifserver.engine.source_topology import reconcile_inform7_map, reconcile_inform7_inventory
+    from cf.ifserver.engine.story_bindings import catalog_identity
 
     project = Path(project).resolve()
     build_evidence = None
@@ -321,6 +340,10 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
             if isinstance(payload, dict) and isinstance(payload.get('records'), dict):
                 # Retain the original record IDs as opaque overlay references.
                 payload = list(payload['records'].values())
+            if isinstance(payload, list) and catalog.stem == legacy:
+                # Reconcile a transient stable-ID projection. Original records,
+                # asset references and legacy object keys remain authored.
+                payload = [dict(row, id=catalog_identity(row, legacy)) if isinstance(row, dict) else row for row in payload]
             catalogs[name] = reconcile_inform7_inventory(outline, payload, category)
             catalogs[name]['catalog_entry'] = catalog.relative_to(project).as_posix()
         except (ValueError, TypeError) as error:

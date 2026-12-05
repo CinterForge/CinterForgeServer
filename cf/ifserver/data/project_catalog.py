@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json, shutil
 from pathlib import Path
+from .project_paths import project_semantic_root, project_game_root
 
 EXCLUDED_PROJECTS: set[str] = set()
 
@@ -49,7 +50,7 @@ def _project_type(project: Path) -> str:
 def _has_editor_launch_runtime(project: Path) -> bool:
     if _project_type(project) == "Series":
         return True
-    for runtime_root in (project / "Story", project / "Source" / "Release"):
+    for runtime_root in (project_semantic_root(project), project / "Source" / "Release"):
         if runtime_root.is_dir() and any(
             candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() in {".zblorb", ".ulx"})
             for candidate in runtime_root.rglob("*")
@@ -171,12 +172,12 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
     for project in sorted(story_root.glob('STORY-*'), key=lambda p: p.name.casefold()):
         if not project.is_dir() or project.name in EXCLUDED_PROJECTS:
             continue
-        play = project / 'Play'
+        play = project_game_root(project)
         if str(mode).casefold() == "editor":
             if not _has_supported_editor_source(project, root):
                 continue
         elif str(mode).casefold() == "player":
-            runtime_roots = (project / "Story", project / "Source" / "Release")
+            runtime_roots = (project_semantic_root(project), project / "Source" / "Release")
             runnable = any(
                 candidate.is_file() and (candidate.suffix.casefold() in {f".z{i}" for i in range(1, 9)} or candidate.suffix.casefold() in {".zblorb", ".ulx"})
                 for runtime_root in runtime_roots if runtime_root.is_dir()
@@ -192,7 +193,7 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
         project_files=[]
         play_files=[]
         if include_files:
-            for top in ('Source','Data','Story'):
+            for top in ('Source','Data','Site') if project_semantic_root(project).name=='Intermediates' else ('Source','Data','Story'):
                 base=project/top
                 if base.is_dir():
                     project_files.extend(
@@ -225,9 +226,9 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
             'project_type': project_type,
             'story_ids': story_ids,
             'project': project.name,
-            'play': f'{project.name}/Play',
+            'play': f'{project.name}/{play.name}',
             'has_play': (play/'index.html').is_file(),
-            'has_project': all((project/name).is_dir() for name in ('Source','Data','Story')),
+            'has_project': (project/'Source').is_dir() and (project/'Data').is_dir() and project_semantic_root(project).is_dir(),
             'thumbnail': thumb_rel,
             'files': project_files,
             'play_files': play_files,
@@ -245,7 +246,7 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
         (story_root/'projects.js').write_text(js_text,encoding='utf-8')
         # Published Play snapshots can open directly under file://.
         for row in projects:
-            game_story=story_root/row['project']/'Play'/'Story'
+            game_story=project_game_root(story_root/row['project'])/'Story'
             if game_story.is_dir():
                 (game_story/'projects.json').write_text(json_text,encoding='utf-8')
                 (game_story/'projects.js').write_text(js_text,encoding='utf-8')
@@ -266,7 +267,7 @@ def publish_play_snapshot(product: Path, project: Path) -> Path:
     missing=[path.name for path in required if not path.exists()]
     if missing:
         raise RuntimeError(f'Cannot publish incomplete IF Game product {product}: missing {missing}')
-    destination=project/'Play'; temp=project/'Play.tmp'
+    destination=project_game_root(project); temp=project/(destination.name+'.tmp')
     if temp.exists(): shutil.rmtree(temp)
     temp.mkdir(parents=True)
     shutil.copy2(product/'ifplayer.html',temp/'index.html')

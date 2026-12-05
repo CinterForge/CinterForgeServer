@@ -9,7 +9,7 @@ from pathlib import Path
 _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parents[3]
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
-import argparse,base64,fnmatch,hashlib,json,shutil,stat,sys,tarfile,re,os,time
+import argparse,base64,fnmatch,hashlib,json,shutil,stat,sys,tarfile,re,os,time,tempfile
 from pathlib import Path
 SERVER_ROOT=Path(__file__).resolve().parent.parents[2]
 if str(SERVER_ROOT) not in sys.path: sys.path.insert(0,str(SERVER_ROOT))
@@ -18,7 +18,7 @@ SCHEMA='cinterforge.if.packs.v4'
 PLAY_DIRS=('Runtime','Story','Style','Media')
 STARTER_DIRS=('Runtime','Style','Media','Authoring')
 STARTER_IGNORE=('__pycache__','*.pyc','.DS_Store','__MACOSX','._*','Thumbs.db','desktop.ini')
-from cf.build_cinterforge.interactiveFiction.stage_if_story_products import PLAY_BOOTSTRAP, PLAY_FILE_RESOURCES, PLAY_CATALOG, _is_runtime_file, _standalone_catalog, _standalone_module_sources
+from cf.build_cinterforge.interactiveFiction.stage_if_story_products import PLAY_BOOTSTRAP, PLAY_FILE_RESOURCES, PLAY_CATALOG, _is_runtime_file, _standalone_catalog, _standalone_module_sources, SITE_BUILD_DIRECTORY, site_build_workspace
 
 
 from cf.ifserver.engine.build_layout import if_browser_code_root
@@ -58,6 +58,14 @@ def _replace_directory(staged:Path,destination:Path)->None:
     replacement, then remove the detached old tree.  A cleanup failure remains loud.
     """
     destination.parent.mkdir(parents=True,exist_ok=True)
+    if staged.stat().st_dev != destination.parent.stat().st_dev:
+        # Copy to the destination filesystem before the atomic publication.
+        # The original, verified candidate remains available if copying fails.
+        with tempfile.TemporaryDirectory(prefix='_cf_pack_', dir=destination.parent) as scratch:
+            local = Path(scratch) / 'candidate'
+            shutil.copytree(staged, local, ignore=shutil.ignore_patterns(*STARTER_IGNORE))
+            _replace_directory(local, destination)
+        return
     retired=_unique_sibling(destination,'retired')
     if destination.exists():
         destination.rename(retired)
@@ -69,6 +77,45 @@ def _replace_directory(staged:Path,destination:Path)->None:
         raise
     if retired.exists():
         _rmtree_strict(retired)
+
+def _attach_site_game(project:Path, game:Path, sid:str)->None:
+    """Publish the exact validated portable Game closure inside the public Site."""
+    site=project/'Site'
+    play=site/'play.html'
+    manifest=site/'site-manifest.json'
+    if site.is_symlink() or not play.is_file() or not manifest.is_file():
+        raise RuntimeError(f'{sid}: generated Site play page missing')
+    _validate_pack(game,sid)
+    value=json.loads(manifest.read_text(encoding='utf-8'))
+    receipt=json.loads((game/'Story/candidate.json').read_text(encoding='utf-8'))
+    if receipt.get('source_sha256') != value.get('source_sha256'):
+        raise RuntimeError(f'{sid}: Site and Game source mismatch')
+    destination=site/'Game'
+    if destination.is_symlink():
+        raise PermissionError('Site Game output cannot be a symbolic link')
+    with site_build_workspace(project) as scratch:
+        staged = scratch / 'Game'
+        retired = scratch / 'previous-Game'
+        shutil.copytree(game, staged, ignore=shutil.ignore_patterns(*STARTER_IGNORE))
+        _validate_pack(staged, sid)
+        if destination.exists():
+            destination.rename(retired)
+        try:
+            staged.rename(destination)
+        except BaseException:
+            if retired.exists() and not destination.exists():
+                retired.rename(destination)
+            raise
+    text=play.read_text(encoding='utf-8')
+    pending='    <p data-game-pending>Game will be available after the playable pack is built.</p>'
+    frame='    <iframe class="game-frame" title="Playable story" src="Game/index.html"></iframe>'
+    if pending in text:
+        play.write_text(text.replace(pending,frame),encoding='utf-8')
+    elif frame not in text:
+        raise RuntimeError(f'{sid}: unexpected generated Site play page')
+    value['game_entry']='Game/index.html'
+    manifest.write_text(json.dumps(value,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+
 
 def _registry(repo:Path):
     p=repo/'CinterForgeServer/cf/ifserver/data/story_registry.json'; data=json.loads(p.read_text())
@@ -445,11 +492,13 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
             else:
                 _validate_product(product,sid)
             # Project Story is authoritative; staging provides the player shell.
-            project_story=projects_root(repo)/sid/'Story'
+            from cf.ifserver.data.project_paths import project_semantic_root, project_game_root
+            project=projects_root(repo)/sid
+            project_story=project_semantic_root(project, source_backed=bool(row.get('source_candidate')))
             if not project_story.is_dir():
                 raise RuntimeError(f'{sid}: successful Project Story is missing: {project_story}')
             pack=temp/sid
-            destination=story_play_root(repo,sid)
+            destination=project_game_root(project, source_backed=bool(row.get('source_candidate')))
             from cf.build_cinterforge.interactiveFiction import terminal_play
             shell=temp/(sid+'-TerminalShell')
             terminal_play.create_shell(shell,ifp,product,project_story,row)
@@ -460,7 +509,7 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
             generated={'manifest.json':manifest.encode('utf-8')}
             if _assemble(f'{index}/{len(rows)} {sid}',pack,destination,
                          {name:project_story if name=='Story' else shell/name for name in PLAY_DIRS},
-                         {'index.html':shell/'index.html'},hashes,generated=generated,ignore=STARTER_IGNORE,
+                         {'index.html':shell/'index.html'},hashes,generated=generated,ignore=STARTER_IGNORE+('Validation',SITE_BUILD_DIRECTORY),
                          validate=lambda path:terminal_play.validate(path,sid)):
                 replacements.append((pack,destination)); rebuilt+=1
             else:
@@ -472,6 +521,28 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
             _replace_directory(staged,destination)
             hashes.relocate(staged,destination)
         hashes.save()
+        for sid in stories:
+            if not rows_by_id[sid].get('source_candidate'):
+                continue
+            project = projects_root(repo)/sid
+            if not (project/'Site/index.html').is_file():
+                raise RuntimeError(f'{sid}: generated Site missing; run Story stage')
+            _attach_site_game(project, project/'Game', sid)
+            # Only remove recognized generated legacy outputs. Unknown directories
+            # may contain older authored content; report rather than delete them.
+            for name, marker in (('Story','candidate.json'), ('Play','manifest.json')):
+                old = project/name
+                if old.is_dir() and not old.is_symlink() and (old/marker).is_file():
+                    try:
+                        value = json.loads((old/marker).read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        continue
+                    schema = ('cinterforge.inform7.build-candidate.v1' if name=='Story' else SCHEMA)
+                    if value.get('schema')==schema and value.get('story_id')==sid:
+                        _rmtree_strict(old)
+                        _progress(f'{sid}: retired generated legacy {name}')
+                if old.exists():
+                    _progress(f'{sid}: retained unrecognized legacy {name}; inspect before removing')
     finally:
         _rmtree_strict(temp)
     _progress(f'Complete: {rebuilt} rebuilt, {reused} reused (including Starter Pack when selected)')
@@ -488,7 +559,8 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
 def archive_packs(repo_root:Path,archive_root:Path):
     projects=projects_root(repo_root); out=Path(archive_root).resolve(); out.mkdir(parents=True,exist_ok=True); result=[]
     for project in sorted((p for p in projects.glob('STORY-*') if p.is_dir()),key=lambda p:p.name.casefold()):
-        pack=project/'Play'
+        from cf.ifserver.data.project_paths import project_game_root
+        pack=project_game_root(project)
         if not pack.is_dir(): continue
         safe=re.sub(r'[^A-Za-z0-9._-]+','-',project.name).strip('-'); archive=out/f'{safe}.tar.gz'
         with tarfile.open(archive,'w:gz') as tf: tf.add(pack,arcname=project.name)

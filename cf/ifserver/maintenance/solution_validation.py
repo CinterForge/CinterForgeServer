@@ -142,7 +142,8 @@ def _replay_cache_root(repo_root: Path) -> Path:
 
 
 def _project_validation_root(repo_root: Path, story_id: str) -> Path:
-    return builds_root(repo_root) / "InteractiveFiction" / "Projects" / story_id / "Validation"
+    from cf.ifserver.data.project_paths import project_validation_root
+    return project_validation_root(builds_root(repo_root) / "InteractiveFiction" / "Projects" / story_id)
 
 
 def _cached_validation(repo_root: Path, output_root: Path, target: SolutionTarget) -> tuple[dict[str, Any] | None, dict[str, str], Path | None]:

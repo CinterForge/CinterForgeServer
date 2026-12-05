@@ -14,7 +14,8 @@ from pathlib import Path
 _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parents[3]
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
-import argparse,base64,json,os,re,shutil,sys,time
+import argparse,base64,json,os,re,shutil,sys,time,tempfile
+from contextlib import contextmanager
 from pathlib import Path
 SERVER_ROOT=Path(__file__).resolve().parent.parents[2]
 if str(SERVER_ROOT) not in sys.path: sys.path.insert(0,str(SERVER_ROOT))
@@ -47,11 +48,39 @@ def _remove_tree_retry(path:Path, *, attempts:int=8, delay:float=0.05) -> bool:
             time.sleep(delay * (attempt + 1))
     return not path.exists()
 
+SITE_BUILD_DIRECTORY = 'SiteBuild'
+
+@contextmanager
+def site_build_workspace(project: Path):
+    """Keep disposable Site generation and retirement under visible Intermediates."""
+    project = Path(project).resolve()
+    root = project / 'Source' / 'Intermediates' / SITE_BUILD_DIRECTORY
+    for path in (root.parent.parent, root.parent, root):
+        if path.is_symlink():
+            raise PermissionError(f'Unsafe Site build directory: {path}')
+    root.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix='Site-build-', dir=root))
+    try:
+        yield scratch
+    finally:
+        # A late Finder metadata write must not turn a successful publication
+        # into a failed Build. A retained workspace is never a game input.
+        if not _remove_tree_retry(scratch):
+            print(f'[if-product-stage] WARNING: retained Site build scratch: {scratch}', file=sys.stderr)
+
 def _replace_generated_tree(staged:Path, destination:Path) -> None:
     """Atomically publish a freshly staged tree without deleting the live tree in place."""
     if not staged.is_dir():
         raise RuntimeError(f'Generated staging tree missing: {staged}')
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # The selected Projects folder may be on a different filesystem from
+    # the compiler's working storage. Stage locally before retiring outputs.
+    if staged.stat().st_dev != destination.parent.stat().st_dev:
+        with tempfile.TemporaryDirectory(prefix='_cf_stage_', dir=destination.parent) as scratch:
+            local = Path(scratch) / 'candidate'
+            _copytree(staged, local)
+            _replace_generated_tree(local, destination)
+        return
     retired=destination.parent/f'_cf_r_{os.getpid():x}'
     if retired.exists() and not _remove_tree_retry(retired):
         raise RuntimeError(f'Unable to clear prior retired generated tree: {retired}')
@@ -418,7 +447,8 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
         z=[p for p in story_dir.iterdir() if p.is_file() and p.suffix.lower() in Z_SUFFIXES] if story_dir.is_dir() else []
         if len(z)!=1: raise RuntimeError(f'{sid}: expected exactly one staged Z-machine story, found {len(z)}')
         story_name=f'story{z[0].suffix.lower()}'; shutil.copy2(z[0],story/story_name)
-        replay=cinterforgeBuildsRootPath(repo)/'InteractiveFiction'/'Projects'/sid/'Validation'/'Solution'/'verified_replay.jsonl'; commands=[]; verified=[]
+        from cf.ifserver.data.project_paths import project_validation_root
+        replay=project_validation_root(project_root_for_story_id(sid))/'Solution'/'verified_replay.jsonl'; commands=[]; verified=[]
         if replay.is_file():
             from cf.ifserver.maintenance.solution_validation import baseline_program_from_verified_replay,literal_program_from_verified_replay
             commands=baseline_program_from_verified_replay(replay); verified=literal_program_from_verified_replay(replay)
@@ -497,15 +527,33 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
     # publish the exact generated Story closure into each Project/Story so the
     # working project contains Source + authored Data + current generated Story.
     # Packs remain downstream generated products and never outrank this Project.
-    from cf.ifserver.data.project_paths import project_root_for_story_id
+    from cf.ifserver.data.project_paths import project_root_for_story_id, project_semantic_root
     for row in rows:
         sid = str(row['story_id'])
         generated_story = products / sid / 'Story'
         if not generated_story.is_dir():
             raise RuntimeError(f'{sid}: staged Story closure missing after successful build: {generated_story}')
-        project_story = project_root_for_story_id(sid) / 'Story'
+        project = project_root_for_story_id(sid)
+        source_backed = bool(row.get('source_candidate'))
+        project_story = project_semantic_root(project, source_backed=source_backed)
+        if source_backed:
+            # Validation is generated evidence, not a sealed candidate member.
+            # Preserve the independent Test receipts across atomic restaging.
+            prior = project_story / 'Validation'
+            current_evidence = prior / row['source_candidate']
+            if current_evidence.is_dir():
+                _copytree(current_evidence, generated_story / 'Validation' / current_evidence.name)
         _replace_generated_tree(generated_story, project_story)
-        print(f'[if-product-stage] {sid}: Project Story updated {project_story}', flush=True)
+        print(f'[if-product-stage] {sid}: Project semantics updated {project_story}', flush=True)
+        if source_backed:
+            from cf.ifserver.data.project_source import verify_source_story_product, read_inform7_candidate_member
+            from cf.ifserver.engine.visualization import build_source_story_site
+            from cf.ifserver.assets.asset_management import assets_root
+            receipt = verify_source_story_product(project_story, identity=row['source_candidate'], project=project)
+            semantic = json.loads(read_inform7_candidate_member(project_story, receipt, 'semantic.json'))
+            profile = json.loads(read_inform7_candidate_member(project_story, receipt, 'native_game.json'))
+            result = build_source_story_site(project, semantic, profile, assets_root=assets_root())
+            print('[if-product-stage] SITE ' + json.dumps(result, ensure_ascii=False), flush=True)
     return {'products_root':str(products),'stories':len(rows),'target_story':str(rows[0]['story_id']) if target else None,'layout':['ifplayer.html','ifeditor.html',*(destination for _,destination in SOURCE_TREES),'Story'],'project_story_snapshots':True}
 
 def main(argv=None):

@@ -3973,9 +3973,9 @@ def render_graphviz(dot_text: str, output_base: Path, *, canonical_layout: bool 
 def source_story_website_preview(project: Path, semantic: dict[str, Any], profile: dict[str, Any]) -> dict[str, bytes]:
     """Render the shared candidate, never a second Inform parser or a public site.
 
-    A flat authoring preview is intentionally part of the immutable candidate.
-    Preserve existing authored site/media and use its CSS when available. The
-    production website generator can later stage these same semantic sections.
+    A sectioned private authoring directory is part of the immutable candidate.
+    Preserve existing authored site/media and link to that site when staged.
+    This is not the public Website/Publish pipeline.
     """
     from html import escape
 
@@ -4011,9 +4011,9 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
         return escape(str(value if value is not None else ''), quote=True)
 
     def article(name, description='', details=''):
-        return (f'<article class="school-card"><h3>{text(name)}</h3>'
+        return (f'<article class="school-card"><details><summary><strong>{text(name)}</strong></summary>'
                 + (f'<p>{text(description)}</p>' if description else '')
-                + (f'<pre>{text(details)}</pre>' if details else '') + '</article>')
+                + (f'<pre>{text(details)}</pre>' if details else '') + '</details></article>')
 
     sections = {}
     for name, category, old_name in [('people','person','characters'), ('places','room','rooms'), ('things','thing','objects')]:
@@ -4031,7 +4031,8 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
         for item in catalog:
             if not isinstance(item, dict) or not isinstance(item.get('id'), str):
                 continue
-            ident = item['id']
+            from .story_bindings import catalog_identity
+            ident = catalog_identity(item, files[0].stem if files else name)
             if ident in records:
                 raise ValueError(f'Duplicate website catalog identity: {ident}')
             records[ident] = item
@@ -4061,10 +4062,20 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
     # Include only sections requested for this private preview; absence of
     # visibility configuration does not confer permission to publish spoilers.
     visible = {k:v for k,v in sections.items() if visibility.get(k, True)}
-    nav = ''.join(f'<a href="#{k}">{text(labels.get(k,k.title()))}</a>' for k in visible)
-    content = ''.join(f'<section id="{k}"><h2>{text(labels.get(k,k.title()))} · {len(rows)}</h2>'
+    nav = '<a href="#home">Home</a>' + ''.join(f'<a href="#{k}">{text(labels.get(k,k.title()))}</a>' for k in visible)
+    authored_site = data / 'craftu/index.html'
+    site_link = ('<p><a href="data/craftu/index.html">Open the authored CraftMaster University website</a></p>'
+                 if authored_site.is_file() and authored_site.resolve().is_relative_to(data.resolve()) else '')
+    content = ''.join(f'<section id="{k}" class="cf-site-section" hidden><h2>{text(labels.get(k,k.title()))} · {len(rows)}</h2>'
+                      + '<label>Search <input type="search" data-directory-search></label>'
                       + ('<div class="schoolgrid">' + ''.join(rows) + '</div>' if rows else '<p>No declarations.</p>')
                       + '</section>' for k,rows in visible.items())
+    navigation_script = """<script>(function(){
+const sections=[...document.querySelectorAll('.cf-site-section')], links=[...document.querySelectorAll('.topnav a')];
+function display(){const id=location.hash.slice(1), section=sections.find(s=>s.id===id)||sections[0];
+sections.forEach(s=>s.hidden=s!==section);links.forEach(a=>{if(a.hash==='#'+section.id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});window.scrollTo(0,0);}
+for(const input of document.querySelectorAll('[data-directory-search]'))input.addEventListener('input',()=>{const q=input.value.trim().toLowerCase();for(const card of input.closest('section').querySelectorAll('article'))card.hidden=!card.textContent.toLowerCase().includes(q);});
+window.addEventListener('hashchange',display);display();})();</script>"""
     html = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="robots" content="noindex,nofollow">'
@@ -4072,10 +4083,870 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
             f'<header><div class="masthead"><span class="brand">{text(title)}<small>{text(subtitle)}</small></span></div>'
             f'<nav class="topnav" aria-label="Sections">{nav}</nav></header><main>'
             '<p class="eyebrow">Private authoring preview · not a published website</p>'
-            f'<h1>{text(home.get("heading") or title)}</h1><p class="lead">{text(home.get("description") or semantic["metadata"].get("description") or "")}</p>'
-            f'{content}</main><footer>Source {text(semantic["source_sha256"])} · Experimental semantic candidate</footer></body></html>')
+            f'<section class="cf-site-section" id="home"><h1>{text(home.get("heading") or title)}</h1><p class="lead">{text(home.get("description") or semantic["metadata"].get("description") or "")}</p>{site_link}</section>'
+            f'{content}</main><footer>Source {text(semantic["source_sha256"])} · Experimental semantic candidate</footer>{navigation_script}</body></html>')
     theme_paths = [data / 'WebsiteTheme/style.css', data / 'craftu/style.css']
     theme = next((p for p in theme_paths if p.is_file()), None)
     css = read(theme) if theme else b'body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#243640;background:#f7f8f7}header{background:#243640;color:white;padding:1rem}header a{color:white;margin-right:1rem}main,footer,.masthead,.topnav{max-width:70rem;margin:auto;padding:1rem}section{margin:2rem 0}.schoolgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem}.school-card{background:white;border:1px solid #d5d9dc;padding:1rem}small{display:block}'
-    css += b'\npre{white-space:pre-wrap;overflow-wrap:anywhere}footer{overflow-wrap:anywhere}\n'
+    css += b'\n[hidden]{display:none!important}pre{white-space:pre-wrap;overflow-wrap:anywhere}footer{overflow-wrap:anywhere}.topnav a[aria-current=page]{font-weight:bold;text-decoration:underline}.school-card summary{cursor:pointer}.cf-site-section input{font:inherit;max-width:100%;margin-bottom:1rem}\n'
     return {'website.html':html.encode('utf-8'), 'website.css':css}
+
+
+def build_source_story_site(project: Path, semantic: dict[str, Any], profile: dict[str, Any],
+                            *, assets_root: Path | None = None) -> dict[str, Any]:
+    """Generate the portable public presentation from the verified Build model.
+
+    The caller verifies the sealed semantic candidate. This is a separate
+    generated product, not a change to the candidate or playable closure.
+    Only stable IDs join authored catalogs; absent resources are diagnostics.
+    """
+    from html import escape
+    from urllib.parse import quote, urlsplit
+    import base64
+    from cf.build_cinterforge.interactiveFiction.stage_if_story_products import site_build_workspace
+    import textwrap
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+    project = Path(project).resolve()
+    data = project / 'Data'
+    if not data.is_dir() or not data.resolve().is_relative_to(project):
+        raise ValueError('Missing or unsafe authored Data directory')
+    if semantic['source_sha256'] != profile['source_sha256']:
+        raise ValueError('Website semantic/native source mismatch')
+    config_path = data / 'website.json'
+    if config_path.is_file() and not config_path.resolve().is_relative_to(data.resolve()):
+        raise PermissionError('Website configuration escapes authored Data')
+    config = json.loads(config_path.read_text('utf-8')) if config_path.is_file() else {}
+    labels = {key: config.get('labels', {}).get(key, key.title()) for key in ('people', 'places', 'things')}
+    visible = [key for key in labels if config.get('visibility', {}).get(key, True)]
+    title = str(config.get('title') or semantic['metadata'].get('title') or project.name)
+    home = config.get('home', {})
+    description = str(home.get('description') or semantic['metadata'].get('description') or '')
+    diagnostics: list[dict[str, str]] = []
+    output = project / 'Site'
+    if output.is_symlink():
+        raise PermissionError('Site output cannot be a symbolic link')
+    if output.exists() and not output.is_dir():
+        raise ValueError('Site output must be a directory')
+    asset_root = Path(assets_root).resolve() if assets_root is not None else None
+
+    def safe_file(path: Path, root: Path) -> bool:
+        return (path.is_file() and path.resolve().is_relative_to(root.resolve())
+                and not any(part == '.DS_Store' or part.startswith('._') or part == '__MACOSX'
+                            for part in path.relative_to(root).parts))
+
+    def resolve_image(ref: Any) -> Path | None:
+        if not isinstance(ref, str) or not ref.strip():
+            return None
+        ref = ref.strip().replace('\\', '/')
+        if ref.startswith('Data/'):
+            ref = ref[5:]
+        candidates = [(data, ref)]
+        if asset_root is not None:
+            for prefix in ('<builds>/Assets/', 'Builds/Assets/', '/Assets/', 'Assets/'):
+                if ref.startswith(prefix):
+                    candidates = [(asset_root, ref[len(prefix):])]
+                    break
+            else:
+                candidates.append((asset_root, ref))
+        for root, relative in candidates:
+            p = Path(relative)
+            if (p.is_absolute() or '..' in p.parts or ':' in relative or
+                    p.suffix.casefold() not in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico'}):
+                continue
+            if safe_file(root / p, root):
+                return root / p
+        return None
+
+    def html(value: Any) -> str:
+        return escape(str(value if value is not None else ''), quote=True)
+
+    def page_id(identity: str) -> str:
+        # Portable names, including old compiler IDs containing colons. The
+        # original ID remains in the page and index, never rewritten as identity.
+        if re.fullmatch(r'[a-z0-9][a-z0-9_-]*', identity) and identity not in {'con', 'nul', 'prn', 'aux', *(f'com{i}' for i in range(1,10)), *(f'lpt{i}' for i in range(1,10))}:
+            return identity
+        return 'id-' + hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+    with site_build_workspace(project) as scratch:
+        site = Path(scratch) / 'Site'
+        site.mkdir()
+        def write(name: str, value: str) -> None:
+            target = site / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(value.rstrip() + '\n', encoding='utf-8')
+
+        def write_json(name: str, value: Any) -> None:
+            write(name, json.dumps(value, ensure_ascii=False, indent=2))
+
+        def copy_image(ref: Any) -> str:
+            src = resolve_image(ref)
+            if src is None:
+                return ''
+            # Content identity deduplicates common inventory icons and prevents
+            # collisions when two source assets have the same filename.
+            dest = 'media/images/' + hashlib.sha256(src.read_bytes()).hexdigest() + src.suffix.lower()
+            target = site / dest
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+            return dest
+
+        # Discover the existing authored artwork registry (including legacy
+        # theme placement) without hardcoding a project name. Do not guess
+        # matches by printed name or compiler number.
+        registries = [p for p in sorted(data.rglob('item-artwork.json')) if safe_file(p, data)]
+        if len(registries) > 1:
+            raise ValueError('Ambiguous authored item-artwork.json registries')
+        registry = registries[0] if registries else None
+        artwork = json.loads(registry.read_text('utf-8')).get('records', {}) if registry else {}
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for group, category, legacy in [('people', 'person', 'characters'), ('places', 'room', 'rooms'), ('things', 'thing', 'objects')]:
+            catalogs = [data / name for name in (group + '.json', legacy + '.json') if (data / name).is_file()]
+            if len(catalogs) > 1:
+                raise ValueError(f'Ambiguous website catalog: {group}')
+            if catalogs and not safe_file(catalogs[0], data):
+                raise PermissionError(f'Website catalog escapes Data: {group}')
+            raw = json.loads(catalogs[0].read_text('utf-8')) if catalogs else []
+            if isinstance(raw, dict):
+                raw = list(raw.get('records', {}).values())
+            records = {}
+            for item in raw:
+                if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+                    continue
+                from .story_bindings import catalog_identity
+                identity = catalog_identity(item, catalogs[0].stem if catalogs else group)
+                if identity in records:
+                    raise ValueError(f'Duplicate website catalog identity: {identity}')
+                records[identity] = item
+            entries = []
+            used = set()
+            for entity in semantic['entities']:
+                if entity['category'] != category:
+                    continue
+                identity = entity.get('key')
+                if not identity:
+                    diagnostics.append({'category': group, 'id': entity['name'], 'issue': 'Missing stable semantic key'})
+                    continue
+                if identity in used:
+                    raise ValueError(f'Duplicate semantic identity in {group}: {identity}')
+                used.add(identity)
+                props = entity.get('properties', {})
+                item = records.get(identity, {})
+                if identity not in records:
+                    diagnostics.append({'category': group, 'id': identity, 'issue': 'Missing authored catalog record'})
+                entries.append((identity, item, item.get('name') or props.get('printed name', {}).get('value') or entity['name'],
+                                item.get('biography-text') or item.get('description') or props.get('description', {}).get('value') or ''))
+            for identity, item in sorted(records.items()):
+                if identity in used:
+                    continue
+                if item.get('runtime_representation') == 'external-only':
+                    entries.append((identity, item, item.get('name') or identity, item.get('description') or ''))
+                else:
+                    diagnostics.append({'category': group, 'id': identity, 'issue': 'Authored catalog ID has no stable semantic binding'})
+            result = []
+            for identity, item, name, detail in entries:
+                art = artwork.get(identity, {})
+                refs = [item.get('portrait'), item.get('image'), item.get('thumbnail'), art.get('texture')]
+                for asset in (item.get('assets') or []):
+                    if isinstance(asset, dict):
+                        refs.extend(asset.get(k) for k in ('thumbnail', 'image', 'path', 'asset_path'))
+                image = next((path for ref in refs if (path := copy_image(ref))), '')
+                if not image and group == 'people' and asset_root is not None and asset_root.is_dir():
+                    # The shared asset manager owns UCI lookup and thumbnail
+                    # representation selection. Never guess from a person's name.
+                    ucis = [item.get(k) for k in ('character-asset', 'asset3d_uci', 'asset_ref', 'asset3d')]
+                    ucis.extend(asset.get('uci') for asset in (item.get('assets') or []) if isinstance(asset, dict))
+                    for uci in ucis:
+                        if not isinstance(uci, str) or not re.fullmatch(r'CINTERASST[A-Za-z0-9#_-]{5,90}', uci):
+                            continue
+                        from cf.ifserver.assets.asset_management import resolve_uci_asset
+                        try:
+                            resolved = resolve_uci_asset(uci)
+                        except (FileNotFoundError, ValueError, RuntimeError):
+                            continue
+                        image = copy_image(resolved.get('solid_thumbnail')) or copy_image(resolved.get('block_thumbnail'))
+                        if image:
+                            break
+                if group == 'people':
+                    if not image:
+                        diagnostics.append({'category': group, 'id': identity, 'issue': 'Missing resolved portrait'})
+                    elif item.get('portrait_placeholder') is True:
+                        diagnostics.append({'category': group, 'id': identity, 'issue': 'Placeholder portrait; replace with authored artwork'})
+                result.append({'id': identity, 'page': f'{group}/{page_id(identity)}.html', 'name': name,
+                               'description': detail, 'image': image, 'location': item.get('initial_location_id'),
+                               'seller': item.get('seller_id'), 'workstation': item.get('workstation_id'),
+                               'merchandise': item.get('merchandise_ids') or [], 'reference_url': item.get('reference_url'),
+                               'model': identity if identity in artwork else '',
+                               'inventory_icon': copy_image(art.get('texture')) if art.get('java_item') and art.get('bedrock_item') else '',
+                               'card': item.get('card', {})})
+            if len({r['page'].casefold() for r in result}) != len(result):
+                raise ValueError(f'Website page identity collision: {group}')
+            rows[group] = sorted(result, key=lambda item: (str(item['name']).casefold(), item['id']))
+
+        logo, icon = (copy_image(config.get(key)) for key in ('logo', 'icon'))
+        for key, value in [('logo', logo), ('icon', icon)]:
+            if config.get(key) and not value:
+                diagnostics.append({'category': 'branding', 'id': key, 'issue': 'Configured image could not be resolved'})
+        if not logo:
+            default_logo = if_browser_code_root() / 'IFPlayer/Media/cinterforge-logo.png'
+            if default_logo.is_file():
+                logo = 'media/default-logo.png'
+                (site / logo).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(default_logo, site / logo)
+        if not icon:
+            icon = logo
+        cover = resolve_image(config.get('preview_image'))
+        if config.get('preview_image') and cover is None:
+            diagnostics.append({'category': 'branding', 'id': 'preview_image', 'issue': 'Configured preview image could not be resolved'})
+        preview = site / 'media/preview.png'
+        preview.parent.mkdir(parents=True, exist_ok=True)
+        if cover and cover.suffix.lower() == '.svg':
+            diagnostics.append({'category': 'branding', 'id': 'preview_image', 'issue': 'SVG social cover requires raster artwork; default card generated'})
+            cover = None
+        if cover:
+            with Image.open(cover) as source:
+                card = ImageOps.fit(source.convert('RGB'), (1200, 630), method=Image.Resampling.LANCZOS)
+        else:
+            card = Image.new('RGB', (1200, 630), '#162e3e')
+            draw = ImageDraw.Draw(card)
+            try:
+                large, small = ImageFont.truetype('DejaVuSans.ttf', 65), ImageFont.truetype('DejaVuSans.ttf', 29)
+            except OSError:
+                large, small = ImageFont.load_default(size=65), ImageFont.load_default(size=29)
+            if logo and (site / logo).suffix != '.svg':
+                with Image.open(site / logo) as source:
+                    mark = ImageOps.contain(source.convert('RGBA'), (150, 110))
+                    card.paste(mark, (64, 46), mark)
+            draw.rectangle((64, 193, 1136, 199), fill='#b89b60')
+            draw.multiline_text((64, 233), '\n'.join(textwrap.wrap(title, width=27)[:3]), font=large, fill='white', spacing=12)
+            draw.multiline_text((66, 492), '\n'.join(textwrap.wrap(description, width=72)[:3]), font=small, fill='#e0e7e6', spacing=8)
+        card.save(preview, format='PNG')
+
+        def format_css(css: str) -> str:
+            # Add whitespace only at top-level CSS token boundaries; never
+            # split strings, comments, URLs, attribute selectors or functions.
+            lines, pending = [], []
+            level, parens, brackets, i = 0, 0, 0, 0
+            quote_char = None
+            def flush():
+                line = ''.join(pending).strip()
+                if line:
+                    lines.append('  ' * level + line)
+                pending.clear()
+            while i < len(css):
+                ch = css[i]
+                if ch == '\\' and i + 1 < len(css):
+                    pending.append(css[i:i+2]); i += 2; continue
+                if quote_char:
+                    pending.append(ch)
+                    if ch == quote_char:
+                        quote_char = None
+                elif css.startswith('/*', i):
+                    end = css.find('*/', i + 2)
+                    if end < 0:
+                        return css
+                    pending.append(css[i:end+2]); i = end + 2; continue
+                elif ch in ('"', "'"):
+                    quote_char = ch; pending.append(ch)
+                elif ch == '(':
+                    parens += 1; pending.append(ch)
+                elif ch == ')':
+                    parens -= 1; pending.append(ch)
+                elif ch == '[':
+                    brackets += 1; pending.append(ch)
+                elif ch == ']':
+                    brackets -= 1; pending.append(ch)
+                elif not parens and not brackets and ch == '{':
+                    pending.append(' {'); flush(); level += 1
+                elif not parens and not brackets and ch == ';':
+                    pending.append(';'); flush()
+                elif not parens and not brackets and ch == '}':
+                    flush(); level = max(0, level - 1); lines.append('  ' * level + '}')
+                else:
+                    pending.append(ch)
+                i += 1
+            flush()
+            return '\n'.join(lines) + '\n'
+
+        # Preserve authored theme resources and relative paths. Format only
+        # the generated CSS copy; never modify the original theme.
+        theme = data / 'WebsiteTheme'
+        if theme.is_dir():
+            for src in sorted(theme.rglob('*')):
+                if safe_file(src, theme) and src.suffix.lower() in {'.css', '.js', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.otf'}:
+                    dest = site / 'media/theme' / src.relative_to(theme)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if src.suffix.lower() == '.css':
+                        dest.write_text(format_css(src.read_text('utf-8')), encoding='utf-8')
+                    else:
+                        shutil.copy2(src, dest)
+        theme_css = (site / 'media/theme/style.css').is_file()
+        card_types = {'people':'person', 'places':'place', 'things':'thing', 'story':'story'}
+        cards_enabled = bool(config.get('cards', {}).get('enabled'))
+        cards_css = site / 'media/theme/css/card-frames.css'
+        if cards_enabled and (not cards_css.is_file() or any(
+                not (site / 'media/theme/cards' / (kind.title()+'Card.png')).is_file()
+                for kind in card_types.values())):
+            raise ValueError('Enabled Cards require shared frame CSS and all four frame assets in WebsiteTheme')
+
+        def entity_card(group, name, image, points, *, prefix='', completion=False):
+            kind = card_types[group]
+            if type(points) is not int or points < 0:
+                raise ValueError('Invalid Card point value: '+str(name))
+            label = 'Completion reward' if completion else str(points)+' point'+('' if points == 1 else 's')
+            media = f'<img src="{prefix}{html(image)}" alt="">' if image else ''
+            return (f'<article class="cf-card cf-card--{kind}" data-card-kind="{kind}">'
+                    f'<div class="cf-card__media">{media}</div>'
+                    f'<div class="cf-card__details"><strong>{html(name)}</strong><small>{html(kind.title())}</small></div>'
+                    f'<div class="cf-card__actions"><span class="cf-card__action-note">{html(label)}</span></div>'
+                    '</article>')
+        write('style.css', '''body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #243640; background: #f7f8f7; }
+header { background: #243640; color: white; }
+.masthead, .topnav, main, footer { max-width: 72rem; margin: auto; padding: 1rem; }
+.brand { display: flex; align-items: center; gap: 1rem; color: white; font-size: 1.6rem; }
+.brand img { width: 64px; height: 64px; object-fit: contain; }
+.topnav { display: flex; flex-wrap: wrap; gap: 1rem; }
+.topnav a { color: white; }
+.directory-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+.directory-card { border: 1px solid #d5d9dc; border-radius: .4rem; background: white; padding: 1rem; overflow-wrap: anywhere; }
+.directory-card img { width: 72px; height: 72px; object-fit: contain; }
+.profile-image { max-width: 220px; max-height: 260px; object-fit: contain; }
+input, select, button { font: inherit; max-width: 100%; }
+.talk-panel { border: 1px solid #d5d9dc; border-radius: .4rem; padding: 1rem; margin: 1rem 0; }
+.talk-log { max-height: 18rem; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.talk-panel form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.talk-panel input { flex: 1; min-width: 8rem; }
+.site-map { display: block; width: 100%; height: auto; background: white; border: 1px solid #d5d9dc; }
+.site-map text { font-size: 12px; fill: #243640; }
+.site-map circle { fill: #367c92; stroke: white; stroke-width: 1.5px; }
+.site-map a:hover circle, .site-map a:focus circle { fill: #ad5900; stroke: #243640; }
+.portfolio-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+.portfolio-grid figure { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.portfolio-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+.play-game { display: inline-block; padding: .6rem 1rem; color: white; background: #243640; border-radius: .4rem; }
+.game-frame { width: 100%; height: 75vh; min-height: 420px; border: 0; }
+[hidden] { display: none !important; }
+#model-canvas { width: 100%; height: clamp(280px, 55vh, 560px); touch-action: none; background: #172331; }
+#model-fallback { max-width: 192px; max-height: 192px; image-rendering: pixelated; }
+''')
+        write('site.js', '''"use strict";
+for (const input of document.querySelectorAll("[data-directory-search]")) {
+    input.addEventListener("input", () => {
+        const query = input.value.trim().toLowerCase();
+        for (const card of document.querySelectorAll(".directory-card")) {
+            card.hidden = !card.textContent.toLowerCase().includes(query);
+        }
+    });
+}
+for (const panel of document.querySelectorAll("[data-talk-character]")) {
+    const open = panel.querySelector("[data-talk-open]");
+    const form = panel.querySelector("form");
+    const input = form.querySelector("input");
+    const send = form.querySelector("button[type=submit]");
+    const close = panel.querySelector("[data-talk-close]");
+    const log = panel.querySelector("[data-talk-log]");
+    const status = panel.querySelector("[data-talk-status]");
+    const parts = location.pathname.split("/");
+    const endpoint = parts[1] === "code" && parts[2] === "preview" && /^[a-f0-9]{48}$/.test(parts[3])
+        ? parts.slice(0, 4).join("/") + "/talk" : null;
+    let session = null;
+    let busy = false;
+    function append(who, message) {
+        const line = document.createElement("p");
+        line.textContent = who + ": " + message;
+        log.append(line);
+        log.scrollTop = log.scrollHeight;
+    }
+    async function request(operation, message) {
+        const response = await fetch(endpoint, {
+            method: "POST",
+            credentials: "omit",
+            headers: {"Content-Type": "text/plain;charset=UTF-8"},
+            body: JSON.stringify({operation, character: panel.dataset.talkCharacter, session, message})
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.error || "Talk service unavailable");
+        return result;
+    }
+    open.addEventListener("click", async () => {
+        if (busy || session) return;
+        if (!endpoint) {
+            status.textContent = "Live conversation requires a connected CinterForge service. Open this Site in Terminal for local Talk.";
+            return;
+        }
+        busy = true;
+        open.disabled = true;
+        status.textContent = "Opening conversation…";
+        try {
+            session = (await request("open")).session;
+            form.hidden = false;
+            close.hidden = false;
+            log.replaceChildren();
+            status.textContent = "Local story preview — no live game session attached.";
+            input.focus();
+        } catch (error) {
+            status.textContent = error.message;
+            open.disabled = false;
+        } finally { busy = false; }
+    });
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const message = input.value.trim();
+        if (!session || busy || !message) return;
+        busy = true;
+        send.disabled = true;
+        close.disabled = true;
+        append("You", message);
+        input.value = "";
+        try {
+            append(panel.dataset.talkName, (await request("reply", message)).reply);
+        } catch (error) {
+            status.textContent = error.message + " — close and reopen Talk to reset.";
+        } finally {
+            busy = false;
+            send.disabled = false;
+            close.disabled = false;
+            input.focus();
+        }
+    });
+    close.addEventListener("click", async () => {
+        if (!session || busy) return;
+        busy = true;
+        close.disabled = true;
+        try { await request("close"); } catch (_) { /* expired session */ }
+        finally {
+            session = null;
+            busy = false;
+            close.disabled = false;
+            close.hidden = true;
+            form.hidden = true;
+            open.disabled = false;
+            status.textContent = "Conversation closed. Reopen to load edited dialogue.";
+        }
+    });
+    addEventListener("pagehide", () => {
+        if (session && endpoint && navigator.sendBeacon) navigator.sendBeacon(endpoint, JSON.stringify({
+            operation: "close", character: panel.dataset.talkCharacter, session
+        }));
+    });
+}
+''')
+        # Reuse the project's existing Java model reader, not a second geometry
+        # interpreter. Its resource root and offline index are generated here.
+        model_rows = []
+        loader = registry.parent / 'minecraft-model.js' if registry else None
+        vendor = registry.parent / 'vendor/babylon/9.26.1' if registry else None
+        pack_roots = [p.parent for p in data.rglob('assets') if p.is_dir() and p.resolve().is_relative_to(data.resolve()) and any((namespace / 'models').is_dir() for namespace in p.iterdir() if namespace.is_dir())]
+        has_models = bool(artwork and loader and safe_file(loader, data) and vendor and safe_file(vendor / 'babylon.js', data) and len(pack_roots) == 1)
+        if has_models:
+            pack = pack_roots[0]
+            offline = {'models': {}, 'textures': {}}
+            for src in sorted((pack / 'assets').rglob('*')):
+                if not safe_file(src, pack):
+                    continue
+                relative = src.relative_to(pack).as_posix()
+                if src.suffix.lower() == '.json' and any(p in src.parts for p in ('items', 'models')):
+                    offline['models'][relative] = json.loads(src.read_text('utf-8'))
+                    write_json('media/java/' + relative, offline['models'][relative])
+                elif src.suffix.lower() == '.png' and 'textures' in src.parts:
+                    offline['textures'][relative] = 'data:image/png;base64,' + base64.b64encode(src.read_bytes()).decode('ascii')
+                    dest = site / 'media/java' / relative
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dest)
+            for identity, item in sorted(artwork.items(), key=lambda pair: (str(pair[1].get('name', '')).casefold(), pair[0])):
+                model = (item.get('java_standin') or {}).get('placed_model') or item.get('workstation_model') or item.get('java_model')
+                model_rows.append({'id': identity, 'name': item.get('name', identity), 'model': model,
+                                   'image': copy_image(item.get('texture')), 'native_model': item.get('minecraft_id') if str(item.get('minecraft_id') or '').startswith('minecraft:') else None})
+            write('model-assets.js', 'globalThis.CraftUOffline = ' + json.dumps(offline, indent=2, ensure_ascii=False) + ';\n'
+                  + 'globalThis.CinterForgeSiteModels = ' + json.dumps(model_rows, indent=2, ensure_ascii=False) + ';')
+            for name in ('babylon.js', 'LICENSE.txt', 'manifest.json'):
+                if safe_file(vendor / name, data):
+                    shutil.copy2(vendor / name, site / ('media/java/' + name))
+            shutil.copy2(loader, site / 'media/java/minecraft-model.js')
+            write('models.js', '''"use strict";
+(async function () {
+    const canvas = document.getElementById("model-canvas");
+    const fallback = document.getElementById("model-fallback");
+    const status = document.getElementById("model-status");
+    const select = document.getElementById("model-select");
+    const records = new Map(CinterForgeSiteModels.map(row => [row.id, row]));
+    const search = document.getElementById("model-search");
+    function options(keep) {
+        const query = search.value.trim().toLowerCase();
+        select.replaceChildren();
+        for (const row of records.values()) {
+            if ((row.name + " " + row.id).toLowerCase().includes(query)) select.add(new Option(row.name, row.id));
+        }
+        if ([...select.options].some(option => option.value === keep)) select.value = keep;
+    }
+    const requested = new URLSearchParams(location.search).get("item");
+    options(records.has(requested) ? requested : CinterForgeSiteModels.find(row => row.model)?.id);
+    let engine, scene, camera, shape, generation = 0, spin = false;
+    function reset() {
+        if (!camera || !shape) return;
+        const bounds = shape.getHierarchyBoundingVectors(true);
+        camera.setTarget(bounds.min.add(bounds.max).scale(.5));
+        camera.alpha = -Math.PI / 3;
+        camera.beta = Math.PI / 2.7;
+        camera.radius = Math.max(1, bounds.max.subtract(bounds.min).length() * 1.7);
+    }
+    document.getElementById("model-reset").addEventListener("click", reset);
+    document.getElementById("model-spin").addEventListener("click", event => {
+        spin = !spin;
+        event.currentTarget.setAttribute("aria-pressed", String(spin));
+    });
+    const loader = new CraftUJavaModels("media/java/");
+    document.getElementById("model-local").addEventListener("change", event => {
+        const count = loader.setLocal(event.target.files);
+        document.getElementById("model-local-status").textContent = count + " local Java assets indexed.";
+        load();
+    });
+    function illustration(row, message) {
+        canvas.hidden = true;
+        fallback.hidden = !row.image;
+        if (row.image) { fallback.src = row.image; fallback.alt = row.name; }
+        status.textContent = row.name + " — " + message;
+    }
+    async function load() {
+        const ticket = ++generation;
+        if (scene) { scene.dispose(); scene = null; }
+        camera = shape = null;
+        const row = records.get(select.value);
+        if (!row) { status.textContent = "No matching models."; canvas.hidden = fallback.hidden = true; return; }
+        const modelId = row.model || (loader.local.size ? row.native_model : null);
+        if (!modelId) { illustration(row, "Inventory illustration; no Java model supplied."); return; }
+        let next;
+        try {
+            if (!engine) {
+                if (!globalThis.BABYLON || BABYLON.Engine.Version !== "9.26.1") throw Error("Pinned Babylon runtime unavailable");
+                engine = new BABYLON.Engine(canvas, true);
+                engine.runRenderLoop(() => {
+                    if (scene && camera) {
+                        if (spin) camera.alpha += engine.getDeltaTime() * .00045;
+                        scene.render();
+                    }
+                });
+            }
+            fallback.hidden = true;
+            canvas.hidden = false;
+            status.textContent = "Loading " + row.name + "…";
+            const model = await loader.resolveItem(modelId);
+            if (ticket !== generation) return;
+            next = new BABYLON.Scene(engine);
+            next.useRightHandedSystem = true;
+            const nextCamera = new BABYLON.ArcRotateCamera("orbit", -Math.PI / 3, Math.PI / 2.7, 4, BABYLON.Vector3.Zero(), next);
+            nextCamera.attachControl(canvas, true);
+            nextCamera.minZ = .01;
+            const light = new BABYLON.HemisphericLight("sky", new BABYLON.Vector3(.5, 1, -.4), next);
+            light.intensity = 1.15;
+            const nextShape = await loader.mesh(next, model);
+            if (ticket !== generation) { next.dispose(); return; }
+            scene = next;
+            camera = nextCamera;
+            shape = nextShape;
+            reset();
+            engine.resize();
+            status.textContent = row.name + " — " + shape.getChildMeshes().length + " rendered faces";
+        } catch (error) {
+            if (next) next.dispose();
+            if (ticket === generation) illustration(row, "Model unavailable: " + error.message);
+        }
+    }
+    select.addEventListener("change", load);
+    search.addEventListener("input", () => {
+        const before = select.value;
+        options(before);
+        if (before !== select.value) load();
+    });
+    window.addEventListener("resize", () => engine?.resize());
+    window.addEventListener("pagehide", () => { generation++; scene?.dispose(); engine?.dispose(); });
+    await load();
+})();
+''')
+        elif artwork:
+            diagnostics.append({'category': 'models', 'id': 'java', 'issue': 'Missing or ambiguous authored model reader, Babylon bundle or resource pack'})
+
+        def page(name: str, heading: str, content: list[str], *, scripts: tuple[str, ...] = ()) -> None:
+            prefix = '../' if '/' in name else ''
+            full_title = title if name == 'index.html' else heading + ' | ' + title
+            public_url = str(config.get('url') or '').rstrip('/')
+            if urlsplit(public_url).scheme not in ('https', 'http'):
+                public_url = ''
+            image_url = public_url + '/media/preview.png' if public_url else prefix + 'media/preview.png'
+            lines = ['<!doctype html>', '<html lang="en">', '<head>', '  <meta charset="utf-8">',
+                     '  <meta name="viewport" content="width=device-width, initial-scale=1">',
+                     f'  <title>{html(full_title)}</title>', f'  <meta name="description" content="{html(description)}">',
+                     f'  <meta property="og:title" content="{html(full_title)}">',
+                     f'  <meta property="og:description" content="{html(description)}">',
+                     f'  <meta property="og:image" content="{html(image_url)}">',
+                     '  <meta property="og:image:width" content="1200">', '  <meta property="og:image:height" content="630">',
+                     f'  <link rel="stylesheet" href="{prefix}style.css">']
+            if public_url:
+                lines.append(f'  <meta property="og:url" content="{html(public_url + "/" + name)}">')
+            if theme_css:
+                lines.append(f'  <link rel="stylesheet" href="{prefix}media/theme/style.css">')
+            if cards_enabled:
+                lines.append(f'  <link rel="stylesheet" href="{prefix}media/theme/css/card-frames.css">')
+            if icon:
+                lines.append(f'  <link rel="icon" href="{prefix}{icon}">')
+            for script in ('site.js', *scripts):
+                lines.append(f'  <script src="{prefix}{script}" defer></script>')
+            lines += ['</head>', '<body>', '  <header>', '    <div class="masthead">',
+                      f'      <a class="brand" href="{prefix}index.html">']
+            if logo:
+                lines.append(f'        <img src="{prefix}{logo}" alt="">')
+            lines += [f'        <span>{html(title)}</span>', '      </a>', '    </div>', '    <nav class="topnav" aria-label="Primary">',
+                      f'      <a href="{prefix}index.html">Home</a>']
+            lines += [f'      <a href="{prefix}{key}.html">{html(labels[key])}</a>' for key in visible]
+            lines.append(f'      <a href="{prefix}map.html">Map</a>')
+            if has_models:
+                lines.append(f'      <a href="{prefix}models.html">Java models</a>')
+            lines.append(f'      <a href="{prefix}portfolio.html">Portfolio</a>')
+            lines += ['    </nav>', '  </header>', '  <main>', f'    <h1>{html(heading)}</h1>', *content,
+                      '  </main>', '  <footer>', f'    <p>{html(title)}</p>', '  </footer>', '</body>', '</html>']
+            write(name, '\n'.join(lines))
+
+        audio_ref = config.get('audio', 'Sounds/Atlas.mp3')
+        audio = ''
+        if audio_ref:
+            if not isinstance(audio_ref, str):
+                raise ValueError('Website audio must be a Data-relative MP3 path')
+            relative = Path(audio_ref)
+            if relative.is_absolute() or '..' in relative.parts or relative.suffix.lower() != '.mp3' or '\\' in audio_ref or ':' in audio_ref:
+                raise ValueError('Unsafe website audio path')
+            source = data / relative
+            if safe_file(source, data) and source.stat().st_size:
+                audio = 'media/Atlas.mp3'
+                shutil.copy2(source, site / audio)
+            elif 'audio' in config:
+                diagnostics.append({'category':'audio','id':'atlas','issue':'Configured MP3 is missing'})
+        landing = [f'    <p class="lead">{html(description)}</p>',
+                   '    <p><a class="play-game" href="play.html">Play Game</a></p>']
+        if audio:
+            landing += ['    <p>World music</p>',
+                        f'    <audio controls preload="none" src="{audio}">World music requires an audio-capable browser.</audio>']
+        if cards_enabled and config['cards'].get('completion_reward'):
+            landing += ['    <h2>Story Card</h2>', '    <p>Unlocked by winning the story.</p>',
+                        entity_card('story', title, logo, 0, completion=True)]
+        page('index.html', home.get('heading') or title, landing)
+        page('play.html', 'Play Game', ['    <p data-game-pending>Game will be available after the playable pack is built.</p>'])
+        index = {key: {r['id']: r for r in rows[key]} for key in rows}
+        for group in visible:
+            listing = ['    <label>Search <input type="search" data-directory-search></label>', '    <div class="directory-grid">']
+            for row in rows[group]:
+                listing += ['      <article class="directory-card">']
+                if row['image']:
+                    listing.append(f'        <img src="{row["image"]}" alt="">')
+                listing += [f'        <h2><a href="{row["page"]}">{html(row["name"])}</a></h2>', '      </article>']
+                body = [f'    <p><a href="../{group}.html">{html(labels[group])}</a></p>']
+                if cards_enabled:
+                    body.append(entity_card(group, row['name'], row['image'], row['card'].get('points', 0), prefix='../'))
+                elif row['image']:
+                    body.append(f'    <img class="profile-image" src="../{row["image"]}" alt="{html(row["name"])}">')
+                body += [f'    <p>{html(row["description"])}</p>']
+                for target_group, key in [('places', 'location'), ('people', 'seller'), ('things', 'workstation')]:
+                    linked = index[target_group].get(row[key])
+                    if linked and target_group in visible:
+                        body.append(f'    <p>{key.title()}: <a href="../{linked["page"]}">{html(linked["name"])}</a></p>')
+                merchandise = [index['things'][key] for key in row['merchandise'] if key in index['things']] if 'things' in visible else []
+                if merchandise:
+                    body += [f'    <h2>{html(labels["things"])}</h2>', '    <ul>']
+                    body += [f'      <li><a href="../{item["page"]}">{html(item["name"])}</a></li>' for item in merchandise]
+                    body.append('    </ul>')
+                if row['reference_url'] and urlsplit(str(row['reference_url'])).scheme in ('https', 'http'):
+                    body.append(f'    <p><a href="{html(row["reference_url"])}">Reference</a></p>')
+                if row['inventory_icon']:
+                    body.append(f'    <p><img src="../{row["inventory_icon"]}" width="64" height="64" alt="Minecraft item artwork"> Minecraft item</p>')
+                if has_models and row['model']:
+                    body.append(f'    <p><a href="../models.html?item={quote(row["model"], safe="")}">View Java model</a></p>')
+                if group == 'people' and row['id'] != profile.get('player') and any(
+                        e.get('key') == row['id'] and e.get('category') == 'person' for e in semantic['entities']):
+                    body += [f'    <section class="talk-panel" data-talk-character="{html(row["id"])}" data-talk-name="{html(row["name"])}">',
+                             '      <h2>Conversation</h2>',
+                             '      <button type="button" data-talk-open>Talk</button>',
+                             '      <button type="button" data-talk-close hidden>Close conversation</button>',
+                             '      <p data-talk-status role="status"></p>',
+                             '      <div class="talk-log" data-talk-log role="log" aria-live="polite"></div>',
+                             '      <form hidden>',
+                             '        <label>Message <input required maxlength="4096" autocomplete="off"></label>',
+                             '        <button type="submit">Send</button>', '      </form>', '    </section>']
+                page(row['page'], row['name'], body)
+            listing.append('    </div>')
+            page(group + '.html', labels[group], listing)
+        if has_models:
+            page('models.html', 'Java models', ['    <label>Search <input type="search" id="model-search"></label>', '    <label>Catalog item <select id="model-select"></select></label>',
+                 '    <canvas id="model-canvas" aria-label="Java model; drag to orbit, scroll to zoom" tabindex="0"></canvas>',
+                 '    <img id="model-fallback" hidden alt="">',
+                 '    <div class="model-controls">',
+                 '      <button id="model-reset" type="button">Reset view</button>',
+                 '      <button id="model-spin" type="button" aria-pressed="false">Auto rotate</button>', '    </div>',
+                 '    <p id="model-status" role="status">Loading models…</p>',
+                 '    <details>', '      <summary>Optional native Java assets</summary>',
+                 '      <p>Select extracted Java assets to resolve missing vanilla model parents and textures. Files stay in this browser.</p>',
+                 '      <label>Java assets <input id="model-local" type="file" webkitdirectory multiple></label>',
+                 '      <p id="model-local-status"></p>', '    </details>'],
+                 scripts=('media/java/babylon.js', 'model-assets.js', 'media/java/minecraft-model.js', 'models.js'))
+        # Map and layout remain independent authored coordinate authorities.
+        # Legacy logical map overrides use Babylon XYZ + group offsets (the
+        # spatial_scene contract). Physical layout anchors are Minecraft XYZ.
+        # Never use object numbers or infer a missing location from its name.
+        def authored_json(name):
+            path = data / name
+            if not path.exists():
+                return {}
+            if not safe_file(path, data):
+                raise PermissionError('Unsafe authored site input: ' + name)
+            value = json.loads(path.read_text('utf-8'))
+            if not isinstance(value, dict):
+                raise ValueError('Expected object in ' + name)
+            return value
+
+        def xyz(value):
+            return (isinstance(value, list) and len(value) == 3 and
+                    all(type(v) in (int, float) and math.isfinite(v) for v in value))
+
+        logical = authored_json('map.json')
+        layout = authored_json('layout.json')
+        map_nodes = []
+        placed = []
+        map_by_id = {}
+        for node_id, node in (logical.get('rooms') or {}).items():
+            if not isinstance(node, dict):
+                continue
+            key = node.get('location_id') or node_id
+            if key not in index['places']:
+                diagnostics.append({'category': 'map', 'id': str(key), 'issue': 'No matching stable place ID'})
+                continue
+            map_by_id.setdefault(key, []).append(node)
+        for key, row in index['places'].items():
+            nodes = map_by_id.get(key, [])
+            if len(nodes) != 1 or not xyz(nodes[0].get('localXYZ')):
+                diagnostics.append({'category': 'map', 'id': key, 'issue': 'No unique authored logical map position'})
+                continue
+            node = nodes[0]
+            coords = list(node['localXYZ'])
+            groups = logical.get('groups') or {}
+            valid = True
+            for group in dict.fromkeys(node.get('groups') or []):
+                offset = groups.get(group, {}).get('offset')
+                if not xyz(offset):
+                    valid = False
+                    break
+                coords = [a + b for a, b in zip(coords, offset)]
+            if not valid:
+                diagnostics.append({'category': 'map', 'id': key, 'issue': 'Unresolved logical group offset'})
+                continue
+            # Honor an explicit authored map frame; absent metadata retains the
+            # existing spatial_scene Babylon XYZ convention, not world.json's
+            # unrelated engine-wide IF coordinate declaration.
+            frame = logical.get('coordinate_system') or {}
+            axes = frame.get('axes', 'Babylon XYZ') if isinstance(frame, dict) else str(frame)
+            if axes.casefold() in ('if xyz', 'if x east, y north, z up'):
+                coords = [coords[0], coords[2], -coords[1]]
+            elif axes.casefold() not in ('babylon xyz', 'minecraft xyz'):
+                diagnostics.append({'category': 'map', 'id': key, 'issue': 'Unsupported logical map coordinate frame: ' + axes})
+                continue
+            map_nodes.append({'id': key, 'name': row['name'], 'page': row['page'] if 'places' in visible else '', 'xyz': coords})
+        for group in ('places', 'people', 'things'):
+            for key, record in (layout.get(group) or {}).items():
+                if not isinstance(record, dict) or not xyz(record.get('anchor')):
+                    continue
+                row = index[group].get(key, {})
+                placed.append({'id': key, 'name': row.get('name', key), 'page': row.get('page', '') if group in visible else '',
+                               'xyz': record['anchor'], 'category': group})
+
+        def map_section(heading, nodes, *, edges=None):
+            lines = [f'    <h2>{html(heading)}</h2>']
+            if not nodes:
+                return lines + ['    <p>No authored positions available.</p>']
+            min_x, max_x = min(n['xyz'][0] for n in nodes), max(n['xyz'][0] for n in nodes)
+            min_z, max_z = min(n['xyz'][2] for n in nodes), max(n['xyz'][2] for n in nodes)
+            scale = min(900 / max(1, max_x - min_x), 540 / max(1, max_z - min_z))
+            def point(n):
+                return 50 + (n['xyz'][0] - min_x) * scale, 50 + (n['xyz'][2] - min_z) * scale
+            lines += ['    <svg class="site-map" viewBox="0 0 1000 640" role="group" aria-label="' + html(heading) + '">']
+            by_id = {n['id']: n for n in nodes}
+            if edges:
+                for key, exits in sorted(edges.items()):
+                    if key not in by_id or not isinstance(exits, dict):
+                        continue
+                    for direction, destination in sorted(exits.items()):
+                        if not isinstance(destination, str) or destination not in by_id:
+                            continue
+                        x1, z1 = point(by_id[key]); x2, z2 = point(by_id[destination])
+                        lines.append(f'      <line x1="{x1:.2f}" y1="{z1:.2f}" x2="{x2:.2f}" y2="{z2:.2f}" stroke="#9aaeb7"><title>{html(direction)}</title></line>')
+            for node in nodes:
+                x, z = point(node)
+                label = f'{node["name"]} · {node["xyz"]}'
+                tag = 'a' if node['page'] else 'g'
+                link = ' href="' + html(node['page']) + '"' if node['page'] else ''
+                lines += [f'      <{tag}{link}>', f'        <title>{html(label)}</title>',
+                          f'        <circle cx="{x:.2f}" cy="{z:.2f}" r="5"/>',
+                          f'      </{tag}>']
+            lines += ['    </svg>', '    <details>', '      <summary>Coordinates and locations</summary>', '      <ul>']
+            for node in nodes:
+                label = html(node['name'])
+                if node['page']:
+                    label = f'<a href="{html(node["page"])}">{label}</a>'
+                lines.append(f'        <li>{label} — {html(node["xyz"])}</li>')
+            return lines + ['      </ul>', '    </details>']
+
+        page('map.html', 'Map', map_section('Logical room map (XZ plan)', map_nodes, edges=profile.get('edges')) +
+             map_section('Physical layout anchors (Minecraft XZ plan)', placed))
+        write_json('map.json', {'logical': map_nodes, 'physical': placed})
+
+        # The existing photo catalog owns images and photographer attribution.
+        # Publish only explicitly catalogued bytes, never sweep a whole folder.
+        # A static Site is a snapshot; live world galleries stay in CraftMaster.
+        galleries = [p for p in sorted(data.rglob('portfolio/photos.json')) if safe_file(p, data)]
+        if len(galleries) > 1:
+            raise ValueError('Ambiguous authored portfolio catalogs')
+        photos = []
+        if galleries:
+            gallery = galleries[0]
+            manifest = json.loads(gallery.read_text('utf-8'))
+            for record in manifest.get('photos', []):
+                if not isinstance(record, dict):
+                    continue
+                name, identity = record.get('file'), record.get('id')
+                if not isinstance(name, str) or not re.fullmatch(r'[0-9a-f]{64}\.(?:png|jpg|webp|gif)', name) or identity != name.split('.')[0]:
+                    diagnostics.append({'category': 'portfolio', 'id': str(identity), 'issue': 'Invalid photo identity or filename'})
+                    continue
+                src = gallery.parent / 'images' / name
+                if not safe_file(src, gallery.parent) or hashlib.sha256(src.read_bytes()).hexdigest() != identity:
+                    diagnostics.append({'category': 'portfolio', 'id': identity, 'issue': 'Missing or mismatched catalogued photo'})
+                    continue
+                image = copy_image(src.relative_to(data).as_posix())
+                if image:
+                    photos.append({'id': identity, 'image': image, 'caption': record.get('caption') or '',
+                                   'photographers': record.get('photographers') or [], 'added': record.get('added') or ''})
+        portfolio = ['    <p>Photographs included in this story build.</p>', '    <div class="portfolio-grid">']
+        for photo in photos:
+            portfolio += ['      <figure>', f'        <a href="{html(photo["image"])}">',
+                          f'          <img loading="lazy" src="{html(photo["image"])}" alt="{html(photo["caption"] or "World photograph")}">',
+                          '        </a>', f'        <figcaption>{html(photo["caption"])}',
+                          f'          <small>{html(", ".join(map(str, photo["photographers"])))}</small>',
+                          '        </figcaption>', '      </figure>']
+        if not photos:
+            portfolio.append('      <p>No photographs in the authored project collection yet.</p>')
+        portfolio.append('    </div>')
+        page('portfolio.html', 'Portfolio', portfolio)
+        write_json('portfolio.json', {'photos': photos})
+        write_json('site-manifest.json', {'schema': 'cinterforge.story.site.v1', 'source_sha256': semantic['source_sha256'],
+                   'title': title, 'labels': labels, 'logo': logo, 'icon': icon, 'preview_image': 'media/preview.png', 'audio': audio, 'game_entry': '',
+                   'counts': {key: len(rows[key]) for key in visible}, 'logical_map_nodes': len(map_nodes), 'physical_map_anchors': len(placed), 'portfolio_photos': len(photos), 'java_catalog_entries': len(model_rows), 'java_model_bindings': sum(bool(row['model']) for row in model_rows), 'diagnostics': diagnostics})
+        # Replace the generated directory only after the entire new closure is
+        # ready. Never delete Data or the old output on a failed generation.
+        backup = Path(scratch) / 'previous-Site'
+        if output.exists():
+            output.rename(backup)
+        try:
+            site.rename(output)
+        except BaseException:
+            if backup.exists():
+                backup.rename(output)
+            raise
+    return {'path': str(output), 'counts': {key: len(rows[key]) for key in visible},
+            'logical_map_nodes': len(map_nodes), 'physical_map_anchors': len(placed), 'portfolio_photos': len(photos),
+            'java_catalog_entries': len(model_rows), 'java_model_bindings': sum(bool(row['model']) for row in model_rows), 'diagnostics': len(diagnostics)}

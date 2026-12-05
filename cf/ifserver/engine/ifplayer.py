@@ -31,7 +31,7 @@ import os
 import signal
 import re
 from pathlib import Path
-from ..data.project_paths import data_dir, frobozz_data_dir, frobozz_project_root, migrate_legacy_projects, project_root, project_root_for_story_id
+from ..data.project_paths import project_semantic_root, project_game_root, data_dir, frobozz_data_dir, frobozz_project_root, migrate_legacy_projects, project_root, project_root_for_story_id
 import shutil
 import subprocess
 import sys
@@ -575,7 +575,7 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
     if ni_source is not None:
         require_glulx_pipeline(ni_source)
     source_payload = checked_in_project / "Source"
-    story_payload = checked_in_project / "Story"
+    story_payload = project_semantic_root(checked_in_project)
 
     if story_payload.is_dir():
         story_runtimes = sorted(
@@ -633,7 +633,7 @@ def _ensure_runtime(repo: Path, alias: str) -> tuple[str, str, Path, Path]:
 
     # Projects are the development authority. Packs are generated consumer
     # products and are consulted only when no local Project runtime exists.
-    installed_story = project_root_for_story_id(story_id) / "Play" / "Story"
+    installed_story = project_game_root(project_root_for_story_id(story_id)) / "Story"
     if installed_story.is_dir():
         installed_runtimes = sorted(
             (p for p in installed_story.iterdir() if p.is_file() and p.suffix.casefold() in Z_SUFFIXES),
@@ -853,9 +853,10 @@ def _initialize_missing_world_data_files(seed_dir: Path, world_data_dir: Path) -
             raise RuntimeError(f"Packaged world_data payload must be an object: {packaged_world_data_path}")
         packaged_world_data = candidate
 
+    from cf.ifserver.data.world_data import canonical_catalog_path
     for filename in WORLD_DATA_SEED_FILENAMES:
         destination = world_data_dir / filename
-        if destination.exists():
+        if destination.exists() or canonical_catalog_path(world_data_dir, filename.removesuffix(".json")) is not None:
             continue
 
         source = seed_dir / filename
@@ -905,7 +906,7 @@ def _open_project_after_compile_failure(
     # last successful Story closure, it is the only valid generated seed.
     # Otherwise leave Project/Data untouched and open the editor with the
     # source compile error; never manufacture authoring data from another run.
-    project_story = project / "Story"
+    project_story = project_semantic_root(project)
     seeded_world_data: list[str] = []
     if project_story.is_dir():
         seeded_world_data = _initialize_missing_world_data_files(project_story, world_data_dir)
@@ -1896,7 +1897,7 @@ def _stage_browser_presentation(root: Path, graph_dir: Path, *, alias: str, titl
         if story_spec is None:
             raise RuntimeError(f"Unknown IF Project alias while staging editor: {alias}")
         project = project_root_for_story_id(story_spec.story_id).resolve()
-        project_story = (project / "Story").resolve()
+        project_story = project_semantic_root(project).resolve()
         if graph_dir != project_story:
             # A source-only Project may be opened before its first successful Build.
             # In that case graph_dir is a disposable generated workspace; use it only
@@ -2643,8 +2644,8 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
         source_root = checked_in_source
         story_input = checked_in_project
         story_output = registered_product_root if registered_product_root is not None and registered_product_root.is_dir() else runtime.parent
-        graph_data = checked_in_project / "Story"
-        runtime_data = checked_in_project / "Story"
+        graph_data = project_semantic_root(checked_in_project)
+        runtime_data = project_semantic_root(checked_in_project)
     else:
         # Registry-less test/legacy fixtures retain their data-derived topology.
         story_output = runtime.parent
@@ -2692,7 +2693,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
                         f"Frobozz project source directory is missing for {story_spec.alias}: {source_project}"
                     )
                 link_dir(workspace / "Project" / story_spec.alias, source_project)
-                pack = project_root_for_story_id(story_spec.story_id) / "Play"
+                pack = project_game_root(project_root_for_story_id(story_spec.story_id))
             else:
                 link_dir(workspace / "Project" / story_spec.alias, payload_root / "Sources" / story_spec.story_id)
                 pack = payload_root / "Stories" / story_spec.story_id
@@ -2700,7 +2701,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
     else:
         link_dir(workspace / "Project", story_input)
         if repo_owned_publication and spec is not None:
-            pack_output = project_root_for_story_id(spec.story_id) / "Play"
+            pack_output = project_game_root(project_root_for_story_id(spec.story_id))
         else:
             pack_output = story_output
         link_dir(workspace / "Output", pack_output)
@@ -2835,7 +2836,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                 if story is None:
                     self.send_error(404, f"Unknown IF project: {current_alias}")
                     return
-                pack_entry = project_root_for_story_id(story.story_id) / "Play" / "index.html"
+                pack_entry = project_game_root(project_root_for_story_id(story.story_id)) / "index.html"
                 if not pack_entry.is_file():
                     self.send_error(404, f"Build the story before Play: {story.story_id}")
                     return
@@ -3491,7 +3492,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     # Build owns the project's runnable Player Pack. Play runs that
                     # exact local build artifact; it never substitutes a cloud publish
                     # or reconstructs a Player from authoring/session state.
-                    pack_entry = project_root_for_story_id(story.story_id) / "Play" / "index.html"
+                    pack_entry = project_game_root(project_root_for_story_id(story.story_id)) / "index.html"
                     if not pack_entry.is_file():
                         raise RuntimeError(f"Build the story before Play; Pack entry is missing: {pack_entry}")
                     # Use this same stable authoring origin.  GET /play performs
@@ -4419,7 +4420,7 @@ def play_built_project(title: str, *, no_browser: bool = False, validate_only: b
     repo = _repo_root()
     story = _resolve_launch_story(repo, str(title or "").strip())
     project = project_root_for_story_id(story.story_id)
-    play_root = project / "Play"
+    play_root = project_game_root(project)
     from cf.ifserver.data.project_source import authoritative_ni_source, verify_source_story_product
     if authoritative_ni_source(project) is not None:
         from cf.build_cinterforge.interactiveFiction.terminal_play import validate

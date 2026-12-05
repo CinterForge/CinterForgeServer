@@ -1384,6 +1384,11 @@ def inform7_source_outline(text: str) -> dict[str, Any]:
     for subject, relation, parent, where in placements:
         if player_name and key(parent) == 'player':
             parent = player_name
+        if not player_name and key(parent) == 'player' and key(subject) in entities and relation in ('carried by', 'worn by'):
+            relations.append({'from': entities[key(subject)]['name'], 'to': 'player',
+                              'from_key': entities[key(subject)]['key'], 'to_key': '@player',
+                              'relation': relation, 'basis': 'authored', 'span': where})
+            continue
         if key(subject) not in entities or key(parent) not in entities:
             issue('unresolved-placement', f'{subject} {relation} {parent}', where)
             continue

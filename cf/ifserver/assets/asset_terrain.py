@@ -218,10 +218,10 @@ def ensure_story_terrain_assets(alias: str, story_id: str = "", title: str = "")
             rec={"id":rid,"name":stem.replace('_',' ').title(),"description":"World terrain","image":"","asset3d":asset_path,"assets":[{"kind":"3d","path":asset_path,"label":stem.replace('_',' ').title(),"primary":True}],"category":"terrain","tags":["terrain"],"terrain_source":"legacy_shell"}
         records[rid]=rec; result.append(dict(rec))
         log(f"terrain-migrated alias={alias} source={source} asset={asset_path} blockify={meta.get('file','')}")
-    obj_path.parent.mkdir(parents=True,exist_ok=True); obj_path.write_text(json.dumps(payload,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+    wd.write_catalog_dataset(obj_path.parent, "objects", payload)
     editable=wd.editable_dir(alias)
-    if editable:
-        editable.mkdir(parents=True,exist_ok=True); (editable/"objects.json").write_text(json.dumps(payload,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+    if editable and editable != obj_path.parent:
+        wd.write_catalog_dataset(editable, "objects", payload)
     return result
 
 
@@ -544,11 +544,8 @@ def terrain_world_payload(alias: str, story_id: str = "", title: str = "") -> li
     if world_data_changed:
         target = wd.editable_dir(alias, story_id) or wd.canonical_dir(alias)
         target.mkdir(parents=True, exist_ok=True)
-        (target / "objects.json").write_text(
-            json.dumps(objects, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        log(f"terrain-worlddata-uci-save alias={alias} path={target / 'objects.json'}")
+        saved = wd.write_catalog_dataset(target, "objects", objects)
+        log(f"terrain-worlddata-uci-save alias={alias} path={saved}")
     return rows
 
 def ensure_all_story_terrain_assets() -> None:

@@ -64,7 +64,8 @@ def _stage_verified_replays(root: Path) -> None:
         return
     destination_root = root / "SolutionValidation"
     for project in sorted(projects_root.glob("STORY-*"), key=lambda path: path.name.casefold()):
-        source = project / "Validation" / "Solution" / "verified_replay.jsonl"
+        from cf.ifserver.data.project_paths import project_validation_root
+        source = project_validation_root(project) / "Solution" / "verified_replay.jsonl"
         if not source.is_file():
             continue
         destination = destination_root / project.name / "verified_replay.jsonl"

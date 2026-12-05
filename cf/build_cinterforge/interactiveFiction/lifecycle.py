@@ -674,6 +674,7 @@ def validate_environment(manifest,system,arch):
     required += _required_player_files()
     required += ('CinterForgeServer/cf/runtime/if_runtime.py',
                  'CinterForgeServer/cf/ifserver/engine/conversation.py',
+                 'CinterForgeServer/cf/ifserver/engine/story_session.py',
                  'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive',
                  'Tools/Dialogue/manifest.json','Tools/Dialogue/rivescript.min.js',
                  'Tools/Dialogue/RiveScript-LICENSE','Tools/Dialogue/StandardBrain-LICENSE',
@@ -692,11 +693,44 @@ def validate_environment(manifest,system,arch):
     if missing or not any(n.startswith(IF_PREFIX+'Tools/Inform7/') for n in files) or not any(n.startswith(IF_PREFIX+'ThirdPartyWebTools/') for n in files):
         raise RuntimeError(f'Incomplete RuntimeEnv IF closure: {missing}')
 
+def _validate_source_test_receipt(project, candidate, identity, report, runtime_sha256):
+    """Require current reference replay evidence, independently of native coverage."""
+    from cf.ifserver.maintenance.update_data import authored_walkthrough
+
+    def invalid():
+        raise RuntimeError(f'{project.name}: invalid source-backed Test receipt')
+
+    if (report.get('schema') != 'cinterforge.inform7.source-test.v1'
+            or report.get('candidate') != identity
+            or report.get('glulxe_runtime_sha256') != runtime_sha256):
+        invalid()
+    contract = authored_walkthrough(project)
+    authored = report.get('authored_replay', {})
+    authored_pass = (contract is not None and authored.get('status') == 'passed'
+                     and type(authored.get('observed_score')) is int
+                     and authored['observed_score'] == contract['expected_score']
+                     and authored.get('validation_sha256') == contract['validation_sha256']
+                     and authored.get('walkthrough_sha256') == contract['walkthrough_sha256'])
+    # When an authored contract exists, missing/stale evidence must not be
+    # masked by a successful solver-generated route.
+    if contract is not None and not authored_pass:
+        invalid()
+    native_status = report.get('native_solution', {}).get('status')
+    native_supported = (candidate.get('native_profile_supported') is True
+                        and candidate.get('compiler_world', {}).get('identity_resolved') is True)
+    if native_supported:
+        if native_status != 'won' or not report.get('reference_victory_message'):
+            invalid()
+    elif native_status != 'unsupported' or not authored_pass:
+        invalid()
+
+
 def _validate_source_backed_release_readiness(*, require_test=False):
-    """Validate the actual local Story/Play closure, not merely a candidate.
+    """Validate the actual local Game and Site closure, not merely a candidate.
 
     Stage validates Build bytes without executing a game. Publish also requires
-    the matching Test receipt. Never accept cached Z-code products for .ni.
+    matching reference replay evidence, independent of native coverage.
+    Never accept cached Z-code products for .ni.
     """
     from cf.ifserver.data.project_source import authoritative_ni_source, verify_source_story_product
     from .terminal_play import validate as validate_terminal
@@ -712,24 +746,24 @@ def _validate_source_backed_release_readiness(*, require_test=False):
                     and authored.get('project_type')=='Series'
                     and authored.get('play',{}).get('enabled') is False):
                 continue
-        manifest=project/'Play/manifest.json'
+        manifest=project/'Game/manifest.json'
         if not manifest.is_file():
             raise RuntimeError(f'{project.name}: Inform 7 source requires Glulx/Glulxe Story/Play; run Build')
         pack=json.loads(manifest.read_bytes())
         identity=pack.get('source_candidate')
         if pack.get('interpreter')!='glulxe' or not identity:
             raise RuntimeError(f'{project.name}: Inform 7 source requires Glulx/Glulxe Story/Play; refusing stale legacy Pack')
-        receipt=verify_source_story_product(project/'Story',identity=identity,project=project)
-        verify_source_story_product(project/'Play/Story',identity=identity,project=project)
-        validate_terminal(project/'Play',project.name)
+        receipt=verify_source_story_product(project/'Source/Intermediates',identity=identity,project=project)
+        verify_source_story_product(project/'Game/Story',identity=identity,project=project)
+        validate_terminal(project/'Game',project.name)
         archive=project_bundle()/f'{project.name}.tar.gz'
         if not archive.is_file():
             raise RuntimeError(f'{project.name}: current source-backed distribution archive missing')
         with tarfile.open(archive,'r:gz') as tf:
-            members=['Play/manifest.json','Play/index.html']
-            members.extend(f'{base}/{name}' for base in ('Story','Play/Story')
+            members=['Game/manifest.json','Game/index.html','Site/index.html','Site/site-manifest.json']
+            members.extend(f'{base}/{name}' for base in ('Source/Intermediates','Game/Story')
                            for name in ('candidate.json',*receipt['files']))
-            members.extend(f'Play/Runtime/Libs/Glulxe/{name}' for name in RUNTIME_SHA256)
+            members.extend(f'Game/Runtime/Libs/Glulxe/{name}' for name in RUNTIME_SHA256)
             for rel in members:
                 try:
                     member=tf.extractfile(f'{project.name}/{rel}')
@@ -738,14 +772,11 @@ def _validate_source_backed_release_readiness(*, require_test=False):
                 if member is None or hashlib.sha256(member.read()).hexdigest()!=digest(project/rel):
                     raise RuntimeError(f'{project.name}: stale source-backed archive member {rel}')
         if require_test:
-            evidence=root()/'Intermediates/SourceStoryTests'/project.name/identity/'replay.json'
+            evidence=project/'Source/Intermediates/Validation'/identity/'replay.json'
             if not evidence.is_file():
                 raise RuntimeError(f'{project.name}: current source-backed Test receipt missing')
             report=json.loads(evidence.read_bytes())
-            if (report.get('schema')!='cinterforge.inform7.source-test.v1' or report.get('candidate')!=identity
-                    or report.get('native_solution',{}).get('status')!='won'
-                    or report.get('glulxe_runtime_sha256')!=RUNTIME_SHA256 or not report.get('reference_victory_message')):
-                raise RuntimeError(f'{project.name}: invalid source-backed Test receipt')
+            _validate_source_test_receipt(project, receipt, identity, report, RUNTIME_SHA256)
 
 
 def stage(report):
@@ -758,7 +789,7 @@ def publish(python, channel, report):
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     if channel=='dryrun': return
     # Share the explicit release-owner decision with RuntimeEnv publication.
-    if any((p/'Story/candidate.json').is_file() for p in (root()/'Projects').glob('STORY-*')):
+    if any((p/'Source/Intermediates/candidate.json').is_file() for p in (root()/'Projects').glob('STORY-*')):
         from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
         require_redistribution_review(report=report)
     if channel not in ('internal','beta','release'):
@@ -779,7 +810,8 @@ def main():
         return 0
     if sys.argv[1:]==['runtime-staging']:
         from cf.ifserver.maintenance.runtime_staging import stage_many
-        ids=sorted(p.name for p in (root()/'Projects').glob('STORY-*') if (p/'Play/manifest.json').is_file())
+        from cf.ifserver.data.project_paths import project_game_root
+        ids=sorted(p.name for p in (root()/'Projects').glob('STORY-*') if (project_game_root(p)/'manifest.json').is_file())
         with tempfile.TemporaryDirectory(prefix='if-runtime-',dir=root()) as tmp:
             saved=Path(tmp)/'Collaboration'
             current=root()/'Runtime/Collaboration'

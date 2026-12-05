@@ -72,10 +72,13 @@ def if_engine_root(repo_root: Path) -> Path:
 
 
 def if_projects_root(repo_root: Path) -> Path:
-    return interactive_fiction_root(repo_root) / "Projects"
+    from cf.ifserver.data.project_paths import configured_build_project
+    selected = configured_build_project()
+    return selected.parent if selected is not None else interactive_fiction_root(repo_root) / "Projects"
 
 def if_story_play_root(repo_root: Path, story_id: str) -> Path:
-    return if_projects_root(repo_root) / story_id / "Play"
+    from cf.ifserver.data.project_paths import project_game_root
+    return project_game_root(if_projects_root(repo_root) / story_id)
 
 
 def if_runtime_root(repo_root: Path) -> Path:

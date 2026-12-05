@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -21,6 +22,7 @@ REGISTRY = 'https://registry.npmjs.org'
 METADATA_URL = f'{REGISTRY}/{PACKAGE}/{VERSION}'
 ARCHIVE_NAME = f'{PACKAGE}-{VERSION}.tgz'
 ARCHIVE_URL = f'{REGISTRY}/{PACKAGE}/-/{ARCHIVE_NAME}'
+ARCHIVE_SHA256 = '672a65fb2c6cb039e8d29d1c2cb64f3f4fe8565b7117e073004e82a8ee249df3'
 REQUIRED = ('package/build/glulxe.js', 'package/build/glulxe.wasm',
             'package/build/asyncglk.js', 'package/package.json')
 
@@ -112,7 +114,7 @@ def glulxe_runtime_members(cache: Path) -> dict[str, bytes]:
     archive = cache / ARCHIVE_NAME
     receipt = _verify(archive, cache / 'registry.json')
     # Pin the actual upstream artifact inspected and exercised on 2026-12-02.
-    if receipt['archive_sha256'] != '672a65fb2c6cb039e8d29d1c2cb64f3f4fe8565b7117e073004e82a8ee249df3':
+    if receipt['archive_sha256'] != ARCHIVE_SHA256:
         raise RuntimeError('Glulxe prebuilt differs from the pinned upstream archive')
     output = {}
     with tarfile.open(archive, 'r:gz') as tar:
@@ -159,6 +161,17 @@ def prepare_local_runtime(cache: Path, report=print) -> Path:
     return root
 
 
+def runtime_root(builds: Path) -> Path:
+    """Use the sealed RuntimeEnv engine in installed consumers, never a cache fallback."""
+    packaged = os.environ.get('CINTERFORGE_IF_TOOLCHAIN_ROOT', '').strip()
+    if packaged:
+        bundle = Path(packaged).expanduser()
+        if not bundle.is_absolute():
+            raise RuntimeError('Packaged IF toolchain root must be absolute')
+        return bundle / 'Tools/Glulxe'
+    return Path(builds) / 'InteractiveFiction/Glulxe/Runtime' / VERSION
+
+
 def verify_local_runtime(root: Path) -> dict[str, Path]:
     """Build consumes existing selected files only; never downloads."""
     root = Path(root)
@@ -176,9 +189,58 @@ def verify_local_runtime(root: Path) -> dict[str, Path]:
 LICENSE_REVIEW_ENV = 'CINTERFORGE_GLULXE_LICENSE_REVIEW'
 LICENSE_REVIEW_TOKEN = 'emglken-0.7.2-672a65fb2c6cb039'
 
+def _review_path() -> Path:
+    # Maintainer-local state, outside the repository, caches and distributions.
+    from cf.io.CinterIO import cinterforgeServerBuildsRootPath
+    return cinterforgeServerBuildsRootPath() / 'Approvals' / 'Glulxe.json'
+
+
+def _review_record() -> dict:
+    return {'schema': 'cinterforge.glulxe-redistribution-review.v1',
+            'decision': 'approved', 'token': LICENSE_REVIEW_TOKEN,
+            'package': PACKAGE, 'version': VERSION,
+            'archive_sha256': ARCHIVE_SHA256, 'runtime_sha256': RUNTIME_SHA256}
+
+
+def _has_review(path: Path) -> bool:
+    try:
+        return (not path.is_symlink() and path.is_file() and
+                json.loads(path.read_text(encoding='utf-8')) == _review_record())
+    except (OSError, ValueError):
+        return False
+
+
+def _save_review(path: Path) -> None:
+    # Atomic replacement; NamedTemporaryFile restricts POSIX permissions to
+    # the owner. A failed save must not be treated as durable approval.
+    pending = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8',
+                                         prefix='.glulxe-review-', dir=path.parent,
+                                         delete=False) as stream:
+            pending = Path(stream.name)
+            json.dump(_review_record(), stream, indent=2, sort_keys=True)
+            stream.write('\n')
+        pending.replace(path)
+        if not _has_review(path):
+            raise OSError('saved acknowledgement could not be verified')
+    except OSError as exc:
+        raise RuntimeError(f'Cannot save Glulxe release-owner review: {path}: {exc}') from exc
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
 def require_redistribution_review(*, prompt=False, report=print):
     import os, sys
+    # An explicitly supplied token remains supported for CI. It authorizes
+    # this invocation, without implicitly changing the local approval state.
     if os.environ.get(LICENSE_REVIEW_ENV) == LICENSE_REVIEW_TOKEN:
+        return
+    path = _review_path()
+    if _has_review(path):
+        report(f'[Cinter publish] Reusing saved release-owner Glulxe review: {path}')
         return
     message = ("Glulxe: Emglken 0.7.2 selected Glulxe JS/WASM only. Upstream lists "
                "Glulxe, Emglken and RemGlk-rs as MIT; the entire npm archive also "
@@ -193,7 +255,7 @@ def require_redistribution_review(*, prompt=False, report=print):
         except EOFError:
             answer = ''
         if answer.strip().lower() in ('y', 'yes'):
-            os.environ[LICENSE_REVIEW_ENV] = LICENSE_REVIEW_TOKEN
-            report('[Cinter publish] Release-owner Glulxe review acknowledged for this invocation.')
+            _save_review(path)
+            report(f'[Cinter publish] Release-owner Glulxe review saved: {path}')
             return
-    raise RuntimeError(f'Publish requires explicit release-owner Glulxe review. After review, run with {LICENSE_REVIEW_ENV}={LICENSE_REVIEW_TOKEN} or answer the interactive preflight. Local Setup/Build/Stage/Test need no approval.')
+    raise RuntimeError(f'Publish requires explicit release-owner Glulxe review. After review, run with {LICENSE_REVIEW_ENV}={LICENSE_REVIEW_TOKEN} or answer the interactive preflight once. Saved approval: {path}. Local Setup/Build/Stage/Test need no approval.')

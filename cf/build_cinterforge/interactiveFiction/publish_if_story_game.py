@@ -56,7 +56,8 @@ def _public_base(cfg:dict)->str:
 def publish(repo:Path, story_id:str, *, config:Path|None=None, provider:str|None=None, prefix:str|None=None)->str:
     repo=repo.resolve(); story_id=story_id.strip()
     if not story_id or '/' in story_id or '\\' in story_id or '..' in story_id: raise RuntimeError(f'Invalid story id: {story_id!r}')
-    game=cinterforgeBuildsRootPath(repo)/'InteractiveFiction'/'Projects'/story_id/'Play'
+    from cf.ifserver.data.project_paths import project_game_root
+    game=project_game_root(cinterforgeBuildsRootPath(repo)/'InteractiveFiction'/'Projects'/story_id)
     if not game.is_dir(): raise RuntimeError(f'Built IF game missing: {game}')
     if (game/'Assets').exists(): raise RuntimeError(f'{story_id}: shared Assets leaked into built game')
     if not (game/'index.html').is_file(): raise RuntimeError(f'{story_id}: Play/index.html missing from built game')

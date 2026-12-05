@@ -1525,13 +1525,20 @@ def prepare_inform7_build_candidate(repo: Path, project: Path) -> Path:
         raise PermissionError("Candidate output must be outside authored project")
     root.mkdir(parents=True, exist_ok=True)
     input_digest = inform7_authored_input_sha256(project)
+    try:
+        contract = authored_walkthrough(project)
+        if contract is not None:
+            log(f"{project.name}: authored walkthrough ready ({contract['expected_commands']} commands); replay deferred to Test")
+    except (OSError, ValueError) as exc:
+        log(f"{project.name}: authored validation input needs attention: {exc}; replay deferred to Test")
     model, reference, glulx_evidence = _compile_inform7_source_snapshot(project, root, glulx_reference=True)
     if reference is None or glulx_evidence is None:
         raise RuntimeError("Missing fresh Glulx reference product")
     profile = _native_profile_from_world_model(project, model)
     # Consume the same fresh model used by the native engine, not a second
     # independent parse or a stale compiled object's identity.
-    products = {"semantic.json": model, "native_game.json": profile}
+    from cf.ifserver.engine.story_bindings import generated_semantics
+    products = {"semantic.json": model, "native_game.json": profile, **generated_semantics(profile)}
     maps = [p for p in (project / "Data/map.json", project / "Data/map/map.json") if p.is_file()]
     if maps:
         products["reconciliation.json"] = inspect_inform7_map(project, outline=model)
@@ -2164,6 +2171,14 @@ def _assistant_series_is_non_runnable(repo: Path, story_id: str) -> bool:
 
 
 def _selected_assistant_story_ids(repo: Path, target_alias: str | None) -> list[str]:
+    from cf.ifserver.data.project_paths import configured_build_project
+    selected = configured_build_project()
+    if selected is not None:
+        from cf.ifserver.data.world_data import story_alias
+        expected = story_alias(selected.name, selected.name[6:].replace("-", " "))
+        if not target_alias or target_alias.strip().casefold() != expected.casefold():
+            raise RuntimeError(f"Build selection does not match selected project: {selected}")
+        return [selected.name]
     authored_ids = _assistant_story_ids(repo)
     if target_alias:
         # An Editor Build operates on one selected first-class story. Resolve
@@ -2371,6 +2386,106 @@ def build(repo: Path, workbook: Path, force: bool = False, *,
                               explicit_rebuild=explicit_rebuild)
 
 
+def authored_walkthrough(project: Path) -> dict[str, Any] | None:
+    """Read the optional authored validation contract, without running the VM."""
+    project = Path(project).resolve()
+    manifest = project / "Data/validation.json"
+    if not manifest.is_file():
+        return None
+    raw = manifest.read_bytes()
+    data = json.loads(raw)
+    if data == {}:
+        return None  # Empty authoring template is not an acceptance claim.
+    if not isinstance(data, dict) or data.get("schema") != "cinterforge.if.authored-solution.v1":
+        raise ValueError(f"{manifest}: invalid authored validation schema")
+    relative = Path(str(data.get("source") or ""))
+    source = (project / relative).resolve()
+    if (not relative.parts or relative.is_absolute() or ".." in relative.parts
+            or not source.is_relative_to(project / "Data") or not source.is_file()):
+        raise ValueError(f"{manifest}: expected a project-relative Data walkthrough file")
+    commands_raw = source.read_bytes()
+    commands = json.loads(commands_raw)
+    count, score, seed = data.get("expected_commands"), data.get("expected_score"), data.get("random_seed", 1)
+    markers = data.get("completion_markers", [])
+    if (not isinstance(commands, list) or any(not isinstance(c, str) or not c.strip()
+            or "\n" in c or "\r" in c for c in commands)
+            or type(count) is not int or count < 1 or len(commands) != count
+            or type(score) is not int or score < 0
+            or type(seed) is not int or not 1 <= seed <= 2147483647
+            or not isinstance(markers, list) or any(not isinstance(m, str) or not m.strip() for m in markers)
+            or not markers):
+        raise ValueError(f"{manifest}: invalid commands, count, score, seed or completion markers")
+    return {"source": relative.as_posix(), "commands": commands, "expected_commands": count,
+            "expected_score": score, "random_seed": seed, "completion_markers": markers,
+            "validation_sha256": hashlib.sha256(raw).hexdigest(),
+            "walkthrough_sha256": hashlib.sha256(commands_raw).hexdigest()}
+
+
+def _authored_final_score(output: str) -> int | None:
+    # Inform's final score report is explicit; never infer it from an arbitrary
+    # number, inventory count, turn count, or authored completion message.
+    pattern = (r"\b(?:you\s+(?:have\s+)?scored|(?:your\s+|total\s+)?score\s*(?:is|was|:|=|of))"
+               r"\s*(-?\d+)\b")
+    matches = re.findall(pattern, output, flags=re.IGNORECASE)
+    return int(matches[-1]) if matches else None
+
+
+def _test_authored_walkthrough(project: Path, candidate: Path, engine_root: Path,
+                              contract: dict[str, Any], machine_factory) -> dict[str, Any]:
+    """Independent deterministic reference replay. Reports even failed runs."""
+    from cf.ifserver.data.project_paths import project_validation_root
+    from cf.ifserver.maintenance.install import glulxe_wasm_install
+    from cf.ifserver.data.project_source import read_inform7_candidate_receipt, verify_inform7_candidate_source
+    receipt = read_inform7_candidate_receipt(candidate)
+    report = {"schema": "cinterforge.inform7.authored-replay.v1", "candidate": candidate.name,
+              "reference_sha256": receipt["files"]["reference.ulx"],
+              "runtime_sha256": dict(glulxe_wasm_install.RUNTIME_SHA256),
+              "contract": contract, "status": "failed", "startup": "", "steps": [],
+              "observed_score": None, "production_certified": False}
+    output_path = project_validation_root(project, source_backed=True) / candidate.name / "authored-replay.json"
+    machine = None
+    try:
+        machine = machine_factory(candidate / "reference.ulx", engine_root,
+                                  random_seed=contract["random_seed"])
+        report["startup"] = machine.startup_output
+        markers = [" ".join(m.casefold().split()) for m in contract["completion_markers"]]
+        def normalized(value):
+            return " ".join(str(value).casefold().split())
+        if any(m in normalized(report["startup"]) for m in markers):
+            raise RuntimeError("Completion marker already present before walkthrough")
+        for index, command in enumerate(contract["commands"], 1):
+            state = machine.submit(command)
+            report["steps"].append({"index": index, "command": command, "reference": state})
+            observed = normalized(state["output"])
+            completed = all(m in observed for m in markers)
+            if index < contract["expected_commands"] and (completed or state.get("finished")):
+                raise RuntimeError(f"Walkthrough completed or terminated early at command {index}")
+        final = report["steps"][-1]["reference"]["output"]
+        final_normalized = normalized(final)
+        if not all(m in final_normalized for m in markers):
+            raise RuntimeError("Expected completion markers absent after final command")
+        # The host returns a cumulative display buffer. Score evidence must
+        # come from the completion response, not an earlier SCORE command.
+        completion_start = max(final_normalized.rfind(m) for m in markers)
+        report["observed_score"] = _authored_final_score(final_normalized[completion_start:])
+        if report["observed_score"] != contract["expected_score"]:
+            raise RuntimeError(f"Expected score {contract['expected_score']}, observed {report['observed_score']}")
+        if authored_walkthrough(project) != contract:
+            raise RuntimeError("Authored validation inputs changed during replay")
+        verify_inform7_candidate_source(project, receipt)
+        report["status"] = "passed"
+    except Exception as exc:
+        report["error"] = str(exc)
+        raise
+    finally:
+        try:
+            if machine is not None:
+                machine.close()
+        finally:
+            _write_source_record(output_path, report)
+    return report
+
+
 def test_source_candidates(repo: Path) -> dict[str, Any]:
     """Test the exact aggregate Build selection, not a newly extracted model.
 
@@ -2379,10 +2494,11 @@ def test_source_candidates(repo: Path) -> dict[str, Any]:
     production certification. No authored files or candidate bytes are changed.
     """
     from cf.ifserver.data.project_source import (
-        read_inform7_candidate_member, read_inform7_candidate_receipt,
+        read_inform7_candidate_member, verified_source_candidate,
         verify_inform7_candidate_source,
     )
-    from cf.ifserver.engine.native_game import NativeGame, reference_command, solve_native_profile
+    from cf.ifserver.engine.native_game import reference_command, solve_native_profile
+    from cf.ifserver.engine.story_session import StoryProduct, StorySession
     from cf.ifserver.maintenance.install import glulxe_wasm_install
     from cf.runtime.if_runtime import GlulxeHeadless
 
@@ -2394,7 +2510,7 @@ def test_source_candidates(repo: Path) -> dict[str, Any]:
     if (selection.get("schema") != "cinterforge.inform7.source-selection.v1"
             or set(selected) != {project.name for project in projects}):
         raise RuntimeError("Source candidate selection is stale; run source candidate Build")
-    engine_root = builds_root(repo) / "InteractiveFiction/Glulxe/Runtime" / glulxe_wasm_install.VERSION
+    engine_root = glulxe_wasm_install.runtime_root(builds_root(repo))
     glulxe_wasm_install.verify_local_runtime(engine_root)
     results = {}
     for project in projects:
@@ -2402,37 +2518,68 @@ def test_source_candidates(repo: Path) -> dict[str, Any]:
         if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{64}", identity):
             raise RuntimeError(f"Invalid source candidate identity: {identity!r}")
         candidate = if_intermediates_root(repo) / "SourceStoryCandidates" / project.name / identity
-        receipt = read_inform7_candidate_receipt(candidate)
-        verify_inform7_candidate_source(project, receipt)
-        for name in receipt["files"]:
-            read_inform7_candidate_member(candidate, receipt, name)
+        receipt = verified_source_candidate(project, candidate)
         model = json.loads(read_inform7_candidate_member(candidate, receipt, "native_game.json"))
-        if (not receipt["native_profile_supported"] or model["diagnostics"]
-                or model["source_sha256"] != receipt["source_sha256"]
-                or not receipt["compiler_world"]["identity_resolved"]):
-            raise RuntimeError(f"{project.name}: unsupported native semantics; inspect candidate diagnostics")
         reference = candidate / "reference.ulx"
         if validate_glulx(reference)["sha256"] != receipt["files"]["reference.ulx"]:
             raise RuntimeError(f"{project.name}: reference integrity mismatch")
+        contract = authored_walkthrough(project)
+        authored_report = None
+        if contract is not None:
+            authored_report = _test_authored_walkthrough(project, candidate, engine_root, contract, GlulxeHeadless)
+            log(f"{project.name}: authored walkthrough PASS ({contract['expected_commands']} commands, score={authored_report['observed_score']})")
+        if (not receipt["native_profile_supported"] or model["diagnostics"]
+                or not receipt["compiler_world"]["identity_resolved"]):
+            # Native execution is a separate acceptance gate. A reference-only
+            # Test must never invent native success or a missing authored replay.
+            report = {
+                "schema": "cinterforge.inform7.source-test.v1",
+                "candidate": identity,
+                "native_solution": {"status": "unsupported", "diagnostics": model["diagnostics"],
+                                    "identity_resolved": receipt["compiler_world"]["identity_resolved"]},
+                "authored_replay": ({"status": authored_report["status"],
+                                     "observed_score": authored_report["observed_score"],
+                                     "validation_sha256": contract["validation_sha256"],
+                                     "walkthrough_sha256": contract["walkthrough_sha256"]}
+                                    if authored_report is not None else {"status": "not-authored"}),
+                "glulxe_runtime_sha256": dict(glulxe_wasm_install.RUNTIME_SHA256),
+                "production_certified": False,
+                "scope": "reference-only authored replay; native coverage incomplete",
+            }
+            verify_inform7_candidate_source(project, receipt)
+            report_root = if_intermediates_root(repo) / "SourceStoryTests" / project.name / identity
+            _write_source_record(report_root / "replay.json", report)
+            from cf.ifserver.data.project_paths import project_validation_root
+            _write_source_record(project_validation_root(project, source_backed=True) / identity / "replay.json", report)
+            results[project.name] = report
+            log(f"{project.name}: native replay SKIPPED (unsupported or unresolved semantics); "
+                f"authored reference replay={report['authored_replay']['status']}")
+            continue
         solution = solve_native_profile(model)
         if solution["status"] != "won":
             raise RuntimeError(f"{project.name}: native winning route not established: {solution['status']}")
-        native = NativeGame(model, provisional=True)
+        product = StoryProduct(candidate, identity=identity, project=project)
+        session = StorySession(product, player_id='acceptance-player', session_id='native-reference-replay', provisional=True)
+        independent = StorySession(product, player_id='independent-player', session_id='native-reference-replay', provisional=True)
+        initial = session.view()
+        independent_initial = independent.snapshot()
+        native = session.game
         route = solution["route"]
         commands = [reference_command(model, step) for step in route]
         if not commands:
             raise RuntimeError(f"{project.name}: startup-only victory replay not supported")
-        machine = GlulxeHeadless(reference, engine_root)
+        machine = product.open_reference(engine_root)
         transcript = []
         startup = machine.startup_output
         try:
             for step, command in zip(route, commands):
-                outcome = native.act(**step)
+                transition = session.act(**step)
+                outcome = transition["result"]
                 if not outcome['accepted']:
                     raise RuntimeError(f"{project.name}: native replay rejected {step!r}")
                 reference_state = machine.submit(command)
                 transcript.append({"command": command, "native": outcome,
-                                   "reference": reference_state})
+                                   "reference": reference_state, "session": transition})
             # The authored final message is independent of standard Inform
             # score/formatting prose. Require its first appearance at the final
             # command; a cumulative transcript could otherwise hide an early win.
@@ -2449,11 +2596,21 @@ def test_source_candidates(repo: Path) -> dict[str, Any]:
                 raise RuntimeError(f"{project.name}: reference replay did not show the native victory message at the final action: {expected!r}")
         finally:
             machine.close()
+        final_session = session.snapshot()
+        if independent.snapshot() != independent_initial:
+            raise RuntimeError(f"{project.name}: independent session state changed")
+        if not any(card['category'] == 'story' for card in final_session['earned_cards']):
+            raise RuntimeError(f"{project.name}: missing Story completion reward")
+        restored = StorySession(product, player_id='acceptance-player', session_id='native-reference-replay', provisional=True)
+        restored.restore(final_session)
+        if restored.snapshot() != final_session:
+            raise RuntimeError(f"{project.name}: Story session restore mismatch")
         verify_inform7_candidate_source(project, receipt)
         report = {
             "schema": "cinterforge.inform7.source-test.v1",
             "candidate": identity,
             "native_solution": solution,
+            "story_session": {"initial": initial, "final": session.view(), "independent": True, "restored": True},
             "reference_startup": startup,
             "reference_transcript": transcript,
             "reference_victory_message": expected,
@@ -2461,8 +2618,17 @@ def test_source_candidates(repo: Path) -> dict[str, Any]:
             "production_certified": False,
             "scope": "bounded winning-route reference replay; not full parity",
         }
+        if authored_report is not None:
+            report["authored_replay"] = {"status": authored_report["status"],
+                                         "observed_score": authored_report["observed_score"],
+                                         "validation_sha256": contract["validation_sha256"],
+                                         "walkthrough_sha256": contract["walkthrough_sha256"]}
+        else:
+            report["authored_replay"] = {"status": "not-authored"}
         report_root = if_intermediates_root(repo) / "SourceStoryTests" / project.name / identity
         _write_source_record(report_root / "replay.json", report)
+        from cf.ifserver.data.project_paths import project_validation_root
+        _write_source_record(project_validation_root(project, source_backed=True) / identity / "replay.json", report)
         results[project.name] = report
         log(f"{project.name}: bounded native/reference winning-route replay PASS; no production certification")
     return results
@@ -2556,8 +2722,13 @@ def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
     rows, rights, excluded = load_rows(workbook)
     acquisition_by_id = {story_card_id(str(row.get("ifdb_title") or row.get("query_title") or "").strip()): row
                          for row in rows if row.get("ifdb_title") or row.get("query_title")}
-    rows = (merge_registered_local_stories(repo, rows, source_ids=source_ids)
-            if source_ids else merge_registered_local_stories(repo, rows))
+    from cf.ifserver.data.project_paths import configured_build_project
+    selected_project = configured_build_project()
+    # A selected source-backed Story needs no maintainer runtime or source
+    # archive belonging to other registered titles (especially Dracula).
+    if not (selected_project is not None and selected_project.name in source_ids):
+        rows = (merge_registered_local_stories(repo, rows, source_ids=source_ids)
+                if source_ids else merge_registered_local_stories(repo, rows))
     rows = _select_assistant_story_rows(repo, rows, target_alias=target_alias, source_ids=source_ids)
     if not rows and not source_candidates:
         raise RuntimeError("Agatha Assistant has no authored STORY titles")
@@ -2596,7 +2767,7 @@ def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
 
     root = builds_root(repo) / "InteractiveFiction"
     downloads = root / "Downloads"
-    projects = root / "Projects"
+    projects = selected_project.parent if selected_project is not None else root / "Projects"
     artwork = root / "Artwork"
     extracted = root / "Extracted"
     compiled = root / "Compiled"
@@ -2695,7 +2866,8 @@ def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
             raise RuntimeError(f"{title}: missing runtime URL or filename")
 
         retained = downloads / card_id / Path(filename).name
-        local_runtimes = sorted(p for p in (projects / card_id / "Story").glob("*")
+        from cf.ifserver.data.project_paths import project_semantic_root
+        local_runtimes = sorted(p for p in project_semantic_root(projects / card_id).glob("*")
                                 if p.is_file() and p.suffix.casefold() in Z_SUFFIXES)
         if (os.environ.get("CINTERFORGE_IF_OFFLINE") == "1" and explicit_rebuild
                 and not retained.is_file() and len(local_runtimes) == 1 and not runtime_url.startswith("file:")):

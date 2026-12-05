@@ -10,6 +10,8 @@ if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
 import argparse, errno, gzip, hashlib, json, os, shutil, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager
+from cf.ifserver.data.project_paths import project_game_root
+from cf.build_cinterforge.interactiveFiction.stage_if_story_products import SITE_BUILD_DIRECTORY
 from pathlib import Path
 # v3 remains the distribution contract.  The optional 'series' collection is an
 # additive extension; changing the schema for it would make an updated Setup unable
@@ -119,7 +121,7 @@ def validate(root, expected_ids=None):
         # without a standalone Play closure and must not enter the distribution.
         ids=expected
     for sid in ids:
-        p=root/sid/'Play'; missing=[x for x in ('index.html','Runtime','Story','Style','Media') if not (p/x).exists()]
+        p=project_game_root(root/sid); missing=[x for x in ('index.html','Runtime','Story','Style','Media') if not (p/x).exists()]
         if missing: raise RuntimeError(f'{sid}: incomplete platform story Pack: {missing}')
         if (p/'Assets').exists(): raise RuntimeError(f'{sid}: shared Assets leaked into story Pack')
         if any(q.is_symlink() for q in p.rglob('*')): raise RuntimeError(f'{sid}: standalone story Pack contains symlink/alias')
@@ -141,7 +143,7 @@ def _iter_distribution_files(pack: Path):
     IFPlayer authoring/session output and can contain CodeWorkspace/Project views
     back into the repository, so it must be pruned before traversal.
     """
-    ignored_directories = {'__pycache__', '.pytest_cache'}
+    ignored_directories = {'__pycache__', '.pytest_cache', '__MACOSX'}
     ignored_files = {'.DS_Store'}
 
     for current_root, directory_names, file_names in os.walk(pack, topdown=True):
@@ -150,18 +152,20 @@ def _iter_distribution_files(pack: Path):
 
         directory_names[:] = [
             name for name in directory_names
-            if name not in ignored_directories
+            if name not in ignored_directories and not name.startswith('._')
             and not (relative_root == Path('.') and name == 'Runtime')
+            and not (relative_root == Path('Source/Intermediates') and name == SITE_BUILD_DIRECTORY)
         ]
 
         for name in file_names:
-            if name in ignored_files or name.endswith('.pyc'):
+            if name in ignored_files or name.startswith('._') or name.endswith('.pyc'):
                 continue
             yield current / name
 
 def _copy_delta(pack,starter,stage,progress=None):
     files=[]; omitted=0
-    play_manifest=pack/'Play/manifest.json'
+    game=project_game_root(pack)
+    play_manifest=game/'manifest.json'
     terminal=play_manifest.is_file() and json.loads(play_manifest.read_text(encoding='utf-8')).get('presentation')=='terminal'
     sources=sorted(_iter_distribution_files(pack),key=lambda p:p.as_posix().casefold())
     total=len(sources)
@@ -175,7 +179,7 @@ def _copy_delta(pack,starter,stage,progress=None):
         # Story, Project metadata, thumbnails, and every other project-owned file
         # must remain in the story archive so a fresh Mac/Windows install is an
         # editor-capable Project rather than a Play-only shell.
-        play_relative = Path(*rel.parts[1:]) if rel.parts and rel.parts[0] == 'Play' else None
+        play_relative = Path(*rel.parts[1:]) if rel.parts and rel.parts[0] == game.name else None
         common = bool(play_relative and play_relative.parts and play_relative.parts[0] in SHARED_TOP)
         if not terminal and common and _same(src, starter / play_relative):
             omitted += 1
@@ -516,15 +520,17 @@ def install(bundle_root,root,starter_root):
         if not archive.is_file() or _sha(archive)!=row.get('sha256'): raise RuntimeError(f'{sid}: story Pack archive missing or hash mismatch: {archive}')
         dst=root/sid
         stage=_unique_sibling(dst, 'installing')
-        play=stage/'Play'
-        play.mkdir(parents=True)
+        stage.mkdir(parents=True)
         try:
             # Extract first: Terminal packs own their entire minimal closure and
             # must not inherit the full RPG Starter Pack on installation.
             with _packaging_stage(root,'terminal-install-') as td:
                 with tarfile.open(archive,'r:gz') as tf: _extract_tar_data_compatible(tf,td)
                 extracted=Path(td)/sid
-                play_manifest=extracted/'Play/manifest.json'
+                extracted_game=project_game_root(extracted)
+                play=stage/extracted_game.name
+                play.mkdir(parents=True)
+                play_manifest=extracted_game/'manifest.json'
                 terminal=play_manifest.is_file() and json.loads(play_manifest.read_text(encoding='utf-8')).get('presentation')=='terminal'
                 if not terminal:
                     starter_html=starter/'ifplayer.html'

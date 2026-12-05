@@ -1,13 +1,32 @@
 """Authoritative Interactive Fiction project topology.
 
-Each first-class project is one directory: Builds/InteractiveFiction/Projects/<STORY-id>/{Source,Data,Story}.
-Source is editable story source, Data is editable authored WorldData/Map state, and Story is the last successful generated runtime/graph presentation.
-Generated/managed asset bytes remain exclusively under Builds/Assets. Each story's successful runnable Play closure lives under Projects/<STORY-id>/Play. Intermediates is scratch only.
+Each project owns authored Data and Source. Source-backed builds generate Source/Intermediates, Game and Site.
+Legacy compiled-only projects retain their existing Story/Play layout. Shared Assets remain outside the project.
 """
 from __future__ import annotations
 from pathlib import Path
 import os
 import re
+
+
+
+
+def project_semantic_root(project: Path, *, source_backed: bool = False) -> Path:
+    project = Path(project)
+    canonical = project / "Source" / "Intermediates"
+    return canonical if source_backed or (canonical / "candidate.json").is_file() else project / "Story"
+
+
+def project_game_root(project: Path, *, source_backed: bool = False) -> Path:
+    project = Path(project)
+    canonical = project / "Game"
+    return canonical if source_backed or canonical.exists() else project / "Play"
+
+
+def project_validation_root(project: Path, *, source_backed: bool = False) -> Path:
+    project = Path(project)
+    canonical = project / "Source" / "Intermediates" / "Validation"
+    return canonical if source_backed or canonical.exists() or (canonical.parent / "candidate.json").is_file() else project / "Validation"
 
 
 def repo_root() -> Path:
@@ -49,15 +68,37 @@ def interactive_fiction_root() -> Path:
     return Path(storage_root).expanduser().resolve() / "InteractiveFiction"
 
 
-def story_root() -> Path:
-    """One source/project authority: the workspace sibling Builds tree.
+def configured_build_project() -> Path | None:
+    """Exact authorized project passed to the dedicated Editor Build subprocess.
 
-    Collaborative IF Projects are build inputs, not per-Steam-install user saves.
-    Installed games are published Play closures; user progress is persisted in
-    CONV cards under the shared Cards library instead.
+    This is a project selection, not a storage-root override. Its parent is the
+    Projects authority for this invocation only; resources and scratch retain
+    the normal Server storage authority.
     """
-    from cf.io.CinterIO import cinterforgeBuildsRootPath
+    value = os.environ.get("CINTERFORGE_IF_BUILD_PROJECT", "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if (not path.is_absolute() or path.is_symlink() or not path.is_dir()
+            or not re.fullmatch(r"STORY-[A-Za-z0-9][A-Za-z0-9_-]*", path.name)):
+        raise ValueError(f"Invalid selected Story project: {path}")
+    path = path.resolve(strict=True)
+    if not (path / "Source").is_dir() or (path / "Source").is_symlink():
+        raise ValueError(f"Selected Story lacks authored Source: {path}")
+    # Never publish generated outputs through a symbolic link outside the
+    # selected project. The editable source/data remain in the chosen folder.
+    for relative in ("Source/Intermediates", "Game", "Site", "Story", "Play", "Validation"):
+        if (path / relative).is_symlink():
+            raise PermissionError(f"Unsafe selected Story output: {path / relative}")
+    return path
 
+
+def story_root() -> Path:
+    """Selected Editor Projects authority, otherwise the maintainer Builds tree."""
+    selected = configured_build_project()
+    if selected is not None:
+        return selected.parent
+    from cf.io.CinterIO import cinterforgeBuildsRootPath
     return Path(cinterforgeBuildsRootPath()).resolve() / "InteractiveFiction" / "Projects"
 
 
@@ -335,7 +376,7 @@ def migrate_legacy_projects() -> list[tuple[Path, Path]]:
     # Play tree is authoritative and the obsolete Pack duplicate is discarded.
     for project in sorted(projects.glob("STORY-*"), key=lambda path: path.name.casefold()):
         old_pack = project / "Pack"
-        play = project / "Play"
+        play = project_game_root(project)
         if not old_pack.exists():
             continue
         if play.exists():
@@ -360,7 +401,7 @@ def migrate_legacy_projects() -> list[tuple[Path, Path]]:
         for legacy_pack in sorted(legacy_packs.glob("STORY-*"), key=lambda path: path.name.casefold()):
             if not legacy_pack.is_dir():
                 continue
-            project_pack = projects / legacy_pack.name / "Play"
+            project_pack = project_game_root(projects / legacy_pack.name)
             project_pack.parent.mkdir(parents=True, exist_ok=True)
             if project_pack.exists():
                 shutil.rmtree(legacy_pack)
@@ -377,7 +418,7 @@ def migrate_legacy_projects() -> list[tuple[Path, Path]]:
         for legacy_pack in sorted(top_level_packs.glob("STORY-*"), key=lambda path: path.name.casefold()):
             if not legacy_pack.is_dir():
                 continue
-            project_pack = projects / legacy_pack.name / "Play"
+            project_pack = project_game_root(projects / legacy_pack.name)
             project_pack.parent.mkdir(parents=True, exist_ok=True)
             if project_pack.exists():
                 shutil.rmtree(legacy_pack)
@@ -423,7 +464,7 @@ def source_dir(alias: str) -> Path:
 
 
 def authored_story_dir(alias: str) -> Path:
-    return project_root(alias) / "Story"
+    return project_semantic_root(project_root(alias))
 
 
 def frobozz_project_root() -> Path:

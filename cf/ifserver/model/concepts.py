@@ -78,6 +78,10 @@ def _authored_object_record(node_id: str) -> dict | None:
     path = _active_authored_objects_path()
     if path is None:
         return None
+    # Source-backed stable catalog records are joined by semantic identity,
+    # never by obsolete compiler object numbers.
+    if (path.parent / "things.json").is_file():
+        return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
         rec = (payload.get("records") or {}).get(str(node_id)) if isinstance(payload, dict) else None
@@ -188,6 +192,10 @@ def _apply_authored_object_category_labels() -> None:
     path = _active_authored_objects_path()
     if path is None:
         return
+    # Source-backed stable catalog records are joined by semantic identity,
+    # never by obsolete compiler object numbers.
+    if (path.parent / "things.json").is_file():
+        return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

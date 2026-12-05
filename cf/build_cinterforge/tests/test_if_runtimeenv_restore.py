@@ -20,12 +20,36 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
     import hashlib
     names += ('CinterForgeServer/cf/runtime/if_runtime.py',) + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
     monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(('Tools/Glulxe/'+name).encode()).hexdigest() for name in g.RUNTIME_SHA256})
-    names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
+    names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/engine/story_session.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
     for n in (*names,*i._required_player_files()):
         p=tmp_path/'fixture'/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(n); files.append((i.IF_PREFIX+n,p))
     monkeypatch.setattr(i,'_payload',lambda *args: iter(files))
     i.seal(archive,'mac','arm64',verify,lambda _:None)
     i.validate_environment(verify(archive),'mac','arm64')
+    # Installed consumers must read the sealed engine, not a second copy in
+    # writable TerminalState. Test verified fixture bytes from the actual ZIP.
+    storage = tmp_path/'TerminalState'
+    bundle = tmp_path/'Installed/RuntimeEnv/python/iftoolchain'
+    developer = g.runtime_root(storage)
+    assert developer == storage/'InteractiveFiction/Glulxe/Runtime'/g.VERSION
+    with monkeypatch.context() as scoped:
+        scoped.setenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', str(bundle))
+        with zipfile.ZipFile(archive) as z:
+            for name in g.RUNTIME_SHA256:
+                path = bundle/'Tools/Glulxe'/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(z.read(i.IF_PREFIX+'Tools/Glulxe/'+name))
+        assert g.runtime_root(storage) == bundle/'Tools/Glulxe'
+        assert set(g.verify_local_runtime(g.runtime_root(storage))) == set(g.RUNTIME_SHA256)
+        assert not developer.exists()
+        # A valid developer cache must not hide a broken installed engine.
+        developer.mkdir(parents=True)
+        for name in g.RUNTIME_SHA256:
+            (developer/name).write_bytes((bundle/'Tools/Glulxe'/name).read_bytes())
+        (bundle/'Tools/Glulxe/glulxe.js').write_bytes(b'corrupt')
+        with pytest.raises(RuntimeError, match='Missing or corrupt Glulxe runtime member'):
+            g.verify_local_runtime(g.runtime_root(storage))
+    assert set(g.verify_local_runtime(g.runtime_root(storage))) == set(g.RUNTIME_SHA256)
     old=i.digest(archive)
     i.seal(archive,'mac','arm64',verify,lambda _:None)
     assert i.digest(archive)==old
@@ -1433,6 +1457,8 @@ Carry out meeting a faculty member (called host):
     assert not model['certified']
     with pytest.raises(ValueError, match='not certified'):
         NativeGame(model)
+    with pytest.raises(ValueError, match='Unresolved compiler identities'):
+        NativeGame(dict(model, compiler_world={'identity_resolved':False}), provisional=True)
     game = NativeGame(model, provisional=True)
     assert not game.act('meeting', noun='guide')['accepted']
     before = game.snapshot()
@@ -1452,10 +1478,260 @@ Carry out meeting a faculty member (called host):
     assert solved['route'] == [{'action':'going','direction':'north'}, {'action':'meeting','noun':'guide'}]
     assert solve_native_profile(model) == solved
     assert solve_native_profile(model, max_expansions=1)['status'] == 'limit-reached'
-    unsupported = compile_native_profile(source + '\nEvery turn:\n\tsay "Tick.".\n')
+    unsupported = compile_native_profile(source + '\nEvery turn:\n\tnow the moon is full.\n')
     assert any(d['code'] == 'unsupported-native-rule' for d in unsupported['diagnostics'])
     with pytest.raises(ValueError, match='Unsupported native semantics'):
         NativeGame(unsupported, provisional=True)
+
+    # Possession, not the transaction, is the achievement condition. Separate
+    # players begin with independent credit flags and retain spent-item credit.
+    achievement = compile_native_profile('"Achievement Test" by CinterForge\nUse scoring.\nThe maximum score is 2.\nA room has a text called location-key.\nA thing has a text called thing-key.\nA person has a text called character-key.\nAn object can be credited or uncredited. An object is usually uncredited.\nThe Hall is a room.\nThe location-key of the Hall is "hall".\nThe player is in the Hall.\nThe seller is a person in the Hall.\nThe character-key of the seller is "seller".\nThe token is a thing carried by the player.\nThe thing-key of the token is "token".\nUnderstand "credit" as the token.\nThe prize is a thing carried by the seller.\nThe thing-key of the prize is "prize".\nWhen play begins:\n\tnow the token is credited;\n\tincrease the score by 1.\nInstead of giving the token to the seller:\n\tnow the seller carries the token;\n\tnow the player carries the prize.\nEvery turn:\n\tif the player carries the prize and the prize is uncredited:\n\t\tnow the prize is credited;\n\t\tincrease the score by 1;\n\tif the score is the maximum score:\n\t\tend the story finally saying "Done!".\n')
+    assert not achievement['diagnostics'], achievement['diagnostics']
+    from cf.ifserver.engine.story_bindings import generated_semantics
+    assert generated_semantics(achievement)['scoring.json']['initial_score'] == 1
+    first = NativeGame(achievement, provisional=True)
+    other = NativeGame(achievement, provisional=True)
+    assert first.state['score'] == 1 and 'credited' in first.state['states']['token']
+    assert not first.command('take prize')['accepted']
+    assert first.command('give credit to seller')['won']
+    assert first.state['score'] == 2 and first.state['parents']['token'] == 'seller'
+    assert 'credited' in first.state['states']['token'] and 'credited' in first.state['states']['prize']
+    assert not first.command('give credit to seller')['accepted']
+    assert other.state['score'] == 1 and not other.state['won']
+    assert solve_native_profile(achievement)['score'] == 2
+
+    # A stack has one semantic Thing/credit identity even when two units can
+    # be spent independently. Exercise generic authored numeric predicates,
+    # arithmetic, Thing grammar, ownership transitions and session persistence.
+    from types import SimpleNamespace
+    from cf.ifserver.engine.native_game import reference_command
+    from cf.ifserver.engine.story_session import StorySession
+    counted = """"Counted Story" by CinterForge
+Use scoring.
+The maximum score is 2.
+A room has a text called location-key.
+A person has a text called character-key.
+A thing has a text called thing-key.
+A thing has a number called stack-count.
+An object can be credited or uncredited. An object is usually uncredited.
+The Hall is a room.
+The location-key of the Hall is "hall".
+The player is in the Hall.
+The seller is a person in the Hall.
+The character-key of the seller is "seller".
+The token is a thing carried by the player.
+The thing-key of the token is "token".
+The stack-count of the token is 2.
+The prize is a thing carried by the seller.
+The thing-key of the prize is "prize".
+Purchasing is an action applying to one visible thing.
+Understand "purchase [something]" as purchasing.
+When play begins:
+    now the token is credited;
+    increase the score by 1.
+Instead of purchasing the prize:
+    if the seller carries the prize and the player carries the token and the stack-count of the token is greater than 0:
+        decrease the stack-count of the token by 1;
+        now the player carries the prize;
+        say "Sold.";
+    otherwise:
+        say "Not sold.".
+Every turn:
+    if the player carries the prize and the prize is uncredited:
+        now the prize is credited;
+        increase the score by 1.
+"""
+    model = compile_native_profile(counted)
+    assert not model['diagnostics'], model['diagnostics']
+    # Synthetic product is deliberately only a source-level session fixture;
+    # the real Story Build/Test still verifies compiler identity and reference.
+    product = SimpleNamespace(profile=model, receipt={'compiler_world': {'identity_resolved': True}},
+                              story_id='STORY-Counted', identity='source-test', project=None)
+    session = StorySession(product, player_id='one', session_id='test', provisional=True)
+    assert session.view()['inventory_counts'] == {'token': 2}
+    assert [c['entity_id'] for c in session.view()['earned_cards']] == ['token']
+    assert reference_command(model, {'action':'purchasing', 'noun':'prize'}) == 'purchase prize'
+    bought = session.command('purchase prize')
+    assert bought['inventory_counts'] == {'prize':1, 'token':1}
+    assert bought['score'] == 2 and bought['inventory_count_changes'] == [
+        {'entity_id':'prize','before':0,'after':1}, {'entity_id':'token','before':2,'after':1}]
+    assert [c['entity_id'] for c in bought['new_cards']] == ['prize']
+    again = session.command('purchase prize')
+    assert again['score'] == 2 and not again['new_cards'] and not again['inventory_count_changes']
+    restored = StorySession(product, player_id='one', session_id='test', provisional=True)
+    assert restored.restore(session.snapshot()) == session.view()
+    assert restored.snapshot() == session.snapshot()
+    assert StorySession(product, player_id='two', session_id='test', provisional=True).view()['inventory_counts'] == {'token':2}
+
+    # Receipt-only changes must not invalidate an already purchased item or
+    # issue starting coins again. Legacy snapshots already carry a model hash.
+    from copy import deepcopy
+    saved = session.snapshot()
+    rebuilt = SimpleNamespace(**{**vars(product), 'identity': 'rebuilt-receipt'})
+    resumed = StorySession(rebuilt, player_id='one', session_id='test', provisional=True)
+    assert resumed.restore(saved) == {**session.view(), 'candidate': rebuilt.identity}
+    assert resumed.snapshot()['native'] == saved['native']
+    assert resumed.view()['earned_cards'] == saved['earned_cards']
+    assert not resumed.command('purchase prize')['inventory_count_changes']
+    for field in ('schema', 'story_id', 'player_id', 'session_id'):
+        invalid = {**saved, field: 'wrong'}
+        with pytest.raises(ValueError, match='identity mismatch: '+field):
+            resumed.restore(invalid)
+    corrupted = {**saved, 'score': 99}
+    before = resumed.snapshot()
+    with pytest.raises(ValueError, match='Inconsistent Story snapshot'):
+        resumed.restore(corrupted)
+    assert resumed.snapshot() == before
+
+    # Compiler/source provenance may change without changing executable rules.
+    moved = deepcopy(model)
+    moved['source_sha256'] = 'changed source evidence'
+    moved['rules'][0]['span']['line'] += 1
+    newer = SimpleNamespace(**{**vars(rebuilt), 'profile': moved})
+    migrated = StorySession(newer, player_id='one', session_id='test', provisional=True)
+    with pytest.raises(ValueError, match='native model mismatch'):
+        migrated.restore(saved)
+    assert migrated.restore(saved, previous_product=product)['score'] == 2
+    assert migrated.snapshot()['native']['state'] == saved['native']['state']
+    assert migrated.snapshot()['native']['model'] != saved['native']['model']
+    # A different rule, even if its score/state shape happens to fit, is not
+    # compatible. Nor may a different historical receipt authorize restore.
+    changed = deepcopy(moved)
+    changed['rules'][0]['effects'].append(['say', 'different gameplay'])
+    incompatible = SimpleNamespace(**{**vars(newer), 'profile': changed})
+    rejected = StorySession(incompatible, player_id='one', session_id='test', provisional=True)
+    before = rejected.snapshot()
+    with pytest.raises(ValueError, match='native model mismatch'):
+        rejected.restore(saved, previous_product=product)
+    assert rejected.snapshot() == before
+    with pytest.raises(ValueError, match='native model mismatch'):
+        migrated.restore(saved, previous_product=rebuilt)
+
+    # Live hosts prepare first, confirm physical mutations, and commit exactly
+    # once. A failed physical transaction must not consume a coin or award a Card.
+    staged = StorySession(product, player_id='one', session_id='live', provisional=True)
+    original = staged.snapshot()
+    prepared = staged.prepare_action('purchasing', noun='prize')
+    assert staged.snapshot() == original
+    assert prepared['transition']['inventory_count_changes'] == bought['inventory_count_changes']
+    assert prepared['candidate_snapshot']['score'] == 2
+    with pytest.raises(RuntimeError, match='awaiting commit or abort'):
+        staged.command('purchase prize')
+    with pytest.raises(RuntimeError, match='awaiting commit or abort'):
+        staged.restore(original)
+    with pytest.raises(ValueError, match='Unknown prepared'):
+        staged.commit_action('invalid')
+    assert staged.abort_action(prepared['token']) == staged.view()
+    assert staged.snapshot() == original
+    with pytest.raises(ValueError, match='Unknown prepared'):
+        staged.commit_action(prepared['token'])
+    with pytest.raises(ValueError, match='Unknown entity'):
+        staged.prepare_action('purchasing', noun='missing')
+    assert staged.snapshot() == original
+    prepared = staged.prepare_action('purchasing', noun='prize')
+    token = prepared['token']
+    prepared['candidate_snapshot']['native']['state']['score'] = 999
+    prepared['transition']['new_cards'].clear()
+    committed = staged.commit_action(token)
+    assert committed['score'] == 2 and committed['new_cards'] == bought['new_cards']
+    assert staged.snapshot()['score'] == 2
+    with pytest.raises(ValueError, match='Unknown prepared'):
+        staged.commit_action(token)
+    repeated = staged.prepare_action('purchasing', noun='prize')
+    assert not repeated['transition']['inventory_count_changes']
+    assert not repeated['transition']['new_cards']
+    staged.abort_action(repeated['token'])
+
+    unique = SimpleNamespace(profile=achievement, receipt=product.receipt,
+                             story_id='STORY-Unique', identity='unique-test', project=None)
+    uncounted = StorySession(unique, player_id='one', session_id='live', provisional=True)
+    plan = uncounted.prepare_action('giving', noun='token', second='seller')
+    assert plan['transition']['inventory_count_changes'] == [
+        {'entity_id':'prize','before':0,'after':1}, {'entity_id':'token','before':1,'after':0}]
+    assert not uncounted.view()['won'] and 'inventory_counts' not in uncounted.view()
+    assert uncounted.commit_action(plan['token'])['won']
+
+
+def test_person_place_thing_achievement_contract():
+    from types import SimpleNamespace
+    from cf.ifserver.engine.native_game import compile_native_profile
+    from cf.ifserver.engine.story_session import StorySession
+
+    source = """"Discovery Fixture" by CinterForge
+Use scoring.
+The maximum score is 3.
+A room has a text called location-key.
+A person has a text called character-key.
+A thing has a text called thing-key.
+An object can be credited or uncredited. An object is usually uncredited.
+Flatland is a room.
+The location-key of Flatland is "outside".
+The Hall is a room.
+The location-key of the Hall is "hall".
+The Hall is inside from Flatland.
+Hall-entering is an action applying to nothing.
+Understand "enter hall" as hall-entering.
+Carry out hall-entering:
+    try going inside.
+The player is in Flatland.
+The Guide is a person in the Hall.
+The character-key of the Guide is "guide".
+The token is a thing in the Hall.
+The thing-key of the token is "token".
+Meeting is an action applying to one visible thing.
+Understand "meet [someone]" as meeting.
+Carry out meeting the Guide:
+    if the Guide is uncredited:
+        now the Guide is credited;
+        increase the score by 1.
+After going to the Hall:
+    if the Hall is uncredited:
+        now the Hall is credited;
+        increase the score by 1;
+    continue the action.
+Every turn:
+    if the player carries the token and the token is uncredited:
+        now the token is credited;
+        increase the score by 1.
+"""
+    profile = compile_native_profile(source)
+    assert not profile['diagnostics'], profile['diagnostics']
+    product = SimpleNamespace(profile=profile, receipt={'compiler_world': {'identity_resolved': True}},
+                              story_id='STORY-Discovery', identity='fixture', project=None)
+    session = StorySession(product, player_id='one', session_id='test', provisional=True)
+    assert session.view()['score'] == 0
+    assert session.prepare_place_entry('outside') is None
+    for direction in ('north', 'south', 'east', 'west'):
+        assert session.command(direction)['score'] == 0
+        assert session.view()['room'] == 'outside'
+    assert session.command('enter hall')['score'] == 1
+    session = StorySession(product, player_id='one', session_id='test', provisional=True)
+    with pytest.raises(ValueError, match='Unknown Story Place'):
+        session.prepare_place_entry('guide')
+    plan = session.prepare_place_entry('hall')
+    assert session.view()['room'] == 'outside'
+    assert plan['transition']['new_cards'] == [
+        {'story_id': 'STORY-Discovery', 'category': 'places', 'entity_id': 'hall'}]
+    session.abort_action(plan['token'])
+    assert session.view()['score'] == 0
+    plan = session.prepare_place_entry('hall')
+    assert session.commit_action(plan['token'])['score'] == 1
+    assert session.prepare_place_entry('hall') is None
+    plan = session.prepare_place_entry('outside')
+    session.commit_action(plan['token'])
+    plan = session.prepare_place_entry('hall')
+    assert session.commit_action(plan['token'])['new_cards'] == []
+    assert session.command('meet guide')['new_cards'][0]['category'] == 'people'
+    assert session.command('meet guide')['new_cards'] == []
+    assert session.command('take token')['new_cards'][0]['category'] == 'things'
+    assert session.command('drop token')['new_cards'] == []
+    assert session.command('take token')['new_cards'] == []
+    assert session.view()['score'] == 3
+    assert len(session.view()['earned_cards']) == 3
+    restored = StorySession(product, player_id='one', session_id='test', provisional=True)
+    assert restored.restore(session.snapshot()) == session.view()
+    other = StorySession(product, player_id='two', session_id='test', provisional=True)
+    assert other.view()['score'] == 0 and other.view()['earned_cards'] == []
 
 
 def test_inform7_build_candidate_is_fresh_shared_and_nonproduction(tmp_path, monkeypatch):
@@ -1553,6 +1829,10 @@ Carry out completing:
     website = (candidate/'website.html').read_text()
     assert 'Lobby' in website and 'Private authoring preview' in website
     assert 'website.css' in receipt['files'] and 'website.html' in receipt['files']
+    from cf.ifserver.engine.story_bindings import generated_semantics
+    for name, value in generated_semantics(profile).items():
+        assert name in receipt['files'] and json.loads((candidate/name).read_bytes()) == value
+    assert 'class="cf-site-section" hidden' in website and 'data-directory-search' in website
     from cf.ifserver.engine.visualization import source_story_website_preview
     (data/'website.json').write_text(json.dumps({'title':'<Lobby>', 'labels':{'people':'Visitors'}, 'visibility':{'rules':False}}))
     theme = data/'WebsiteTheme'; theme.mkdir()
@@ -1561,6 +1841,48 @@ Carry out completing:
     assert b'&lt;Lobby&gt;' in themed['website.html'] and b'<Lobby>' not in themed['website.html']
     assert b'Visitors' in themed['website.html'] and b'id="rules"' not in themed['website.html']
     assert themed['website.css'].startswith(b'body{color:navy}')
+    from cf.ifserver.engine.visualization import build_source_story_site
+    from PIL import Image
+    site_result = build_source_story_site(project, semantic, profile)
+    site = project / 'Site'
+    assert site_result['counts']['places'] == 1
+    assert (site/'places/lobby.html').is_file()
+    assert (site/'map.html').is_file() and (site/'portfolio.html').is_file()
+    assert 'Map' in (site/'index.html').read_text() and 'Portfolio' in (site/'index.html').read_text()
+    assert json.loads((site/'portfolio.json').read_text()) == {'photos': []}
+    assert json.loads((site/'map.json').read_text())['logical'][0]['xyz'] == [1, 2, 3]
+    assert json.loads((site/'map.json').read_text())['logical'][0]['page'] == 'places/lobby.html'
+    assert '&lt;Lobby&gt;' in (site/'index.html').read_text()
+    assert 'Visitors' in (site/'index.html').read_text()
+    assert 'Private authoring preview' not in (site/'index.html').read_text()
+    assert len((site/'places/lobby.html').read_text().splitlines()) > 10
+    assert Image.open(site/'media/preview.png').size == (1200, 630)
+    assert 'color:navy' in (site/'media/theme/style.css').read_text()
+    assert old.read_bytes() == before[old]
+    (site/'obsolete.html').write_text('prior generated output')
+    # Finder may recreate metadata in the retired Site during recursive cleanup.
+    # Reproduce the reported ENOTEMPTY once and ensure publication still passes.
+    import errno
+    import shutil
+    real_rmtree = shutil.rmtree
+    attempts = []
+    scratch_root = project/'Source/Intermediates/SiteBuild'
+    def racing_rmtree(path, *args, **kwargs):
+        path = Path(path)
+        if path.parent == scratch_root:
+            attempts.append(path)
+            if len(attempts) == 1:
+                assert (path/'previous-Site/obsolete.html').is_file()
+                (path/'previous-Site/.DS_Store').write_bytes(b'Finder metadata')
+                raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+        return real_rmtree(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, 'rmtree', racing_rmtree)
+        build_source_story_site(project, semantic, profile)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert not (site/'obsolete.html').exists()
+    assert not list(scratch_root.iterdir())
+    assert not list(project.glob('.Site-build-*'))
     (data/'website.json').unlink(); (theme/'style.css').unlink(); theme.rmdir()
     from cf.ifserver.data.project_source import inspect_inform7_map
     from cf.ifserver.engine import build_layout
@@ -1601,6 +1923,10 @@ Carry out completing:
     assert {e['name'] for e in incomplete_semantic['entities'] if e['key'] is None} == {'Desk','Chair'}
     assert sum(d['code']=='unresolved-native-placement' for d in incomplete_model['diagnostics']) == 2
     assert incomplete_receipt['files']['native_game.json'] == hashlib.sha256((incomplete/'native_game.json').read_bytes()).hexdigest()
+    # An incomplete native model remains a valid compiled reference product.
+    from cf.ifserver.data.project_source import verified_source_candidate, verify_source_story_product
+    assert verified_source_candidate(project, incomplete) == incomplete_receipt
+    assert verify_source_story_product(incomplete, identity=incomplete.name, project=project) == incomplete_receipt
     retained = set(root.iterdir())
     def bad_backend(command, **kwargs):
         if command[0] == str(backend):
@@ -1683,6 +2009,7 @@ Carry out completing:
     monkeypatch.setattr(CinterIO, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
     monkeypatch.setattr(layout, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
     monkeypatch.setattr(stage, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
+    original_story_root = project_paths.story_root
     monkeypatch.setattr(project_paths, 'story_root', lambda: projects)
     monkeypatch.setattr(stage, '_registry', lambda *a: [])
     monkeypatch.setattr(packs, '_registry', lambda *a: [])
@@ -1709,10 +2036,14 @@ Carry out completing:
     row=catalog['items'][0]
     assert row['story_id']==project.name and row['runtime_format']=='.ulx' and row['source_candidate']==candidate.name
     assert (catalog_path.parent/row['runtime_payload']).read_bytes()==glulx
+    monkeypatch.setenv('CINTERFORGE_ASSETS_ROOT', str(tmp_path/'Builds/Assets'))
     stage.stage(tmp_path, alias)
-    assert not old.exists()
-    assert (project/'Story/reference.ulx').read_bytes()==glulx
-    assert (project/'Story/semantic.json').read_bytes()==(candidate/'semantic.json').read_bytes()
+    assert (project/'Site/index.html').is_file()
+    assert (project/'Site/site-manifest.json').is_file()
+    assert json.loads((project/'Source/Intermediates/Validation'/candidate.name/'replay.json').read_bytes())==report
+    assert old.read_bytes() == before[old]
+    assert (project/'Source/Intermediates/reference.ulx').read_bytes()==glulx
+    assert (project/'Source/Intermediates/semantic.json').read_bytes()==(candidate/'semantic.json').read_bytes()
     # Use the real pinned upstream runtime if acquired (as in maintainer Setup).
     # Structural packaging coverage must remain runnable on a clean test host.
     runtime=tmp_path/'Builds/InteractiveFiction/Glulxe/Runtime'/glulxe_wasm_install.VERSION
@@ -1725,11 +2056,117 @@ Carry out completing:
         (runtime/'glulxe.wasm').write_bytes(b'\x00asm\x01\x00\x00\x00')
         (runtime/'LICENSE').write_text('fixture license')
         monkeypatch.setattr(glulxe_wasm_install,'verify_local_runtime',lambda root: {name:root/name for name in glulxe_wasm_install.RUNTIME_SHA256})
+    # A scratch tree retained after a persistent filesystem error must not leak
+    # into the sealed Game or its embedded Site copy.
+    retained = project/'Source/Intermediates/SiteBuild/Site-build-retained'
+    retained.mkdir(parents=True, exist_ok=True)
+    (retained/'scratch.txt').write_text('not part of Game')
+    (retained/'.DS_Store').write_bytes(b'Finder metadata')
     packs.build(tmp_path, alias)
-    terminal_play.validate(project/'Play',project.name)
-    assert json.loads((project/'Play/manifest.json').read_bytes())['source_candidate']==candidate.name
-    assert (project/'Play/Story/reference.ulx').read_bytes()==glulx
-    assert (project/'Play/Story/native_game.json').read_bytes()==(candidate/'native_game.json').read_bytes()
+    assert not (project/'Game/Story/SiteBuild').exists()
+    assert not (project/'Site/Game/Story/SiteBuild').exists()
+    assert list(retained.parent.iterdir()) == [retained]
+    assert not list(project.glob('.Site-build-*'))
+    assert not list((project/'Site').glob('_cf_*'))
+    terminal_play.validate(project/'Game',project.name)
+    terminal_play.validate(project/'Site/Game',project.name)
+    assert (project/'Site/Game/manifest.json').read_bytes()==(project/'Game/manifest.json').read_bytes()
+    assert 'src="Game/index.html"' in (project/'Site/play.html').read_text()
+    assert json.loads((project/'Site/site-manifest.json').read_text())['game_entry']=='Game/index.html'
+    assert json.loads((project/'Game/manifest.json').read_bytes())['source_candidate']==candidate.name
+    assert (project/'Game/Story/reference.ulx').read_bytes()==glulx
+    assert (project/'Game/Story/native_game.json').read_bytes()==(candidate/'native_game.json').read_bytes()
+    assert not (project/'Game/Story/Validation').exists()
+    # The same existing production candidate -> Stage -> Game pipeline must
+    # publish into the exact selected external project, even with another
+    # copy of its ID in the ordinary developer Projects root. The compiler
+    # and VM remain the structural fixtures declared above.
+    selected = tmp_path / 'User Selected Projects' / project.name
+    shutil.copytree(project/'Source', selected/'Source', ignore=shutil.ignore_patterns('Intermediates'))
+    shutil.copytree(project/'Data', selected/'Data')
+    original_game = (project/'Game/manifest.json').read_bytes()
+    with monkeypatch.context() as scoped:
+        scoped.setenv('CINTERFORGE_IF_BUILD_PROJECT', str(selected))
+        scoped.setattr(project_paths, 'story_root', original_story_root)
+        scoped.setattr(u, '_installed_agatha_projects_root', original_story_root)
+        u.build(tmp_path, tmp_path/'unused.csv', target_alias=alias)
+        stage.stage(tmp_path, selected.name)
+        packs.build(tmp_path, selected.name)
+        terminal_play.validate(selected/'Game', selected.name)
+        terminal_play.validate(selected/'Site/Game', selected.name)
+        assert (selected/'Source/Intermediates/reference.ulx').read_bytes() == glulx
+        assert (selected/'Game/Story/reference.ulx').read_bytes() == glulx
+        assert (selected/'Site/index.html').is_file()
+        assert (project/'Game/manifest.json').read_bytes() == original_game
+        assert (selected/source.relative_to(project)).read_bytes() == source.read_bytes()
+        # Exercise the same Play shell with an installed-style engine and no
+        # dependency on the mutable developer engine cache.
+        installed_bundle = tmp_path/'Installed RuntimeEnv/python/iftoolchain'
+        shutil.copytree(runtime, installed_bundle/'Tools/Glulxe')
+        with monkeypatch.context() as installed:
+            installed.setenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', str(installed_bundle))
+            installed.setattr(CinterIO, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'TerminalState')
+            ifp = if_browser_code_root(tmp_path)/'IFPlayer'
+            installed_shell = tmp_path/'installed-play-shell'
+            selected_row = json.loads(catalog_path.read_bytes())['items'][0]
+            terminal_play.create_shell(installed_shell, ifp, catalog_path.parent/'Products'/selected.name,
+                                       selected/'Source/Intermediates', selected_row)
+            assert (installed_shell/'index.html').is_file()
+            assert (installed_shell/'Runtime/Libs/Glulxe/glulxe.wasm').read_bytes() == (runtime/'glulxe.wasm').read_bytes()
+            assert not (tmp_path/'TerminalState').exists()
+    # Explicit publication mirrors the generated Site, independent of native
+    # gameplay acceptance, and cannot touch any legacy Game/WorldData prefix.
+    from cf.build_cinterforge.interactiveFiction import publish_if_story_game as publisher
+    from cf.build_cinterforge.publishing import cloudflare_r2_sync as r2
+    from cf.build_cinterforge.publishing import content_catalog as content
+    prefix=f'interactive-fiction/sites/beta/{project.name}'
+    legacy=f'interactive-fiction/games/{project.name}/WorldData/keep.json'
+    release=f'interactive-fiction/sites/{project.name}/index.html'
+    remote={legacy:b'world', release:b'release', prefix+'/stale.html':b'stale', prefix+'/index.html':b'x'*(project/'Site/index.html').stat().st_size}
+    def list_remote(cfg, key):
+        return {name[len(key)+1:]:{'key':name,'size':len(data),'etag':'multipart-2'} for name,data in remote.items() if name.startswith(key+'/')}
+    def put_file(cfg,key,path,**kwargs): remote[key]=path.read_bytes()
+    def request(cfg,method,key='',body=b'',headers=None,**kwargs):
+        assert cfg['bucket']=='cinterforge'
+        if method=='GET':
+            if key not in remote: raise RuntimeError('R2 GET failed: HTTP 404: missing')
+            return 200, {'ETag':'"fixture"'},remote[key]
+        assert method=='PUT'
+        if key.endswith('/catalog.json'):
+            assert headers.get('If-Match' if key in remote else 'If-None-Match')==('"fixture"' if key in remote else '*')
+        remote[key]=body
+        return 200,{},b''
+    monkeypatch.setattr(r2,'_load_config',lambda *a,**kw: {'bucket':kw['required_bucket'],'endpoint_url':'https://example.invalid','object_prefix':'cinterforge'})
+    monkeypatch.setattr(r2,'_list_remote',list_remote)
+    monkeypatch.setattr(r2,'_put_file',put_file)
+    monkeypatch.setattr(r2,'_delete',lambda cfg,key: remote.pop(key))
+    monkeypatch.setattr(r2,'_request',request)
+    monkeypatch.delenv('CINTERFORGE_SETUP_DISABLE_UPLOADS',raising=False)
+    (project/'Site/.DS_Store').write_bytes(b'Finder')
+    assert publisher.publish(project,channel='beta')==f'https://cinterforge.ucreg.io/{prefix}/index.html'
+    expected={f'{prefix}/{rel}':(project/'Site'/rel).read_bytes() for rel in publisher._inventory(project/'Site')}
+    catalog_key='interactive-fiction/sites/beta/catalog.json'
+    assert json.loads(remote[catalog_key])['games'][project.name]['site']=='/'+prefix+'/index.html'
+    assert b'/cinterforge/assets/beta/' in remote['beta/index.html']
+    assert b'/CinterForgeCraftMaster/Worlds/beta/catalog.json' in remote['beta/index.html']
+    assert remote=={legacy:b'world',release:b'release',**expected,catalog_key:remote[catalog_key],'beta/index.html':remote['beta/index.html']}
+    committed=dict(remote)
+    assert not (project/'Site/.cinterforge_sync_hashes.json').exists()
+    (project/'Site/secret.rive').write_text('private dialogue')
+    with pytest.raises(RuntimeError,match='Private or scratch'):
+        publisher.publish(project,channel='beta')
+    assert remote==committed
+    (project/'Site/secret.rive').unlink()
+    publisher.unpublish(project,channel='beta')
+    assert json.loads(remote[catalog_key])['games']=={}
+    assert not any(key.startswith(prefix+'/') for key in remote)
+    assert remote[legacy]==b'world' and remote[release]==b'release'
+    assert publisher.publish(project,channel='beta')==f'https://cinterforge.ucreg.io/{prefix}/index.html'
+    assert content.destination('internal')['bucket']=='cdn-assets-dev'
+    assert content.destination('release')['root']=='index.html'
+    assert content.destination('beta')['root']=='beta/index.html'
+    assert content.destination('release')['games'] != content.destination('beta')['games']
+    (project/'Site/.DS_Store').unlink()
     assert source.read_bytes()==before[source] and overlay.read_bytes()==before[overlay]
     bundle=tmp_path/'Builds/InteractiveFiction/ToolBundles/InteractiveFictionStoryPacks'
     starter=if_browser_code_root()/'IFPlayer'
@@ -1738,15 +2175,56 @@ Carry out completing:
     i.stage(lambda _:None)
     restored=tmp_path/'Restored'
     distribution.install(bundle,restored,starter)
-    terminal_play.validate(restored/project.name/'Play',project.name)
-    assert (restored/project.name/'Story/reference.ulx').read_bytes()==glulx
+    terminal_play.validate(restored/project.name/'Game',project.name)
+    assert (restored/project.name/'Source/Intermediates/reference.ulx').read_bytes()==glulx
+    assert (restored/project.name/'Site/index.html').is_file()
+    assert not (restored/project.name/'Source/Intermediates/SiteBuild').exists()
     source.write_bytes(original_source+b'\n[Changed source.]\n')
     with pytest.raises(RuntimeError,match='Stale or mismatched'):
         i.stage(lambda _:None)
     source.write_bytes(original_source)
-    (project/'Play/Story/reference.ulx').write_bytes(b'corrupt')
+    (project/'Game/Story/reference.ulx').write_bytes(b'corrupt')
     with pytest.raises(RuntimeError,match='reference.ulx integrity mismatch'):
         i.stage(lambda _:None)
+
+    # Run the same production path with an incomplete native profile and a
+    # valid authored Glulx walkthrough. Compiler and VM remain fixtures.
+    source.write_bytes(original_source + b'\nThe Desk is a thing in the Lobby.\nThe Chair is a thing in the Lobby.\n')
+    (data/'walkthrough.json').write_text(json.dumps(['finish']))
+    (data/'validation.json').write_text(json.dumps({
+        'schema':'cinterforge.if.authored-solution.v1', 'source':'Data/walkthrough.json',
+        'expected_commands':1, 'expected_score':1, 'random_seed':1,
+        'completion_markers':['Done!'],
+    }))
+    u.build(tmp_path, tmp_path/'unused.csv', target_alias=alias)
+    catalog=json.loads(catalog_path.read_bytes())
+    unsupported_id=catalog['items'][0]['source_candidate']
+    unsupported=root/unsupported_id
+    unsupported_receipt=verified_source_candidate(project,unsupported)
+    assert not unsupported_receipt['native_profile_supported']
+    stage.stage(tmp_path,alias)
+    packs.build(tmp_path,alias)
+    terminal_play.validate(project/'Game',project.name)
+    terminal_play.validate(project/'Site/Game',project.name)
+    distribution.build(projects,starter,bundle,catalog_path)
+    i.stage(lambda _:None)
+    class AuthoredReference:
+        startup_output='Lobby'
+        def __init__(self,path,engine_root,random_seed):
+            assert path==unsupported/'reference.ulx' and random_seed==1
+        def submit(self,command):
+            assert command=='finish'
+            return {'output':'Done! You scored 1 out of 1.','ready':True,'finished':True}
+        def close(self): pass
+    monkeypatch.setattr(if_runtime,'GlulxeHeadless',AuthoredReference)
+    monkeypatch.setattr(native_game,'solve_native_profile',lambda *_:pytest.fail('Unsupported native profile executed'))
+    # Aggregate Test consumes the aggregate Build selection, not a targeted Build.
+    assert u.build_source_candidates(tmp_path)[project.name] == unsupported
+    reports=u.test_source_candidates(tmp_path)
+    assert reports[project.name]['native_solution']['status']=='unsupported'
+    assert reports[project.name]['authored_replay']['status']=='passed'
+    assert reports[project.name]['authored_replay']['observed_score']==1
+    assert not reports[project.name]['production_certified']
 
 
 def test_native_scene_transitions_scoped_rules_and_snapshots():
@@ -1855,25 +2333,70 @@ def test_standard_brain_setup_reuse_manifest_and_tamper(tmp_path, monkeypatch):
     assert len(calls)==3
 
 
-def test_glulxe_publish_review_is_explicit_and_preflighted(monkeypatch):
+def test_glulxe_publish_review_is_explicit_and_preflighted(tmp_path, monkeypatch):
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
-    import sys
+    import os, sys, subprocess
+    receipt = tmp_path / 'Approvals/Glulxe.json'
+    monkeypatch.setattr(g, '_review_path', lambda: receipt)
     monkeypatch.delenv(g.LICENSE_REVIEW_ENV,raising=False)
     monkeypatch.setattr(sys.stdin,'isatty',lambda:False)
     def unexpected(*args,**kwargs):
         pytest.fail('Publish preflight must precede Setup')
     monkeypatch.setattr(d,'_environment_bases',unexpected)
     assert d.server_lifecycle(['all','all','publish','beta'])==1
+    assert not receipt.exists()
     monkeypatch.setattr(sys.stdin,'isatty',lambda:True)
     monkeypatch.setattr('builtins.input',lambda _: 'no')
     with pytest.raises(RuntimeError,match='explicit release-owner'):
         g.require_redistribution_review(prompt=True,report=lambda _:None)
+    assert not receipt.exists()
     monkeypatch.setattr('builtins.input',lambda _: 'yes')
     g.require_redistribution_review(prompt=True,report=lambda _:None)
+    assert g._has_review(receipt)
+    assert g.LICENSE_REVIEW_ENV not in os.environ
+    original = receipt.read_bytes()
+    monkeypatch.setattr('builtins.input',unexpected)
+    g.require_redistribution_review(prompt=True,report=lambda _:None)
+    monkeypatch.setattr(sys.stdin,'isatty',lambda:False)
     g.require_redistribution_review(report=lambda _:None)
+    assert receipt.read_bytes() == original
+    # A fresh process cannot inherit an in-memory acknowledgement.
+    result = subprocess.run([sys.executable, '-B', '-c',
+        'from pathlib import Path; from cf.ifserver.maintenance.install import glulxe_wasm_install as g; '
+        'import sys; g._review_path = lambda: Path(sys.argv[1]); g.require_redistribution_review()',
+        str(receipt)], cwd=i.SERVER, env={k:v for k,v in os.environ.items() if k != g.LICENSE_REVIEW_ENV},
+        capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert 'Reusing saved' in result.stdout
+    with monkeypatch.context() as m:
+        m.setattr(g, 'RUNTIME_SHA256', {'glulxe.wasm':'changed'})
+        with pytest.raises(RuntimeError,match='explicit release-owner'):
+            g.require_redistribution_review(prompt=True,report=lambda _:None)
+    receipt.write_text('{invalid', encoding='utf-8')
+    with pytest.raises(RuntimeError,match='explicit release-owner'):
+        g.require_redistribution_review(prompt=True,report=lambda _:None)
+    receipt.unlink()
+    monkeypatch.setenv(g.LICENSE_REVIEW_ENV,g.LICENSE_REVIEW_TOKEN)
+    g.require_redistribution_review(prompt=True,report=lambda _:None)
+    assert not receipt.exists()  # CI token is explicit but invocation-only.
 
 
-def test_standard_brain_real_offline_smoke():
+def test_glulxe_publish_review_requires_durable_save(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    import sys
+    blocked = tmp_path / 'not-a-directory'
+    blocked.write_text('fixture')
+    receipt = blocked / 'Glulxe.json'
+    monkeypatch.setattr(g, '_review_path', lambda: receipt)
+    monkeypatch.delenv(g.LICENSE_REVIEW_ENV,raising=False)
+    monkeypatch.setattr(sys.stdin,'isatty',lambda:True)
+    monkeypatch.setattr('builtins.input',lambda _: 'yes')
+    with pytest.raises(RuntimeError,match='Cannot save Glulxe release-owner review'):
+        g.require_redistribution_review(prompt=True,report=lambda _:None)
+    assert not receipt.exists()
+
+
+def test_standard_brain_real_offline_smoke(tmp_path):
     from cf.ifserver.maintenance.install import rivescript_install as rs
     from cf.ifserver.engine.conversation import smoke
     runtime=i.root()/'Dialogue/Runtime'/rs.VERSION/'StandardBrain'
@@ -1881,6 +2404,26 @@ def test_standard_brain_real_offline_smoke():
         pytest.skip('Real upstream prebuilt not acquired; run Server Setup')
     pytest.importorskip('py_mini_racer')
     smoke(runtime,i.SERVER/'cf/ifserver/resources/Dialogue/smoke.rive')
+    from cf.ifserver.engine.conversation import StoryConversation
+    from cf.ifserver.engine.source_topology import inform7_source_outline
+    from cf.ifserver.engine.native_game import compile_native_profile
+    project = tmp_path/'STORY-Talk'
+    dialogue = project/'Data/Dialogue'
+    (dialogue/'Characters').mkdir(parents=True)
+    (dialogue/'shared.rive').write_text('! version = 2.0\n+ cinter live probe\n- <get cinter_score>\n+ cinter store *\n- <set story_memory=<star>>Stored.\n+ cinter recall story\n- <get story_memory>\n')
+    (dialogue/'Characters/guide.rive').write_text('! version = 2.0\n+ cinter guide probe\n- <bot name>\n')
+    source = '"Talk" by CinterForge\nA room has a text called location-key.\nA person has a text called character-key.\nThe Hall is a room.\nThe location-key of the Hall is "hall".\nThe Guide is a person in the Hall.\nThe character-key of the Guide is "guide".\nThe player is in the Hall.\n'
+    outline = inform7_source_outline(source)
+    profile = compile_native_profile(source,outline=outline)
+    with StoryConversation(runtime,project,outline,profile,'guide',session_id='one',player_id='a') as a, \
+         StoryConversation(runtime,project,outline,profile,'guide',session_id='two',player_id='a') as b:
+        assert a.reply('cinter live probe') == 'unknown'
+        assert a.reply('cinter guide probe') == 'Guide'
+        assert a.reply('cinter live probe',state={'score':7}) == '7'
+        assert a.reply('cinter store alpha') == 'Stored.'
+        assert a.reply('cinter recall story') == 'alpha'
+        assert b.reply('cinter recall story') != 'alpha'
+
 
 
 def test_conversation_native_promise_boundary():
@@ -1936,3 +2479,135 @@ const bot = {
 })().catch(error => {console.error(error); process.exitCode = 1;});
 '''
     subprocess.run([node, '-e', code, json.dumps(expressions)], check=True, timeout=20)
+
+
+def test_story_conversation_project_context(tmp_path, monkeypatch):
+    """Check authored context, live-state handoff and session isolation separately from V8."""
+    import json
+    from cf.ifserver.engine import conversation as c
+    from cf.ifserver.engine.source_topology import inform7_source_outline
+    from cf.ifserver.engine.native_game import compile_native_profile, NativeGame
+    from cf.ifserver.engine.visualization import build_source_story_site
+    project = tmp_path/'STORY-Talk'
+    data = project/'Data'
+    dialogue = data/'Dialogue'
+    (dialogue/'Characters').mkdir(parents=True)
+    source = '''"Talk" by CinterForge
+
+Use scoring.
+A room has a text called location-key.
+A person has a text called character-key.
+The Hall is a room.
+The location-key of the Hall is "hall".
+The Guide is a person in the Hall.
+The character-key of the Guide is "guide".
+The Guest is a person in the Hall.
+The character-key of the Guest is "guest".
+The player is in the Hall.
+The maximum score is 1.
+'''
+    semantic = inform7_source_outline(source)
+    profile = compile_native_profile(source, outline=semantic)
+    assert not profile['diagnostics'], profile['diagnostics']
+    (data/'people.json').write_text(json.dumps([{'id':'guide','name':'Guide','knowledge':{'hide':['secret']}}, {'id':'guest','name':'Guest'}]))
+    (data/'things.json').write_text(json.dumps([{'id':'book','name':'Book','emerald-price':3,'seller_id':'guide','runtime_representation':'external-only'}]))
+    (dialogue/'knowledge.json').write_text(json.dumps({'guide':{'hide':['secret']}}))
+    shared = dialogue/'shared.rive'
+    shared.write_text('! version = 2.0\n+ shared probe\n- Shared.\n')
+    individual = dialogue/'Characters/guide.rive'
+    individual.write_text('! version = 2.0\n+ guide probe\n- Guide.\n')
+    # A capture bot verifies the real adapter inputs without pretending to run
+    # the upstream interpreter; the real packaged smoke below exercises that.
+    class CaptureBot:
+        def __init__(self, runtime, person, *, scripts):
+            self.scripts = [p.read_text() for p in scripts]
+            self.person, self.users = person, {}
+        def set_user_vars(self, user, fields):
+            self.users.setdefault(user, {}).update(fields)
+        def reply(self, user, message):
+            return self.users[user]['cinter_score']
+        def close(self): pass
+    monkeypatch.setattr(c,'Conversation',CaptureBot)
+    game = NativeGame(profile, provisional=True)
+    before = game.snapshot()
+    with c.StoryConversation(tmp_path,project,semantic,profile,'guide',session_id='one',player_id='player') as guide, \
+         c.StoryConversation(tmp_path,project,semantic,profile,'guest',session_id='one',player_id='player') as guest, \
+         c.StoryConversation(tmp_path,project,semantic,profile,'guide',session_id='two',player_id='player') as other:
+        assert guide.bot.scripts == [shared.read_text(),individual.read_text()]
+        assert guest.bot.scripts == [shared.read_text()]
+        assert len({guide.user,guest.user,other.user}) == 3
+        assert guide.reply('score') == 'unknown'
+        fields = guide.bot.users[guide.user]
+        assert json.loads(fields['cinter_state']) is None and fields['cinter_live'] == 'false'
+        assert json.loads(fields['cinter_world'])['things']['book']['emerald-price'] == 3
+        assert json.loads(fields['cinter_world'])['knowledge']['guide']['hide'] == ['secret']
+        assert json.loads(fields['cinter_character'])['knowledge']['hide'] == ['secret']
+        assert guide.reply('score',state=game.state) == '0'
+        assert fields['cinter_location'] == 'hall' and fields['cinter_character_location'] == 'hall'
+        game.state['score'] = 1
+        assert guide.reply('score',state=game.state) == '1'
+        assert other.reply('score') == 'unknown'
+        assert json.loads(fields['cinter_state'])['score'] == 1
+        game.restore(before)
+        assert guide.reply('score',state=game.state) == '0'
+    individual.write_text('! version = 2.0\n+ guide probe\n- Edited.\n')
+    with c.StoryConversation(tmp_path,project,semantic,profile,'guide',session_id='three',player_id='player') as guide:
+        assert guide.bot.scripts[-1] == individual.read_text()
+    assert game.snapshot() == before
+    with pytest.raises(ValueError,match='Unknown or non-conversable'):
+        c.StoryConversation(tmp_path,project,semantic,profile,'missing',session_id='one',player_id='player')
+    result = build_source_story_site(project,semantic,profile)
+    assert result['counts']['people'] == 2
+    assert 'data-talk-character="guide"' in (project/'Site/people/guide.html').read_text()
+    assert 'data-talk-character' not in (project/'Site/places/hall.html').read_text()
+    assert not list((project/'Site').rglob('*.rive'))
+    assert not list((project/'Site').rglob('knowledge.json'))
+    assert 'Live conversation requires a connected CinterForge service' in (project/'Site/site.js').read_text()
+    # Reject an explicit path outside Data, even when the file exists.
+    (project/'outside.rive').write_text(shared.read_text())
+    (data/'people.json').write_text(json.dumps([{'id':'guide','dialogue':'../outside.rive'}]))
+    with pytest.raises(ValueError,match='Unsafe authored dialogue binding'):
+        c.StoryConversation(tmp_path,project,semantic,profile,'guide',session_id='one',player_id='player')
+
+
+def test_editor_build_selected_project_root(tmp_path, monkeypatch):
+    from cf.ifserver.data import project_paths
+    from cf.ifserver.maintenance import update_data, story_build
+    from cf.ifserver.engine import build_layout
+    from cf.build_cinterforge.interactiveFiction import if_build_layout
+    storage = tmp_path / 'Builds'
+    default = storage / 'InteractiveFiction/Projects'
+    monkeypatch.setattr('cf.io.CinterIO.cinterforgeBuildsRootPath', lambda *args: storage)
+    monkeypatch.setattr(if_build_layout, 'cinterforgeBuildsRootPath', lambda *args: storage)
+    monkeypatch.delenv('CINTERFORGE_IF_BUILD_PROJECT', raising=False)
+    assert project_paths.story_root() == default
+    sid = 'STORY-Lets-All-Go-to-the-Lobby'
+    alias = sid.casefold()
+    ordinary = default / sid / 'Source'
+    ordinary.mkdir(parents=True)
+    (ordinary / 'story.ni').write_text('ordinary project')
+    chosen = tmp_path / 'User Projects With Spaces' / sid
+    (chosen / 'Source').mkdir(parents=True)
+    (chosen / 'Source/story.ni').write_text('selected project')
+    (chosen.parent / 'STORY-Unrelated').mkdir()  # incomplete unrelated project
+    monkeypatch.setenv('CINTERFORGE_IF_BUILD_PROJECT', str(chosen))
+    assert project_paths.configured_build_project() == chosen
+    assert project_paths.story_root() == chosen.parent
+    assert if_build_layout.projects_root(tmp_path) == chosen.parent
+    assert build_layout.if_projects_root(tmp_path) == chosen.parent
+    assert update_data._selected_assistant_story_ids(tmp_path, alias) == [sid]
+    assert update_data._source_candidate_projects(tmp_path, alias) == [chosen]
+    assert project_paths.project_root_for_story_id(sid) == chosen
+    assert if_build_layout.story_play_root(tmp_path, sid) == chosen / 'Play'
+    assert (ordinary / 'story.ni').read_text() == 'ordinary project'
+    with pytest.raises(RuntimeError, match='does not match'):
+        update_data._selected_assistant_story_ids(tmp_path, 'dracula')
+    with pytest.raises(ValueError, match='does not match'):
+        story_build.run(tmp_path, 'dracula')
+    with pytest.raises(RuntimeError, match='does not match'):
+        update_data._selected_assistant_story_ids(tmp_path, None)
+    monkeypatch.setenv('CINTERFORGE_IF_BUILD_PROJECT', 'relative/STORY-Wrong')
+    with pytest.raises(ValueError, match='Invalid selected Story'):
+        project_paths.story_root()
+    monkeypatch.delenv('CINTERFORGE_IF_BUILD_PROJECT')
+    assert project_paths.story_root() == default
