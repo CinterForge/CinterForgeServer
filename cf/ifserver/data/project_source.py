@@ -4,9 +4,11 @@ The editable .ni source and JSON overlays are independent authorities. Legacy
 runtime discovery/build helpers remain separate from Inform 7 candidates.
 """
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 
 import hashlib
 import json
+import math
 import re
 import shutil
 from dataclasses import dataclass
@@ -286,6 +288,23 @@ def _last_matching_semantic_candidate(project: Path) -> tuple[dict | None, str]:
                   if candidates else 'no matching Build candidate')
 
 
+def layout_map_overlay(layout: dict) -> dict:
+    """Project logical positions from native layout anchors, not a second file."""
+    if not isinstance(layout, dict) or layout.get('schema') != 'cinterforge.world.layout.v2':
+        return {}
+    places = layout.get('places')
+    if not isinstance(places, dict):
+        return {}
+    rooms = {}
+    for key, placement in places.items():
+        if not isinstance(key, str) or not isinstance(placement, dict):
+            continue
+        anchor = placement.get('anchor')
+        if isinstance(anchor, list) and len(anchor) == 3 and all(type(v) in (int, float) and math.isfinite(v) for v in anchor):
+            rooms[key] = {'location_id': key, 'localXYZ': list(anchor)}
+    return {'rooms': rooms, 'groups': {}, 'coordinate_system': {'axes': 'Minecraft XYZ'}}
+
+
 def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
     """Reconcile the authored map overlay with source-only room declarations."""
     from cf.ifserver.engine.source_topology import reconcile_inform7_map, reconcile_inform7_inventory
@@ -313,19 +332,26 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
         if not path.is_file():
             raise FileNotFoundError(path)
     else:
-        paths = [p for p in (project / 'Data/map.json', project / 'Data/map/map.json') if p.is_file()]
-        if len(paths) != 1:
-            raise RuntimeError(f"Expected one authored map overlay in {project}; found {len(paths)}")
-        path = paths[0]
-    if not path.resolve().is_relative_to(project / 'Data'):
+        paths = [p for p in (authored_root(project)/'map.json', authored_root(project)/'map/map.json') if p.is_file()]
+        if not paths and (authored_root(project)/'layout.json').is_file():
+            path = authored_root(project)/'layout.json'
+        else:
+            if len(paths) != 1:
+                raise RuntimeError(f"Expected one authored map overlay in {project}; found {len(paths)}")
+            path = paths[0]
+    if not path.resolve().is_relative_to(authored_root(project)):
         raise PermissionError('Map overlay escapes authored Data')
     overlay = json.loads(path.read_text(encoding='utf-8'))
+    if path == authored_root(project)/'layout.json':
+        overlay = layout_map_overlay(overlay)
+        if not overlay:
+            raise ValueError('Expected a native layout with named Places')
     result = reconcile_inform7_map(outline, overlay)
     result.update(source_entry='Source/' + outline['source_entry'], map_entry=path.relative_to(project).as_posix(),
                   source_sha256=outline['source_sha256'], evidence=outline['evidence'])
     catalogs = {}
     for name, category, legacy in (('places', 'room', 'rooms'), ('people', 'person', 'characters'), ('things', 'thing', 'objects')):
-        paths = [project / 'Data' / (stem + '.json') for stem in (name, legacy)]
+        paths = [authored_root(project) / (stem + '.json') for stem in (name, legacy)]
         paths = [path for path in paths if path.is_file()]
         if not paths:
             continue

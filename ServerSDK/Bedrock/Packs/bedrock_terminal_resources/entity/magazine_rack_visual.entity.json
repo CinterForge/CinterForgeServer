@@ -1,0 +1,30 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "cinter:magazine_rack_visual",
+      "materials": {
+        "default": "entity"
+      },
+      "textures": {
+        "default": "textures/entity/cinter_storage"
+      },
+      "geometry": {
+        "default": "geometry.cinterforge.magazine_rack"
+      },
+      "render_controllers": [
+        "controller.render.cinterforge_magazine_rack"
+      ],
+      "animations": {
+        "orientation": "animation.cinterforge.storage.orientation",
+        "anchor": "animation.cinterforge.storage.rack_anchor"
+      },
+      "scripts": {
+        "animate": [
+          "orientation",
+          "anchor"
+        ]
+      }
+    }
+  }
+}

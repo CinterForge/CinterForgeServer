@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 SERVER_ROOT=Path(__file__).resolve().parent.parents[2]
 if str(SERVER_ROOT) not in sys.path: sys.path.insert(0,str(SERVER_ROOT))
+from cf.ifserver.data.project_paths import authored_root
 from cf.build_cinterforge.interactiveFiction.if_build_layout import product_staging_root
 from cf.io.CinterIO import cinterforgeBuildsRootPath
 Z_SUFFIXES={f'.z{i}' for i in range(1,9)}|{'.zblorb','.zlb'}
@@ -337,8 +338,16 @@ def _stage_source_story(repo: Path, product: Path, row: dict, project: Path, ifp
     story.mkdir(parents=True)
     for name in ('candidate.json', *receipt['files']):
         shutil.copy2(candidate / name, story / name)
-    if (project / 'Data').is_dir():
-        _copytree(project / 'Data', story / 'data')
+    if (authored_root(project)).is_dir():
+        # The normalized Source root also contains compiler and script inputs.
+        # Publish only the authored data/resource projection, not generated trees.
+        root = authored_root(project)
+        if root.name == 'Source':
+            shutil.copytree(root, story/'data', ignore=shutil.ignore_patterns(
+                'Intermediates', 'Build', 'Index', '*.inform', 'JavaScript', 'Dialogs',
+                '__pycache__', '*.pyc', '.DS_Store', '__MACOSX', '._*', 'Thumbs.db', 'desktop.ini'), dirs_exist_ok=True)
+        else:
+            _copytree(root, story / 'data')
         # Only authored overlay copies are normalized. Never alter semantic or
         # reference bytes, since they are bound to the compiler receipt.
         for path in sorted((story / 'data').rglob('*.json')):
@@ -386,7 +395,7 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
         story=root/'Story'; story.mkdir(parents=True,exist_ok=True)
         alias=str(row.get('alias') or sid)
         from cf.ifserver.data.project_paths import project_root_for_story_id
-        authored_data=project_root_for_story_id(sid)/'Data'
+        authored_data=authored_root(project_root_for_story_id(sid))
         if authored_data.is_dir(): _copytree(authored_data,story/'data')
         graph=staging/'Graphs'/sid
         if not graph.is_dir(): raise RuntimeError(f'{sid}: staged graph product missing: {graph}')
@@ -481,7 +490,7 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
         # Build -> Test can combine fresh Cloudflare Assets with stale/local story
         # placement data.
         from cf.ifserver.data.project_paths import project_root_for_story_id
-        map_shell_source = project_root_for_story_id(sid) / 'Data' / 'map_shell.json'
+        map_shell_source = authored_root(project_root_for_story_id(sid)) / 'map_shell.json'
         if map_shell_source.is_file():
             shutil.copy2(map_shell_source, story / 'map_shell.json')
         elif not (story / 'map_shell.json').exists():

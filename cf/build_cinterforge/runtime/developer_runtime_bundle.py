@@ -433,60 +433,107 @@ def _runtime_copy_file(source, destination):
     shutil.copy2(source, destination)
 
 
-def _runtime_pack_members(source):
-    for path in sorted(source.rglob('*')):
-        if path.is_symlink():
-            raise RuntimeError('Linked authored pack input: ' + str(path))
-        if path.is_file() and not any(part.startswith('.') or part == '__pycache__' for part in path.relative_to(source).parts):
-            yield path
+def _runtime_candidate_inputs(root, package, deploy, *, materialize=False):
+    """Shared exact input closure for Build and read-only dependency checks."""
+    inputs = {"producer": _runtime_digest(Path(__file__))}
+    def add(source, destination):
+        if not source.is_file() or source.is_symlink():
+            raise RuntimeError('Missing or linked authored input: ' + str(source))
+        if materialize:
+            _runtime_copy_file(source, destination)
+        inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else source.name] = _runtime_digest(source)
+    for name in ('cinterforge_runtime.py', 'pyproject.toml'):
+        add(RUNTIME_SOURCE / name, package / name)
+    for name in ('cinterforge_display.py', 'terminal_mount.py'):
+        add(_SERVER_ROOT / 'ServerSDK/Bedrock/Display' / name, package / name)
+    # The host runtime is a separate RuntimeEnv process, not imported by Endstone's Python.
+    host = deploy / 'host-runtime'
+    add(RUNTIME_SOURCE / 'display_host.py', host / 'display_host.py')
+    add(RUNTIME_SOURCE / 'if_runtime.py', host / 'if_runtime.py')
+    add(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/CinterForgeBedrockMap.py', host / 'CinterForgeBedrockMap.py')
+    add(_SERVER_ROOT / 'ServerSDK/Common/InteractiveFiction/if_titles.json', host / 'if_titles.json')
+    # The pinned interpreter is Server-owned; the retired WebApp checkout is not a build input.
+    from cf.ifserver.engine.build_layout import if_browser_code_root
+    zmachine = if_browser_code_root(_SERVER_ROOT) / 'Libs/ZMachine'
+    script, sources = runpy.run_path(str(RUNTIME_SOURCE / 'if_runtime.py'))['bundle_zmachine'](zmachine)
+    if materialize:
+        (host / 'zmachine.js').write_text(script, encoding='utf-8')
+    for source in sources:
+        inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else str(source)] = _runtime_digest(source)
+    add(zmachine / 'LICENSE', host / 'ZMachine-LICENSE')
+    add(RUNTIME_SOURCE / 'prepare.py', deploy / 'prepare.py')
+    add(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/terminal_mount.py', deploy / 'terminal_mount.py')
+    bds_source = _SERVER_ROOT / 'ServerSDK/Bedrock/CinterForgeBedrockAccess.py'
+    add(bds_source, deploy / 'CinterForgeBedrockAccess.py')
+    bds = runpy.run_path(str(bds_source))
+    # All native pack inputs belong to this invocation's sealed ServerSDK Build.
+    for relative, member in bds['authored_essentials_sources'](
+            bds_source.parent, _builds(_SERVER_ROOT),
+            server_sdk=root/'ServerSDK/Build/ServerSDK').items():
+        if materialize:
+            _runtime_copy_file(member, deploy / relative)
+        inputs['Essentials/' + relative] = _runtime_digest(member)
+    add(RUNTIME_SOURCE / 'DEPLOY.md', deploy / 'README.md')
+    # Pins are read from the existing owner, never duplicated or relaxed.
+    provider_source = _SERVER_ROOT / 'ServerSDK/Bedrock/Display/provider.py'
+    provider = runpy.run_path(str(provider_source))
+    # Validate the exact copied pack set before candidate reuse or sealing.
+    if materialize:
+        bds['validate_essentials_dependencies'](deploy)
+    for source in (provider_source, bds_source):
+        inputs[source.relative_to(root.parent.parent).as_posix()] = _runtime_digest(source)
+    return inputs, provider, bds
+
+
+def _require_current_server_sdk(root, *, staged):
+    from cf.build_cinterforge.runtime import server_sdk
+    sdk = root / 'ServerSDK'
+    files = (server_sdk.verified_stage(sdk) if staged else
+             server_sdk.members(sdk / 'Build/ServerSDK'))
+    authored = server_sdk.members(_SERVER_ROOT / 'ServerSDK')
+    manifest = {'schema': server_sdk.SCHEMA, 'files': {
+        name: hashlib.sha256(data).hexdigest() for name, data in authored.items()}}
+    if ('Manifest.json' in authored or 'Manifest.json' not in files or
+            json.loads(files['Manifest.json']) != manifest or
+            {name: data for name, data in files.items() if name != 'Manifest.json'} != authored):
+        raise RuntimeError('ServerSDK differs from authored source; run Server ./Cinter all <platform>')
+
+
+def _require_current_runtime_candidate(root, *, staged=True):
+    """Verify content AND current source, not merely two matching old ZIPs."""
+    _require_current_server_sdk(root, staged=staged)
+    output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
+    inputs, _, _ = _runtime_candidate_inputs(root, root, root)
+    if not output.is_file() or output.is_symlink():
+        raise RuntimeError('Missing or linked Server Bedrock hosting Build; run Server ./Cinter all <platform>')
+    manifest = _verify_runtime_candidate(output)
+    if manifest.get('inputs') != inputs:
+        raise RuntimeError('Stale Server Bedrock hosting Build; run Server ./Cinter all <platform>')
+    if staged:
+        candidate = root / 'Staged' / RUNTIME_VERSION / output.name
+        if not candidate.is_file() or candidate.is_symlink():
+            raise RuntimeError('Missing or linked Server Bedrock hosting Stage; run Server ./Cinter all <platform>')
+        _verify_runtime_candidate(candidate)
+        if _runtime_digest(candidate) != _runtime_digest(output):
+            raise RuntimeError('Server Bedrock hosting Stage differs from Build; run Server ./Cinter all <platform>')
+        return candidate
+    return output
+
+
+def verify_hosting_status():
+    """Public read-only owner boundary for local consumers."""
+    candidate = _require_current_runtime_candidate(cinterforgeServerBuildsRootPath())
+    print('[Server hosting] CURRENT: ' + _runtime_digest(candidate) + ' ' + str(candidate), flush=True)
+    return candidate
 
 
 def _build_runtime_candidate(root, log):
-    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal') / 'webapp'
+    _require_current_server_sdk(root, staged=False)
     with tempfile.TemporaryDirectory(prefix='build-', dir=root) as tmp:
         scratch = Path(tmp)
         package, deploy = scratch / 'package', scratch / 'deployment'
         package.mkdir(); deploy.mkdir()
-        inputs = {}
-        def add(source, destination):
-            _runtime_copy_file(source, destination)
-            inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else source.name] = _runtime_digest(source)
-        for name in ('cinterforge_runtime.py', 'pyproject.toml'):
-            add(RUNTIME_SOURCE / name, package / name)
-        for name in ('cinterforge_display.py', 'terminal_mount.py'):
-            add(terminal / 'bedrock_display' / name, package / name)
-        # The host runtime is a separate RuntimeEnv process, not imported by Endstone's Python.
-        host = deploy / 'host-runtime'
-        add(RUNTIME_SOURCE / 'display_host.py', host / 'display_host.py')
-        add(RUNTIME_SOURCE / 'if_runtime.py', host / 'if_runtime.py')
-        add(terminal / 'runtime/CinterForgeBedrockMap.py', host / 'CinterForgeBedrockMap.py')
-        add(terminal / 'data/if_titles.json', host / 'if_titles.json')
-        zmachine = cinterforgeSiblingRepoPath('CinterForgeWebApp') / 'static/Code/IFPlayer/Runtime/Libs/ZMachine'
-        script, sources = runpy.run_path(str(RUNTIME_SOURCE / 'if_runtime.py'))['bundle_zmachine'](zmachine)
-        (host / 'zmachine.js').write_text(script, encoding='utf-8')
-        for source in sources:
-            inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else str(source)] = _runtime_digest(source)
-        add(zmachine / 'LICENSE', host / 'ZMachine-LICENSE')
-        add(RUNTIME_SOURCE / 'prepare.py', deploy / 'prepare.py')
-        add(terminal / 'bedrock_display/terminal_mount.py', deploy / 'terminal_mount.py')
-        add(cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py',
-            deploy / 'CinterForgeBedrockAccess.py')
-        for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
-            source = cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data' / pack
-            if not (source / 'manifest.json').is_file():
-                raise RuntimeError('Missing pack: ' + str(source))
-            for member in _runtime_pack_members(source):
-                add(member, deploy / pack / member.relative_to(source))
-        add(RUNTIME_SOURCE / 'DEPLOY.md', deploy / 'README.md')
-        # Pins are read from the existing owner, never duplicated or relaxed.
-        provider_source = terminal.parent / 'host/lifecycle/bedrock_display.py'
-        provider = runpy.run_path(str(provider_source))
-        bds_source = cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py'
-        bds = runpy.run_path(str(bds_source))
-        # Validate the exact copied pack set before candidate reuse or sealing.
-        bds['validate_essentials_dependencies'](deploy)
-        for source in (provider_source, bds_source):
-            inputs[source.relative_to(root.parent.parent).as_posix()] = _runtime_digest(source)
+        inputs, provider, bds = _runtime_candidate_inputs(root, package, deploy, materialize=True)
         output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
         if output.is_file():
             try:
@@ -509,8 +556,8 @@ def _build_runtime_candidate(root, log):
                 raise subprocess.CalledProcessError(proc.returncode, command)
         if not (deploy / RUNTIME_WHEEL).is_file():
             raise RuntimeError('Expected Runtime wheel was not built')
-        manifest = {'schema':'cinterforge.runtime.deployment.v1','version':RUNTIME_VERSION,'endstone':provider['ENDSTONE'],'bds':bds['BDS_ARCHIVE_VERSION'],'mediaplayer':provider['MEDIAPLAYER'], 'sdk':'0.1.0', 'inputs':inputs,
-                    'provider_pins':{'endstone_and_mediaplayer':provider['PINS'],'sdk_archive':provider['SDK'],'bds_archive_sha256':bds['BDS_ARCHIVE_SHA256']},
+        manifest = {'schema':'cinterforge.runtime.deployment.v1','version':RUNTIME_VERSION,'endstone':provider['ENDSTONE'],'bds':bds['BDS_ARCHIVE_VERSION'],'mediaplayer':provider['MEDIAPLAYER'], 'endweave':provider['ENDWEAVE'], 'sdk':'0.1.0', 'inputs':inputs,
+                    'provider_pins':{'endstone_and_mediaplayer':provider['PINS'],'endweave':provider['ENDWEAVE_PINS'],'sdk_archive':provider['SDK'],'bds_archive_sha256':bds['BDS_ARCHIVE_SHA256']},
                     'files':{p.relative_to(deploy).as_posix():_runtime_digest(p) for p in sorted(deploy.rglob('*')) if p.is_file()}}
         (deploy / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True)+'\n', encoding='utf-8')
         output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
@@ -545,13 +592,13 @@ def _environment_bases(platform, log):
     """Acquire the selected pinned interpreter archives during Setup only."""
     builds = cinterforgeBuildsRootPath()
     builds.mkdir(parents=True, exist_ok=True)
-    producer = cinterforgeSiblingRepoPath('CinterForgeTerminal') / 'host/python/portable_python.py'
+    producer = _SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py'
     if not producer.is_file():
-        raise RuntimeError('Missing Terminal portable Python producer: ' + str(producer))
+        raise RuntimeError('Missing ServerSDK portable Python producer: ' + str(producer))
     api = runpy.run_path(str(producer))
     for name in ('archive_spec', 'acquire_archive'):
         if not callable(api.get(name)):
-            raise RuntimeError('Terminal environment producer lacks ' + name + '; apply the prior Drop 03 Terminal changes')
+            raise RuntimeError('ServerSDK environment producer lacks ' + name + '')
     if platform not in ('mac', 'linux', 'win', 'all'):
         raise ValueError('Unsupported Server platform: ' + platform)
     targets = tuple(target for target in (('mac', 'arm64'), ('linux', 'x64'), ('win', 'x64')) if platform in ('all', target[0]))
@@ -647,15 +694,15 @@ def _acquire_windows_llama(work, release, report):
     if path.is_file() and not path.is_symlink() and _runtime_digest(path) == release['sha256']:
         report('[Cinter setup] Reusing verified upstream Windows llama.cpp wheel')
         return path
-    if path.exists() or path.is_symlink():
-        path.replace(path.with_name(path.name + '-rejected-' + str(time.time_ns())))
-    attempt = directory / (path.name + '-download-' + str(time.time_ns()))
-    report('[Cinter setup] Acquiring exact upstream Windows llama.cpp CPU wheel: ' + release['url'])
-    with urllib.request.urlopen(release['url'], timeout=120) as source, attempt.open('xb') as destination:
-        shutil.copyfileobj(source, destination, length=1024*1024)
-    if _runtime_digest(attempt) != release['sha256']:
-        raise RuntimeError('Windows llama.cpp upstream SHA-256 mismatch; retained ' + str(attempt))
-    attempt.replace(path)
+    _remove_environment_tree(path)
+    with _environment_scratch(directory, report, prefix='wheel-download-', label='Windows llama.cpp acquisition') as scratch:
+        attempt = scratch / path.name
+        report('[Cinter setup] Acquiring exact upstream Windows llama.cpp CPU wheel: ' + release['url'])
+        with urllib.request.urlopen(release['url'], timeout=120) as source, attempt.open('xb') as destination:
+            shutil.copyfileobj(source, destination, length=1024*1024)
+        if _runtime_digest(attempt) != release['sha256']:
+            raise RuntimeError('Windows llama.cpp upstream SHA-256 mismatch')
+        attempt.replace(path)
     return path
 
 
@@ -866,7 +913,7 @@ def _provision_linux_cairo(work, log, cross=None):
         data = _linux_cairo_receipt(destination)
         message = '[Cinter setup] Linux native Cairo cache verified'
     except (OSError, ValueError, KeyError, RuntimeError):
-        with _environment_scratch(work, print, prefix='cairo-', label='Linux Cairo acquisition', retain_on_failure=True) as temporary:
+        with _environment_scratch(work, print, prefix='cairo-', label='Linux Cairo acquisition') as temporary:
             candidate = temporary / 'native-cairo'
             if cross:
                 code = collector + '\nimport sys\n_collect_linux_cairo(sys.argv[1], sys.argv[2])'
@@ -880,9 +927,7 @@ def _provision_linux_cairo(work, log, cross=None):
             data = _linux_cairo_receipt(candidate)
             if destination.is_symlink():
                 raise RuntimeError('Unsafe Linux Cairo destination')
-            if destination.exists():
-                destination.replace(destination.with_name(destination.name + '-rejected-' + str(time.time_ns())))
-            candidate.replace(destination)
+            _replace_environment_directory(candidate, destination)
         message = '[Cinter setup] Linux native Cairo acquired and verified'
     print(message, flush=True); log.write(message + '\n'); log.flush()
     return data
@@ -952,7 +997,7 @@ def _provision_windows_cairo(work, log, cross=None):
         try:
             from host.windows import windows_msys2_cross as msys
             cache = work / 'native-windows-cairo-downloads'
-            with _environment_scratch(work, print, prefix='win-cairo-', label='Windows Cairo acquisition', retain_on_failure=True) as temporary:
+            with _environment_scratch(work, print, prefix='win-cairo-', label='Windows Cairo acquisition') as temporary:
                 # First use an already retained official UCRT64 catalog only if
                 # all of its required exact package archives are locally present.
                 shared = builds / 'Toolchains/Windows/Downloads/UCRT64'
@@ -984,10 +1029,8 @@ def _provision_windows_cairo(work, log, cross=None):
                     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, tarfile.TarError):
                         pass
                 if selected is None:
-                    # Retain a dated snapshot per acquisition attempt. A stale
-                    # repository index must not permanently pin vanished URLs.
-                    snapshot = cache / ('catalog-' + str(time.time_ns()))
-                    database = msys._fetch(msys.UCRT_URL + 'ucrt64.db.tar.zst', snapshot / 'ucrt64.db.tar.zst')
+                    # Refresh a single catalog, rather than accumulating dated snapshots.
+                    database = msys._fetch(msys.UCRT_URL + 'ucrt64.db.tar.zst', temporary / 'ucrt64.db.tar.zst')
                     selected = resolve(database)
                 archives = []
                 for name, item in selected.items():
@@ -1028,9 +1071,7 @@ def _provision_windows_cairo(work, log, cross=None):
                 data = _windows_cairo_receipt(candidate)
                 if destination.is_symlink():
                     raise RuntimeError('Unsafe Windows Cairo destination')
-                if destination.exists():
-                    destination.replace(destination.with_name(destination.name + '-rejected-' + str(time.time_ns())))
-                candidate.replace(destination)
+                _replace_environment_directory(candidate, destination)
         finally:
             sys.path.remove(str(terminal))
     message = '[Cinter setup] Windows native Cairo package closure verified'
@@ -1420,13 +1461,11 @@ def _provision_mac_cairo(work, log, *, ocr=False):
     except (OSError, ValueError, KeyError, RuntimeError):
         if destination.is_symlink():
             raise RuntimeError('Unsafe Mac Cairo destination')
-        with _environment_scratch(work, print, prefix=directory + '-', label='Mac ' + label + ' acquisition', retain_on_failure=True) as temporary:
+        with _environment_scratch(work, print, prefix=directory + '-', label='Mac ' + label + ' acquisition') as temporary:
             candidate = temporary / directory
             _collect_mac_cairo(candidate, ocr=ocr)
             data = _mac_cairo_receipt(candidate, ocr=ocr)
-            if destination.exists():
-                destination.replace(destination.with_name(destination.name + '-rejected-' + str(time.time_ns())))
-            candidate.replace(destination)
+            _replace_environment_directory(candidate, destination)
         message = f'[Cinter setup] Mac native {label} acquired and verified'
     print(message, flush=True); log.write(message + '\n'); log.flush()
     return data
@@ -1498,41 +1537,63 @@ def _wheel_python_command(prefix, args, system, *, mac_llama=False):
     return command
 
 
+def _remove_environment_tree(path):
+    """Remove generated output; retry transient filesystem races, never follow links."""
+    for attempt in range(4):
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.exists():
+                shutil.rmtree(path)
+            return
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) and not path.exists():
+                return
+            if exc.errno not in (errno.ENOTEMPTY, errno.EBUSY, errno.ENOENT) or attempt == 3:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+
+
 @contextmanager
-def _environment_scratch(work, report, *, prefix, label, completed_cleanup_warning=False, retain_on_failure=False):
-    """Retry transient deletion errors without losing the primary failure or sealed output."""
+def _environment_scratch(work, report, *, prefix, label):
+    """Dispose of producer work on success and failure; preserve the primary error."""
     scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=work))
     try:
         yield scratch
     finally:
         original_error = sys.exc_info()[1]
-        if original_error is not None and retain_on_failure:
-            report(f'{label}: retained failed working directory {scratch}')
-            attempts = 0
-        else:
-            attempts = 4
-        for attempt in range(attempts):
-            try:
-                shutil.rmtree(scratch)
-                break
-            except OSError as cleanup_error:
-                if isinstance(cleanup_error, FileNotFoundError) and not scratch.exists():
-                    break
-                transient = cleanup_error.errno in (errno.ENOTEMPTY, errno.EBUSY, errno.ENOENT)
-                if transient and attempt < 3:
-                    time.sleep(0.25 * (attempt + 1))
-                    continue
-                if original_error is not None:
-                    message = f'{label} cleanup also failed at {scratch}: {cleanup_error}'
-                    original_error.add_note(message)
-                    report(message)
-                    break
-                if completed_cleanup_warning and transient:
-                    # The body has already completed its real verification and
-                    # (for Build) committed the output. Only scratch is affected.
-                    report(f'{label} WARNING: completed successfully; scratch cleanup deferred at {scratch}: {cleanup_error}')
-                    break
+        try:
+            _remove_environment_tree(scratch)
+        except OSError as cleanup_error:
+            message = f'{label} cleanup also failed at {scratch}: {cleanup_error}'
+            report(message)
+            if original_error is not None:
+                original_error.add_note(message)
+            else:
                 raise
+
+
+def _replace_environment_directory(source, destination):
+    """Promote verified generated output with one bounded, recoverable rollback path."""
+    retired = destination.with_name(destination.name + '-retired')
+    if destination.is_symlink() or retired.is_symlink():
+        raise RuntimeError('Unsafe environment destination: ' + str(destination))
+    # Recover an interrupted promotion, or clear its already-obsolete rollback.
+    # Never create a timestamped previous-version directory.
+    if retired.exists():
+        if not destination.exists():
+            retired.replace(destination)
+        else:
+            _remove_environment_tree(retired)
+    if destination.exists():
+        destination.replace(retired)
+    try:
+        source.replace(destination)
+    except BaseException:
+        if retired.exists():
+            retired.replace(destination)
+        raise
+    _remove_environment_tree(retired)
 
 
 def _retained_inventory(root, *, ignore_finder_metadata=False):
@@ -1593,8 +1654,8 @@ def _retained_matches(actual, expected, *, windows_paths=False):
 def _retained_tree(work, label, identity, destination, report, *, produce=None, expected_files=None, windows_paths=False):
     """Checkpoint successful expensive phases, with exact input and byte checks.
 
-    Never reuse a partial tree. Preserve invalid and failed attempts for diagnosis;
-    only an atomically sealed checkpoint can be restored into a fresh work tree.
+    Never reuse a partial tree. Discard invalid attempts; only an atomically
+    sealed checkpoint can be restored into a fresh work tree.
     """
     # Finder may create metadata on host-mounted extraction trees at any time.
     # Exclude only ordinary .DS_Store files outside the verified payload; all
@@ -1632,9 +1693,8 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
                 if difference:
                     raise RuntimeError('Retained checkpoint differs from expected files: ' + difference)
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
-            rejected = parent / (key + '-rejected-' + str(time.time_ns()))
-            cache.replace(rejected)
-            report(f'Retained checkpoint rejected ({exc}); preserved at {rejected}')
+            _remove_environment_tree(cache)
+            report(f'Retained checkpoint rejected and removed ({exc}): {cache}')
         else:
             shutil.copytree(cache / 'payload', destination)
             report(f'Reusing verified retained {label}: {cache}')
@@ -1647,11 +1707,11 @@ def _retained_tree(work, label, identity, destination, report, *, produce=None, 
         difference = _retained_difference(actual, expected_files, windows_paths=windows_paths)
         if difference:
             raise RuntimeError('Retained extracted bytes differ from verified archive manifest: ' + difference)
-    attempt = Path(tempfile.mkdtemp(prefix=key + '-pending-', dir=parent))
-    shutil.copytree(destination, attempt / 'payload')
-    _write_environment_json(attempt / 'receipt.json', {'identity': identity,
-                           'files': inventory(attempt / 'payload')})
-    attempt.replace(cache)
+    with _environment_scratch(parent, report, prefix=key + '-pending-', label='Retained checkpoint') as attempt:
+        shutil.copytree(destination, attempt / 'payload')
+        _write_environment_json(attempt / 'receipt.json', {'identity': identity,
+                               'files': inventory(attempt / 'payload')})
+        attempt.replace(cache)
     report(f'Retained verified {label}: {cache}')
     return True
 
@@ -1716,7 +1776,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
     """
     builds = cinterforgeBuildsRootPath()
     terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
-    producer = terminal / 'host/python/portable_python.py'
+    producer = _SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py'
     api = runpy.run_path(str(producer))
     requirements = (_SERVER_ROOT / 'requirements.txt').read_text(encoding='utf-8')
     runtime_requirements = _runtime_requirements_text(requirements, inform=runtime_only)
@@ -1763,7 +1823,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
             except (OSError, ValueError, KeyError, RuntimeError):
                 pass
         receipt.unlink(missing_ok=True)
-        with _environment_scratch(work, say, prefix='resolve-', label='[Cinter setup] Wheel resolution', retain_on_failure=True) as scratch:
+        with _environment_scratch(work, say, prefix='resolve-', label='[Cinter setup] Wheel resolution') as scratch:
             python = scratch / 'python'
             api['_extract_portable'](Path(target['path']), python)
             exe = api['_binary'](python, system)
@@ -1792,7 +1852,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                 if cross:
                     result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=14400,
                                            network=network, stream_output=True,
-                                           diagnostic_log=work / (args[0] + '-' + str(time.time_ns()) + '.log'))
+                                           diagnostic_log=work / (args[0] + '-resolution.log'))
                     if result.returncode:
                         raise RuntimeError(f'{system} dependency acquisition failed ({result.returncode}): {result.stdout[-2000:]}')
                 else:
@@ -1809,7 +1869,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                     compiler_probe = cross.execute(
                         ['sh', '-ec', 'command -v gcc && command -v g++'],
                         cwd=scratch, timeout=180, network=False, stream_output=True,
-                        diagnostic_log=work / ('linux-compilers-' + str(time.time_ns()) + '.log'))
+                        diagnostic_log=work / 'linux-compilers.log')
                     if compiler_probe.returncode:
                         raise RuntimeError('Linux GCC/G++ missing from the existing managed toolchain')
                 elif not all(shutil.which(tool) for tool in ('gcc', 'g++')):
@@ -1858,9 +1918,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                 for source, destination in destinations:
                     if destination.is_symlink():
                         raise RuntimeError('Unsafe dependency wheelhouse destination: ' + str(destination))
-                    if destination.exists():
-                        destination.replace(destination.with_name(destination.name + '-previous-' + str(time.time_ns())))
-                    source.replace(destination)
+                    _replace_environment_directory(source, destination)
                 _write_environment_json(receipt, data)
                 say(f'[Cinter setup] {system}/{arch}: RuntimeEnv {len(inventories["RuntimeEnv"])} wheels; CinterEnv untouched')
                 return data
@@ -1908,10 +1966,9 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                         try:
                             execute(args + recovery + ['--no-index', '--only-binary=:all:'], network=False)
                         except RuntimeError as exc:
-                            saved = full.with_name(full.name + '-offline-partial-' + str(time.time_ns()))
-                            full.replace(saved)
+                            _remove_environment_tree(full)
                             full.mkdir()
-                            say(f'[Cinter setup] Offline cache incomplete; preserved {saved}; using existing pip cache: {exc}')
+                            say(f'[Cinter setup] Offline cache incomplete; using existing pip cache: {exc}')
                             execute(args + recovery, network=True)
                     else:
                         execute(args + recovery, network=True)
@@ -1939,9 +1996,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                 destination = work / profile
                 if destination.is_symlink():
                     raise RuntimeError('Unsafe dependency wheelhouse destination: ' + str(destination))
-                if destination.exists():
-                    destination.replace(destination.with_name(destination.name + '-previous-' + str(time.time_ns())))
-                (scratch / profile).replace(destination)
+                _replace_environment_directory((scratch / profile), destination)
             data = {'schema': 'cinterforge.python-wheel-acquisition.v1', 'inputs': inputs,
                     'wheels': inventories, 'scope': 'Python wheels only',
                     'complete_environment': False}
@@ -2322,8 +2377,7 @@ def _mac_sign_relocated_image(path, root, report):
     # signable framework bundle. codesign otherwise attempts bundle discovery
     # and rejects the ambiguous layout. Sign and verify the individual image
     # in the existing Builds assembly scratch, with no framework ancestor.
-    with _environment_scratch(root.parent, report, prefix='sign-image-', label='[Cinter build] Mac image signing',
-                              completed_cleanup_warning=True) as scratch:
+    with _environment_scratch(root.parent, report, prefix='sign-image-', label='[Cinter build] Mac image signing') as scratch:
         image = scratch / path.name
         shutil.copy2(path, image)
         sign(image)
@@ -2427,7 +2481,7 @@ def _merge_mac_relocation(previous, changed, *, extended=False):
 def _environment_wheel_inputs(system, arch, *, runtime_only=False):
     """Build/Stage consume Setup receipts; they never acquire dependencies."""
     builds = cinterforgeBuildsRootPath()
-    producer = cinterforgeSiblingRepoPath('CinterForgeTerminal') / 'host/python/portable_python.py'
+    producer = _SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py'
     api = runpy.run_path(str(producer))
     target = api['archive_spec'](builds, system, arch)
     work = cinterforgeServerBuildsRootPath() / 'Intermediates/Environments' / system / arch
@@ -2604,6 +2658,7 @@ def _verify_environment_archive(path, data, profile):
         # The two immediately preceding IF lifecycle producers used the
         # same Python assembly recipe; retain full byte/receipt verification.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                '1794dde1b8be8bc8f29e3a330c8eeea2a6e5517253df36eb7e0c85a272f4884c',
                                 '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',
                                 '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
                                 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a',
@@ -2771,8 +2826,7 @@ def _reseal_environment_without_finder_metadata(source, data, profile, manifest,
         return False
     original = _runtime_digest(source)
     with _environment_scratch(source.parent, report, prefix='reseal-',
-                              label='Environment Finder metadata repair',
-                              completed_cleanup_warning=True, retain_on_failure=True) as scratch:
+                              label='Environment Finder metadata repair') as scratch:
         candidate = scratch / source.name
         manifest['files'] = {name: entry for name, entry in manifest['files'].items() if name not in removed}
         manifest['producer_sha256'] = _runtime_digest(Path(__file__))
@@ -2785,19 +2839,6 @@ def _reseal_environment_without_finder_metadata(source, data, profile, manifest,
         _verify_environment_archive(candidate, data, profile)
         if _runtime_digest(source) != original:
             raise RuntimeError('Environment archive changed during Finder metadata repair')
-        # Retain the previous verified archive under Builds for diagnosis.
-        backup = source.with_name(source.name + '-finder-metadata-' + original)
-        if not backup.exists() and not backup.is_symlink():
-            try:
-                os.link(source, backup)
-            except OSError:
-                retained = scratch / 'original.zip'
-                shutil.copy2(source, retained)
-                if _runtime_digest(retained) != original:
-                    raise RuntimeError('Environment repair backup differs from original')
-                retained.replace(backup)
-        elif backup.is_symlink() or _runtime_digest(backup) != original:
-            raise RuntimeError('Existing environment repair backup differs from original')
         candidate.replace(source)
         report(f'[Cinter build] Removed {len(removed)} Finder metadata members from verified archive: {source}')
     return True
@@ -2807,7 +2848,7 @@ def _assemble_environment_in_guest(job, native_root, producer):
     """Run under the managed guest's Python, not on the macOS bind mount.
 
     The only large transfer out is the ZIP. A completed candidate is retained
-    for a retry of the host transfer; failed attempts remain on the VM disk.
+    for a retry of the host transfer; disposable assembly attempts are removed.
     The host independently verifies the candidate before committing it.
     """
     system = job['system']
@@ -2822,60 +2863,61 @@ def _assemble_environment_in_guest(job, native_root, producer):
         print('Reusing guest-native sealed candidate: ' + str(sealed), flush=True)
     else:
         if sealed.exists():
-            sealed.replace(cache / ('rejected-' + str(time.time_ns()) + '.zip'))
-        scratch = Path(tempfile.mkdtemp(prefix='a-', dir=cache))
-        print('Guest-native environment assembly: ' + str(scratch), flush=True)
-        python = scratch / 'python'
-        api = runpy.run_path(str(producer))
-        source = Path(job['interpreter'])
-        if _runtime_digest(source) != manifest['inputs']['source_sha256']:
-            raise RuntimeError('Guest interpreter input SHA mismatch')
-        api['_extract_portable'](source, python)
-        exe = api['_binary'](python, system)
-        if system != 'win' and not exe.is_file():
-            shutil.copy2(python / 'bin/python3', exe)
-        if not exe.is_file():
-            raise RuntimeError('Target Python executable missing: ' + str(exe))
-        # Copy each verified wheel once rather than allowing pip/Wine random
-        # reads and metadata lookups across VirtioFS for every installed file.
-        wheels = scratch / 'wheels'
-        wheels.mkdir()
-        for name, digest in manifest['wheels'].items():
-            if Path(name).name != name or not name.endswith('.whl'):
-                raise RuntimeError('Unsafe wheel name: ' + name)
-            shutil.copy2(Path(job['wheelhouse']) / name, wheels / name)
-            if _runtime_digest(wheels / name) != digest:
-                raise RuntimeError('Guest wheel SHA mismatch: ' + name)
-        lock = scratch / 'wheels.txt'
-        lock.write_text(job['lock'], encoding='utf-8')
-        temporary = scratch / 'tmp'; temporary.mkdir()
-        def target_path(path):
-            value = str(path)
-            return 'Z:' + value.replace('/', '\\') if system == 'win' else value
-        prefix = ['wine', str(exe)] if system == 'win' else [str(exe)]
-        env = dict(os.environ, TMPDIR=str(temporary), TMP=target_path(temporary),
-                   TEMP=target_path(temporary), PYTHONDONTWRITEBYTECODE='1',
-                   PYTHONNOUSERSITE='1', PIP_NO_CACHE_DIR='1', PIP_NO_INDEX='1')
-        for args in (['ensurepip', '--upgrade'],
-                     ['pip', '--isolated', '--disable-pip-version-check', '--no-input', 'install',
-                      '--no-index', '--no-deps', '--no-compile', '--no-cache-dir', '--require-hashes',
-                      '--find-links', target_path(wheels), '-r', target_path(lock)]):
-            command = prefix + ['-B', '-I', '-m', *args]
-            print('Guest install: ' + ' '.join(command), flush=True)
-            subprocess.run(command, cwd=scratch, env=env, check=True)
-        if job.get('windows_cairo'):
-            _install_windows_cairo(Path(job['windows_cairo']), python, manifest['native_windows_cairo'])
-        if job.get('cairo'):
-            shutil.copytree(Path(job['cairo']), python / 'native/cairo')
-            launcher = scratch / job['entrypoint']
-            if launcher.exists() or launcher.is_symlink():
-                raise RuntimeError('Linux environment launcher collides with interpreter input')
-            launcher.write_bytes(bytes.fromhex(job['launcher_hex']))
-            launcher.chmod(0o755)
-        pending = scratch / 'candidate.zip'
-        print('Sealing guest-native environment: ' + str(pending), flush=True)
-        _seal_environment_archive(scratch, pending, manifest)
-        pending.replace(sealed)
+            sealed.unlink()
+        with tempfile.TemporaryDirectory(prefix='a-', dir=cache) as temporary_root:
+            scratch = Path(temporary_root)
+            print('Guest-native environment assembly: ' + str(scratch), flush=True)
+            python = scratch / 'python'
+            api = runpy.run_path(str(producer))
+            source = Path(job['interpreter'])
+            if _runtime_digest(source) != manifest['inputs']['source_sha256']:
+                raise RuntimeError('Guest interpreter input SHA mismatch')
+            api['_extract_portable'](source, python)
+            exe = api['_binary'](python, system)
+            if system != 'win' and not exe.is_file():
+                shutil.copy2(python / 'bin/python3', exe)
+            if not exe.is_file():
+                raise RuntimeError('Target Python executable missing: ' + str(exe))
+            # Copy each verified wheel once rather than allowing pip/Wine random
+            # reads and metadata lookups across VirtioFS for every installed file.
+            wheels = scratch / 'wheels'
+            wheels.mkdir()
+            for name, digest in manifest['wheels'].items():
+                if Path(name).name != name or not name.endswith('.whl'):
+                    raise RuntimeError('Unsafe wheel name: ' + name)
+                shutil.copy2(Path(job['wheelhouse']) / name, wheels / name)
+                if _runtime_digest(wheels / name) != digest:
+                    raise RuntimeError('Guest wheel SHA mismatch: ' + name)
+            lock = scratch / 'wheels.txt'
+            lock.write_text(job['lock'], encoding='utf-8')
+            temporary = scratch / 'tmp'; temporary.mkdir()
+            def target_path(path):
+                value = str(path)
+                return 'Z:' + value.replace('/', '\\') if system == 'win' else value
+            prefix = ['wine', str(exe)] if system == 'win' else [str(exe)]
+            env = dict(os.environ, TMPDIR=str(temporary), TMP=target_path(temporary),
+                       TEMP=target_path(temporary), PYTHONDONTWRITEBYTECODE='1',
+                       PYTHONNOUSERSITE='1', PIP_NO_CACHE_DIR='1', PIP_NO_INDEX='1')
+            for args in (['ensurepip', '--upgrade'],
+                         ['pip', '--isolated', '--disable-pip-version-check', '--no-input', 'install',
+                          '--no-index', '--no-deps', '--no-compile', '--no-cache-dir', '--require-hashes',
+                          '--find-links', target_path(wheels), '-r', target_path(lock)]):
+                command = prefix + ['-B', '-I', '-m', *args]
+                print('Guest install: ' + ' '.join(command), flush=True)
+                subprocess.run(command, cwd=scratch, env=env, check=True)
+            if job.get('windows_cairo'):
+                _install_windows_cairo(Path(job['windows_cairo']), python, manifest['native_windows_cairo'])
+            if job.get('cairo'):
+                shutil.copytree(Path(job['cairo']), python / 'native/cairo')
+                launcher = scratch / job['entrypoint']
+                if launcher.exists() or launcher.is_symlink():
+                    raise RuntimeError('Linux environment launcher collides with interpreter input')
+                launcher.write_bytes(bytes.fromhex(job['launcher_hex']))
+                launcher.chmod(0o755)
+            pending = scratch / 'candidate.zip'
+            print('Sealing guest-native environment: ' + str(pending), flush=True)
+            _seal_environment_archive(scratch, pending, manifest)
+            pending.replace(sealed)
     destination = Path(job['destination'])
     # A failed copy never becomes the canonical output. Host verifies every
     # member against the manifest before replacing the existing Build ZIP.
@@ -2910,7 +2952,9 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
             'from pathlib import Path\n' + '\n'.join(inspect.getsource(fn) for fn in
             (_runtime_digest, _seal_environment_archive, _install_windows_cairo, _assemble_environment_in_guest)) +
             '\n_assemble_environment_in_guest(json.loads(Path(sys.argv[1]).read_text()), '
-            'Path("/cinterwine/home/ServerEnvironments"), Path("/source/host/python/portable_python.py"))\n')
+            'Path("/cinterwine/home/ServerEnvironments"), Path(sys.argv[1]).with_name("portable_python.py"))\n')
+    producer = scratch / 'portable_python.py'
+    shutil.copy2(_SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py', producer)
     config = scratch / 'native-assembly.json'
     script = scratch / 'native-assembly.py'
     script.write_text(code, encoding='utf-8')
@@ -2932,8 +2976,8 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
             if not reuse or 'Reusing guest-native sealed candidate:' not in (result.stdout or ''):
                 raise
             if candidate.exists():
-                candidate.replace(scratch / (output.name + '-rejected'))
-            report(f'[Cinter build] Guest candidate rejected ({exc}); rebuilding once, preserving rejected bytes')
+                candidate.unlink()
+            report(f'[Cinter build] Guest candidate rejected ({exc}); rebuilding once')
             continue
         candidate.replace(output)
         report(f'[Cinter build] Python environment candidate: {output} ({output.stat().st_size:,} bytes)')
@@ -2945,8 +2989,7 @@ def _extract_environment_python(api, archive, destination, report):
 
     The nested portable-Python unpack scratch can race host metadata writers.
     Never interpret a failed extraction/cleanup as successful extraction;
-    retry the same producer in an empty destination and keep failed attempts
-    inside the owning Build scratch until assembly succeeds.
+    retry the same producer in an empty destination and discard failed attempts.
     """
     for attempt in range(3):
         try:
@@ -2956,8 +2999,7 @@ def _extract_environment_python(api, archive, destination, report):
             if exc.errno not in (errno.ENOTEMPTY, errno.EBUSY) or attempt == 2:
                 raise
             if destination.exists() or destination.is_symlink():
-                rejected = destination.with_name(destination.name + '-extract-rejected-' + str(attempt + 1))
-                destination.replace(rejected)
+                _remove_environment_tree(destination)
             report(f'[Cinter build] Portable Python extraction attempt {attempt + 1} failed ({exc}); retrying verified archive in a fresh tree')
             time.sleep(0.25 * (attempt + 1))
 
@@ -3019,8 +3061,7 @@ def _build_environments(root, selection, log, *, runtime_only=False):
                         say(f'[Cinter build] Reusing verified Python environment candidate: {output}')
                     continue
             with _environment_scratch(work, say, prefix='assemble-',
-                                      label=f'[Cinter build] {system}/{arch} {profile}',
-                                      completed_cleanup_warning=True, retain_on_failure=True) as scratch:
+                                      label=f'[Cinter build] {system}/{arch} {profile}') as scratch:
                 python = scratch / 'python'
                 if previous is not None:
                     _safe_extract(output, scratch)
@@ -3351,6 +3392,9 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
         raise RuntimeError('Production environment release requires clean-machine and full native environment acceptance; use beta for the current scoped Test receipts')
     if channel != 'dryrun' and os.environ.get('CINTERFORGE_SETUP_DISABLE_UPLOADS') == '1':
         raise RuntimeError('Publishing disabled on Setup/test machine')
+    from cf.build_cinterforge.runtime import server_sdk
+    sdk_archive = server_sdk.publication_archive(root/'ServerSDK',
+        root/'Distribution'/channel/'ServerSDK/ServerSDK.zip')
     # Reuse the existing shared Terminal transport (same owner dependency as
     # portable Python and managed AMD64 runner). No application install needed.
     terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
@@ -3365,7 +3409,7 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
             for bucket in ('cdn-assets-dev', 'cinterforge'):
                 cfg = r2._load_config(config, 'auto', required_bucket=bucket)
                 r2._list_remote(cfg, prefix)
-            report('[Cinter publish] DRYRUN PASS: verified scoped environment receipts; zero uploads')
+            report('[Cinter publish] DRYRUN PASS: verified scoped environment receipts and ServerSDK; zero uploads')
             return
         bucket = 'cdn-assets-dev' if channel == 'internal' else 'cinterforge'
         cfg = r2._load_config(config, 'auto', required_bucket=bucket)
@@ -3426,6 +3470,38 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
                 if channel == 'beta':
                     _verify_public_environment(key, manifest.stat().st_size, _runtime_digest(manifest), report)
                 report(f'[Cinter publish] PASS {channel} {system}/{arch}: {key}')
+        # One shared, platform-neutral artifact in the same channel. Do not
+        # alter platform environment manifests or require a separate command.
+        target_prefix = prefix + '/ServerSDK'
+        digest = _runtime_digest(sdk_archive)
+        size = sdk_archive.stat().st_size
+        key = f'{target_prefix}/{digest}/{sdk_archive.name}'
+        existing = r2._list_remote(cfg, target_prefix)
+        if existing.get(f'{digest}/{sdk_archive.name}', {}).get('size') != size:
+            r2._put_file(cfg, key, sdk_archive)
+        with tempfile.TemporaryDirectory(prefix='verify-', dir=sdk_archive.parent) as scratch:
+            checked = Path(scratch)/sdk_archive.name
+            r2._get_file(cfg, key, checked, expected_size=size)
+            if _runtime_digest(checked) != digest:
+                raise RuntimeError('R2 ServerSDK SHA-256 mismatch: ' + key)
+        manifest = sdk_archive.parent/'manifest.json'
+        _write_environment_json(manifest, {'schema': 'cinterforge.server-sdk.distribution.v1',
+            'channel': channel, 'version': RUNTIME_VERSION,
+            'artifact': {'key': key, 'bytes': size, 'sha256': digest}})
+        manifest_key = target_prefix + '/manifest.json'
+        if channel == 'beta':
+            r2.purge_bucket_cache(cfg)
+            _verify_public_environment(key, size, digest, report)
+        if ('manifest.json' not in existing or
+                r2._request(cfg, 'GET', key=manifest_key)[2] != manifest.read_bytes()):
+            r2._put_file(cfg, manifest_key, manifest)
+        _, _, payload = r2._request(cfg, 'GET', key=manifest_key)
+        if hashlib.sha256(payload).hexdigest() != _runtime_digest(manifest):
+            raise RuntimeError('R2 ServerSDK manifest mismatch: ' + manifest_key)
+        r2.purge_bucket_cache(cfg)
+        if channel == 'beta':
+            _verify_public_environment(manifest_key, manifest.stat().st_size, _runtime_digest(manifest), report)
+        report(f'[Cinter publish] PASS {channel} ServerSDK: {manifest_key}')
     finally:
         sys.path.remove(str(terminal))
 
@@ -3479,7 +3555,6 @@ def _hosting_bundle_manifest(path, system, arch, *, expected=None):
 
 def _assemble_hosting_bundle(root, system, arch, local, report):
     """Compose existing owner outputs only; never download BDS or build Terminal."""
-    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
     builds = cinterforgeBuildsRootPath()
     built = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
     staged = root / 'Staged' / RUNTIME_VERSION / built.name
@@ -3488,41 +3563,44 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
             raise RuntimeError('Missing or linked Server deployment candidate: ' + str(source))
     manifest = _verify_runtime_candidate(staged)
     pins = manifest['provider_pins']
-    if (any(manifest.get(k) != v for k,v in {'endstone':'0.11.16','mediaplayer':'2.3.1','sdk':'0.1.0','bds':'1.26.65.1'}.items()) or
+    if (any(manifest.get(k) != v for k,v in {'endstone':'0.11.16','mediaplayer':'2.3.1','endweave':'0.7.0','sdk':'0.1.0','bds':'1.26.65.1'}.items()) or
             not {'terminal_mount.py','CinterForgeBedrockAccess.py'} <= manifest['files'].keys()):
         raise RuntimeError('Incompatible standalone deployment inputs')
     if _runtime_digest(built) != _runtime_digest(staged):
         raise RuntimeError('Server deployment Build and Stage differ')
     target = 'win' if system == 'win' else 'linux'
-    provider = builds / 'CinterForgeTerminal/Dependencies/BedrockDisplay' / target
+    provider = builds / 'CinterForgeServer/Dependencies/BedrockDisplay' / target
     receipt = provider / 'receipt.json'
     if not receipt.is_file() or any(part.is_symlink() for part in (receipt, *receipt.parents)):
-        raise RuntimeError('Missing or linked Terminal display provider receipt: ' + str(receipt))
+        raise RuntimeError('Missing or linked Server display provider receipt: ' + str(receipt))
     meta = json.loads(receipt.read_text('utf-8'))
     pin = pins['endstone_and_mediaplayer'][target]
     expected = {'schema': 'cinterforge.terminal.bedrock-display.v1', 'target': target,
-                'endstone': '0.11.16', 'mediaplayer': '2.3.1', 'wheel_sha256': pin[1],
+                'endstone': '0.11.16', 'mediaplayer': '2.3.1', 'endweave': manifest['endweave'],
+                'endweave_wheel_sha256': pins['endweave'][target][1], 'wheel_sha256': pin[1],
                 'provider_sha256': pin[3], 'sdk_sha256': pins['sdk_archive'][1]}
     if any(meta.get(k) != v for k,v in expected.items()):
-        raise RuntimeError('Terminal provider receipt differs from Server deployment pins')
-    access = runpy.run_path(str(cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data/CinterForgeBedrockAccess.py'))
+        raise RuntimeError('Server provider receipt differs from Server deployment pins')
+    access = runpy.run_path(str(_SERVER_ROOT / 'ServerSDK/Bedrock/CinterForgeBedrockAccess.py'))
     if pins['bds_archive_sha256'][target] != access['compatible_bds_entry'](target)['sha256']:
         raise RuntimeError('Standalone deployment official Bedrock pin mismatch')
     access['_display_provider_members'](provider, meta, target)
-    sources = {'deployment.zip': staged, 'launch.py': terminal / 'webapp/bedrock_display/launch.py',
+    sources = {'deployment.zip': staged, 'launch.py': _SERVER_ROOT / 'ServerSDK/Bedrock/Display/launch.py',
                'provider/receipt.json': provider / 'receipt.json'}
-    sources.update({'provider/' + n: provider / n for n in meta['files']})
+    sources.update({'provider/' + n: provider / n for n in meta['files'] if not access['display_generated_member'](n)})
     if system == 'mac':
-        sys.path.insert(0, str(terminal)); sys.path.insert(0, str(terminal / 'host/linux'))
-        try:
-            from host.linux.lifecycle import verify_guest
-            from host.lifecycle.universal_package import _files_under
-            guest = verify_guest()
-            if guest.resolve() != (builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64').resolve():
-                raise RuntimeError('Unexpected Terminal LinuxKit owner path')
-            sources.update(_files_under(guest, 'guest'))
-        finally:
-            sys.path.remove(str(terminal / 'host/linux')); sys.path.remove(str(terminal))
+        from ServerSDK.Bedrock.Hosting.LinuxKit.lifecycle import verify_guest
+        guest = verify_guest()
+        if guest.resolve() != (builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64').resolve():
+            raise RuntimeError('Unexpected Server LinuxKit owner path')
+        for path in sorted(guest.rglob('*')):
+            relative = path.relative_to(guest)
+            if any(part == '.DS_Store' or part.startswith('._') or part in ('__MACOSX','__pycache__') for part in relative.parts):
+                continue
+            if path.is_symlink():
+                raise RuntimeError('Linked LinuxKit hosting member: ' + str(path))
+            if path.is_file():
+                sources['guest/' + relative.as_posix()] = path
     files = {}
     for name, source in sources.items():
         if (not source.is_file() or source.is_symlink() or PurePosixPath(name).name.lower() in ('bedrock_server', 'bedrock_server.exe')
@@ -3540,15 +3618,16 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
             return archive
         except (OSError, RuntimeError, ValueError, KeyError, zipfile.BadZipFile):
             pass
-    pending = Path(tempfile.mkdtemp(prefix='hosting-', dir=local)) / _HOSTING_NAME
-    with zipfile.ZipFile(pending, 'w', zipfile.ZIP_DEFLATED) as z:
-        for name, source in sorted(sources.items()):
-            z.write(source, name)
-        z.writestr('manifest.json', json.dumps(doc, indent=2, sort_keys=True) + '\n')
-    _hosting_bundle_manifest(pending, system, arch, expected=doc)
-    if archive.exists():
-        archive.replace(local / (_HOSTING_NAME + '-previous-' + str(time.time_ns())))
-    pending.replace(archive)
+    if archive.is_symlink():
+        raise RuntimeError('Linked hosting archive: ' + str(archive))
+    with _environment_scratch(local, report, prefix='hosting-', label='Hosting bundle') as scratch:
+        pending = scratch / _HOSTING_NAME
+        with zipfile.ZipFile(pending, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name, source in sorted(sources.items()):
+                z.write(source, name)
+            z.writestr('manifest.json', json.dumps(doc, indent=2, sort_keys=True) + '\n')
+        _hosting_bundle_manifest(pending, system, arch, expected=doc)
+        pending.replace(archive)
     return archive
 
 
@@ -3765,8 +3844,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                 status = None
                 craftu_sha256 = None
                 with _environment_scratch(scratch_root, say, prefix=f'{system}-{profile}-',
-                                          label=f'[Cinter test] {system}/{arch} {profile}',
-                                          completed_cleanup_warning=True, retain_on_failure=True) as scratch:
+                                          label=f'[Cinter test] {system}/{arch} {profile}') as scratch:
                     # Linux ZIPs legitimately contain distinct case-sensitive
                     # terminfo entries. The macOS bind mount cannot materialize
                     # that inventory. Queue the same probes for one native run.
@@ -3805,7 +3883,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         if cross:
                             result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=900,
                                                    network=False, stream_output=True,
-                                                   diagnostic_log=scratch_root / f'{system}-{profile}-{time.time_ns()}.log')
+                                                   diagnostic_log=scratch_root / f'{system}-{profile}.log')
                             output = result.stdout or ''
                             log.write(output + '\n'); log.flush()
                         else:
@@ -3880,7 +3958,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         script.write_text(_linux_acceptance_script(), encoding='utf-8')
                         result = cross.execute(['python3', '-B', '-u', cross.path(script), cross.path(config)],
                                                cwd=scratch, timeout=3600, network=False, stream_output=True,
-                                               diagnostic_log=scratch_root / f'{system}-{profile}-{time.time_ns()}.log')
+                                               diagnostic_log=scratch_root / f'{system}-{profile}.log')
                         output = result.stdout or ''
                         log.write(output + '\n'); log.flush()
                         if result.returncode:
@@ -3955,8 +4033,7 @@ def _run_if_producer(phase, selection, log, report):
         raise RuntimeError('Interactive Fiction production requires the macOS maintainer')
     api, target, work, data = _environment_wheel_inputs(system, arch, runtime_only=True)
     with _environment_scratch(work, report, prefix='if-producer-',
-                              label='Native IF producer Python', completed_cleanup_warning=True,
-                              retain_on_failure=True) as scratch:
+                              label='Native IF producer Python') as scratch:
         python = scratch / 'python'
         identity = {'inputs': data['inputs'], 'wheels': data['wheels']['RuntimeEnv'],
                     'install_recipe': 'isolated-offline-ensurepip-no-compile-v1'}
@@ -4077,6 +4154,12 @@ def server_lifecycle(arguments):
                     glulxe_wasm_install.prepare_local_runtime(glulxe_cache, report)
                     from cf.ifserver.maintenance.install import rivescript_install
                     rivescript_install.acquire_dialogue(cinterforgeBuildsRootPath()/'InteractiveFiction/Dialogue', report)
+                    if not runtime_only:
+                        provider = runpy.run_path(str(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/provider.py'))
+                        provider['setup'](cinterforgeBuildsRootPath(), args.platform)
+                        if args.platform in ('mac', 'all') and platform.system() == 'Darwin':
+                            from ServerSDK.Bedrock.Hosting.LinuxKit.lifecycle import setup_hosting
+                            setup_hosting()
                     bases = _environment_bases(args.platform, log)
                     report(json.dumps(bases, indent=2))
                     results = _provision_python_wheels(bases, log, **options)
@@ -4094,6 +4177,9 @@ def server_lifecycle(arguments):
                     if not include_if:
                         report('[Cinter setup] PASS: environment acquisition and target IF tools only')
                 elif phase == 'build':
+                    from cf.build_cinterforge.runtime import server_sdk
+                    server_sdk.main('build', root=root/'ServerSDK')
+                    report('[Cinter build] ServerSDK built')
                     if include_if:
                         _run_if_producer('build', 'mac', log, report)
                     _build_environments(root, args.platform, log, **options)
@@ -4106,13 +4192,10 @@ def server_lifecycle(arguments):
                            '[Cinter build] PASS: selected environment archives and target IF tools sealed')
                     if runtime_only:
                         continue
-                    # Preserve candidate production for existing consumers, but
-                    # never make its independent integration block environments.
-                    try:
-                        _build_runtime_candidate(root, log)
-                        report(f'[Cinter build] Separate Endstone deployment candidate (not accepted): {output}')
-                    except Exception as exc:
-                        report(f'[Cinter build] Separate Endstone candidate FAILED (not published): {exc}')
+                    # Full lifecycle requires hosting; runtimeenv is the explicit independent scope.
+                    _build_runtime_candidate(root, log)
+                    _require_current_runtime_candidate(root, staged=False)
+                    report(f'[Cinter build] Bedrock hosting Build CURRENT: {output}')
                 elif phase == 'stage':
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                     for system, arch in _selected_environment_targets(args.platform):
@@ -4122,21 +4205,28 @@ def server_lifecycle(arguments):
                         story_pipeline.stage(report)
                     _stage_environments(root, args.platform, report, **options)
                     report('[Cinter stage] PASS: selected environment archives staged')
+                    from cf.build_cinterforge.runtime import server_sdk
+                    server_sdk.main('stage', root=root/'ServerSDK')
+                    report('[Cinter stage] ServerSDK staged')
                     if runtime_only:
                         continue
-                    try:
-                        _verify_runtime_candidate(output)
-                        staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                        staged.parent.mkdir(parents=True, exist_ok=True)
-                        with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
-                            candidate = Path(tmp) / output.name
-                            shutil.copy2(output, candidate)
-                            _verify_runtime_candidate(candidate)
-                            candidate.replace(staged)
-                        report(f'[Cinter stage] Separate Endstone deployment candidate (not accepted): {staged}')
-                    except Exception as exc:
-                        report(f'[Cinter stage] Separate Endstone candidate FAILED (not published): {exc}')
+                    _require_current_runtime_candidate(root, staged=False)
+                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
+                        candidate = Path(tmp) / output.name
+                        shutil.copy2(output, candidate)
+                        _verify_runtime_candidate(candidate)
+                        candidate.replace(staged)
+                    _require_current_runtime_candidate(root)
+                    report(f'[Cinter stage] Bedrock hosting Stage CURRENT: {staged}')
                 elif phase == 'test':
+                    from cf.build_cinterforge.runtime import server_sdk
+                    server_sdk.verified_stage(root/'ServerSDK')
+                    report('[Cinter test] ServerSDK Stage integrity verified')
+                    if not runtime_only:
+                        candidate = _require_current_runtime_candidate(root)
+                        report('[Cinter test] Bedrock hosting source/Build/Stage CURRENT: ' + _runtime_digest(candidate) + '; live gameplay acceptance separate')
                     if include_if:
                         from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                         story_pipeline.stage(report)
@@ -4145,6 +4235,8 @@ def server_lifecycle(arguments):
                         report('[Cinter test] IF: one target CraftU compile/play smoke only')
                     _test_environments(root, args.platform, log, **options)
                 elif phase == 'publish':
+                    if not runtime_only:
+                        _require_current_runtime_candidate(root)
                     if include_if:
                         from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
                         story_pipeline.stage(report)
@@ -4155,10 +4247,7 @@ def server_lifecycle(arguments):
                         _run_if_producer(args.tail[-1], 'mac', log, report)
                     if runtime_only:
                         continue
-                    try:
-                        _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
-                    except Exception as exc:
-                        report(f'[Cinter publish] Separate Bedrock hosting candidate NOT published: {exc}')
+                    _publish_hosting_candidates(root, args.platform, args.tail[-1], report)
         except Exception as exc:
             import traceback
             log.write(traceback.format_exc())

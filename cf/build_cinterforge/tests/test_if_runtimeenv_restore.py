@@ -18,7 +18,7 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
     files=[]
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
     import hashlib
-    names += ('CinterForgeServer/cf/runtime/if_runtime.py',) + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
+    names += ('CinterForgeServer/cf/runtime/if_runtime.py','CinterForgeServer/cf/runtime/if_titles.json') + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
     monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(('Tools/Glulxe/'+name).encode()).hexdigest() for name in g.RUNTIME_SHA256})
     names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/engine/story_session.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
     for n in (*names,*i._required_player_files()):
@@ -221,9 +221,12 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     (previous / 'keep').write_text('prior failed cleanup')
     # Reproduce the reported macOS ENOTEMPTY while deleting a retired tree.
     rmtree = shutil.rmtree
+    attempts = []
     def failing_cleanup(path, *args, **kwargs):
-        if Path(path).name.startswith('Tools.previous-'):
-            raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'Contents')
+        if Path(path).name == 'Tools-retired':
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'Contents')
         return rmtree(path, *args, **kwargs)
     monkeypatch.setattr(shutil, 'rmtree', failing_cleanup)
     rules = home / 'Resources/Internal/Standard Rules.i7x'
@@ -232,9 +235,10 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     assert i._inventory(target) == i._inventory(canonical)
     assert (previous / 'keep').read_text() == 'prior failed cleanup'
     backups = list(target.parent.glob('Tools.previous-*'))
-    assert len(backups) == 1
-    assert (backups[0] / 'Tools/Inform7/Contents/Resources/Internal/Standard Rules.i7x').read_text() == 'fixture'
-    assert any('Retained previous IF tool backup' in message for message in report)
+    assert not backups
+    assert len(attempts) == 2
+    assert not list(target.parent.glob('if-target-*'))
+    assert not (target.parent / 'Tools-retired').exists()
     # Identical native Setup must not recopy, rename, or remove any tool tree.
     with monkeypatch.context() as m:
         m.setattr(i, '_copy', lambda *a, **k: pytest.fail('unexpected identical tool copy'))
@@ -253,6 +257,8 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     assert i._inventory(target) == before
     assert (previous / 'keep').is_file()
     assert list(target.parent.glob('Tools.previous-*')) == backups
+    assert not list(target.parent.glob('if-target-*'))
+    assert not (target.parent / 'Tools-retired').exists()
 
 
 @pytest.mark.parametrize('suffix,release,expected_release,package', [
@@ -651,6 +657,7 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
     source = tmp_path / 'Server'
     ifroot = tmp_path / 'InteractiveFiction'
     monkeypatch.setattr(i, 'SERVER', source)
+    monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
     monkeypatch.setattr(i, 'root', lambda: ifroot)
 
     def put(path, value='fixture', executable=False):
@@ -666,6 +673,7 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
         put(source / sub / '__init__.py')
     put(source / 'cf/__init__.py')
     put(source / 'cf/runtime/if_runtime.py')
+    put(source/'ServerSDK/Common/InteractiveFiction/if_titles.json')
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
     import hashlib
     monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(b'fixture').hexdigest() for name in g.RUNTIME_SHA256})
@@ -678,6 +686,7 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
         put(dialogue/name)
     monkeypatch.setattr(rs,'verify_runtime',lambda root: {name:root/name for name in dialogue_members})
     put(source/'cf/ifserver/engine/conversation.py')
+    put(source/'cf/ifserver/engine/story_session.py')
     put(source/'cf/ifserver/resources/Dialogue/smoke.rive')
     for name in ('update_data.py', 'solution_validation.py', 'story_build.py'):
         put(source / 'cf/ifserver/maintenance' / name)
@@ -1294,6 +1303,15 @@ def test_inform7_map_reconciliation(tmp_path):
     source.write_text(original + '\nThe Closet is a room. The location-key of the Closet is "hall".')
     conflict = inspect_inform7_map(project)
     assert next(n for n in conflict['nodes'] if n['location_id']=='hall')['status']=='ambiguous'
+    # Native example: a single authoritative layout replaces duplicate logical coordinates.
+    nested.unlink()
+    source.write_text(original)
+    layout = project / 'Data/layout.json'
+    layout.write_text(json.dumps({'schema':'cinterforge.world.layout.v2', 'places':{'hall':{'anchor':[0, 0, -1]}, 'loft':{'anchor':[2, 3, 4]}}}))
+    projected = inspect_inform7_map(project)
+    assert projected['map_entry'] == 'Data/layout.json'
+    assert {n['location_id']:n['xyz'] for n in projected['nodes'] if n['status']=='matched'} == {'hall':[0,0,-1], 'loft':[2,3,4]}
+    assert not (project/'Data/map.json').exists()
 
 
 def test_structured_source_doors_plural_entities_and_manifest_composition(tmp_path, monkeypatch):
@@ -2481,6 +2499,32 @@ const bot = {
     subprocess.run([node, '-e', code, json.dumps(expressions)], check=True, timeout=20)
 
 
+def test_source_only_site_ignores_generated_resource_copies(tmp_path):
+    from cf.ifserver.engine.source_topology import inform7_source_outline
+    from cf.ifserver.engine.native_game import compile_native_profile
+    from cf.ifserver.engine.visualization import build_source_story_site
+    project = tmp_path / 'STORY-Lobby'
+    data = project / 'Source'; data.mkdir(parents=True)
+    (data / 'world.json').write_text('{}')
+    source = '"Lobby" by CinterForge\nA room has a text called location-key.\nThe Lobby is a room.\nThe location-key of the Lobby is "lobby".\nThe player is in the Lobby.\n'
+    semantic = inform7_source_outline(source)
+    profile = compile_native_profile(source, outline=semantic)
+    registry = data / 'item-artwork.json'; registry.write_text('{"records":{}}')
+    portfolio = data / 'portfolio'; portfolio.mkdir(); (portfolio / 'photos.json').write_text('{"photos":[]}')
+    generated = data / 'Intermediates' / 'Generated'; generated.mkdir(parents=True)
+    (generated / 'item-artwork.json').write_text('not authored JSON')
+    (generated / 'portfolio').mkdir(); (generated / 'portfolio/photos.json').write_text('not authored JSON')
+    result = build_source_story_site(project, semantic, profile)
+    assert result['counts']['places'] == 1
+    assert result['portfolio_photos'] == 0
+    assert (generated / 'item-artwork.json').read_text() == 'not authored JSON'
+    (data / 'duplicate').mkdir(); (data / 'duplicate/item-artwork.json').write_text('{}')
+    with pytest.raises(ValueError, match='Ambiguous authored item-artwork'):
+        build_source_story_site(project, semantic, profile)
+    assert (project / 'Site/index.html').is_file()
+    assert not list((data / 'Intermediates/SiteBuild').iterdir())
+
+
 def test_story_conversation_project_context(tmp_path, monkeypatch):
     """Check authored context, live-state handoff and session isolation separately from V8."""
     import json
@@ -2580,6 +2624,7 @@ def test_editor_build_selected_project_root(tmp_path, monkeypatch):
     monkeypatch.setattr('cf.io.CinterIO.cinterforgeBuildsRootPath', lambda *args: storage)
     monkeypatch.setattr(if_build_layout, 'cinterforgeBuildsRootPath', lambda *args: storage)
     monkeypatch.delenv('CINTERFORGE_IF_BUILD_PROJECT', raising=False)
+    monkeypatch.delenv('CINTERFORGE_PROJECTS_ROOT', raising=False)
     assert project_paths.story_root() == default
     sid = 'STORY-Lets-All-Go-to-the-Lobby'
     alias = sid.casefold()
@@ -2611,3 +2656,37 @@ def test_editor_build_selected_project_root(tmp_path, monkeypatch):
         project_paths.story_root()
     monkeypatch.delenv('CINTERFORGE_IF_BUILD_PROJECT')
     assert project_paths.story_root() == default
+    monkeypatch.setenv('CINTERFORGE_PROJECTS_ROOT', str(chosen.parent))
+    assert project_paths.story_root() == chosen.parent
+    assert if_build_layout.projects_root(tmp_path) == chosen.parent
+    assert build_layout.if_projects_root(tmp_path) == chosen.parent
+
+
+def test_games_only_arcade_uses_existing_catalog_and_interpreters(tmp_path, monkeypatch):
+    from cf.runtime import if_runtime as runtime
+    from unittest.mock import Mock
+    import shutil
+    # Same catalog that is copied into the owner RuntimeEnv closure.
+    catalog_source = Path(__file__).resolve().parents[3]/'ServerSDK/Common/InteractiveFiction/if_titles.json'
+    titles = runtime.catalog(catalog_source)
+    assert len(titles) == 16 and 'zork1' in titles
+    monkeypatch.setattr(runtime,'catalog',lambda path: titles)
+    story = tmp_path/'Zork1.z5'; story.touch()
+    monkeypatch.setattr(runtime,'acquire_story',lambda cache,item: story)
+    vm = Mock(startup_output='West of House',finished=False)
+    vm.submit.return_value={'output':'You are standing west of a white house.','finished':False}
+    factory=Mock(return_value=vm)
+    monkeypatch.setattr(runtime,'ZMachineHeadless',factory)
+    ref=Mock(startup_output='Outside',finished=False)
+    product=Mock();product.open_reference.return_value=ref
+    arcade=runtime.GamesOnlySession(tmp_path/'Tools',product,tmp_path/'Arcade'/'player')
+    assert all(key in arcade.open()['output'] for key in titles)
+    assert arcade.submit('play zork1')['output']=='West of House'
+    assert factory.call_args.args[0]==story
+    assert (tmp_path/'Arcade/player/zmachine.js').stat().st_size>100000
+    assert arcade.submit('look')['output'].startswith('You are standing')
+    assert arcade.submit(':games')['mode']=='menu'
+    vm.close.assert_called_once()
+    assert arcade.submit('play lobby')['output']=='Outside'
+    product.open_reference.assert_called_once_with(tmp_path/'Tools/Glulxe')
+    arcade.close();ref.close.assert_called_once()

@@ -19,6 +19,7 @@ normal CinterForge IF runtime/traversal loopback service, and opens the Photosho
 style HTML viewer in the default browser.
 """
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 
 import argparse
 import errno
@@ -3555,7 +3556,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                             story=_launch_catalog(repo)[build_alias]
                             project=project_root_for_story_id(story.story_id)
                             product_story=project/'Story'
-                            seeded_world_data=_initialize_missing_world_data_files(product_story, project/'Data')
+                            seeded_world_data=_initialize_missing_world_data_files(product_story, authored_root(project))
                             if seeded_world_data:
                                 job['lines'].append(
                                     f"[Build] Initialized Project WorldData: {','.join(seeded_world_data)}"

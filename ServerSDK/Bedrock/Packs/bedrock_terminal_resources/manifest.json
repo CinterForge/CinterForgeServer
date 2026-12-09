@@ -1,0 +1,29 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "CinterForge Essentials Resources",
+    "description": "CinterForge item art and input forms",
+    "uuid": "a9d1b811-cc14-4eca-a6a4-a165bd507e3f",
+    "version": [
+      1,
+      0,
+      15
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      100
+    ]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "8658b89d-0958-4410-8f01-03e79b4d989b",
+      "version": [
+        1,
+        0,
+        15
+      ]
+    }
+  ]
+}

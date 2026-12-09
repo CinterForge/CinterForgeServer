@@ -1,0 +1,77 @@
+{
+  "format_version": "1.10.0",
+  "render_controllers": {
+    "controller.render.cinterforge_collection": {
+      "geometry": "Geometry.default",
+      "materials": [
+        {
+          "*": "Material.default"
+        }
+      ],
+      "textures": [
+        "Texture.default"
+      ],
+      "part_visibility": [
+        {
+          "slot0": "query.property('cinter:contents') > 0"
+        },
+        {
+          "slot1": "query.property('cinter:contents') > 1"
+        },
+        {
+          "slot2": "query.property('cinter:contents') > 2"
+        },
+        {
+          "slot3": "query.property('cinter:contents') > 3"
+        }
+      ]
+    },
+    "controller.render.cinterforge_magazine_rack": {
+      "geometry": "Geometry.default",
+      "materials": [
+        {
+          "*": "Material.default"
+        }
+      ],
+      "textures": [
+        "Texture.default"
+      ],
+      "part_visibility": [
+        {
+          "slot0": "math.mod(math.floor(query.property('cinter:contents') / 1), 2) == 1"
+        },
+        {
+          "slot1": "math.mod(math.floor(query.property('cinter:contents') / 2), 2) == 1"
+        },
+        {
+          "slot2": "math.mod(math.floor(query.property('cinter:contents') / 4), 2) == 1"
+        },
+        {
+          "slot3": "math.mod(math.floor(query.property('cinter:contents') / 8), 2) == 1"
+        },
+        {
+          "slot4": "math.mod(math.floor(query.property('cinter:contents') / 16), 2) == 1"
+        },
+        {
+          "slot5": "math.mod(math.floor(query.property('cinter:contents') / 32), 2) == 1"
+        }
+      ]
+    },
+    "controller.render.cinterforge_cinterforge": {
+      "geometry": "Geometry.default",
+      "materials": [
+        {
+          "*": "Material.default"
+        }
+      ],
+      "textures": [
+        "Texture.default"
+      ],
+      "part_visibility": [
+        {
+          "body": "query.property('cinter:ready')"
+        }
+      ]
+    }
+  }
+}

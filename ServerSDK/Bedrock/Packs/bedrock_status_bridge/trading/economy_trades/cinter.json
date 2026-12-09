@@ -1,0 +1,285 @@
+{
+  "tiers": [
+    {
+      "total_exp_required": 0,
+      "trades": [
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 3,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:graphic_novel",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 1,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:card",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 3,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:binder",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 8,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "minecraft:undyed_shulker_box",
+              "quantity": 1,
+              "functions": [
+                {
+                  "function": "set_name",
+                  "name": "CinterForge Collection"
+                }
+              ]
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 6,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:magazine_rack",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 2,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_1",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 4,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_2",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 6,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_3",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 8,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_4",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 3,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_sm",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 5,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_med",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 7,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_lg",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 10,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:terminal_xl",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 8,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:cinterforge",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        },
+        {
+          "wants": [
+            {
+              "item": "minecraft:emerald",
+              "quantity": 12,
+              "price_multiplier": 0.0
+            }
+          ],
+          "gives": [
+            {
+              "item": "cinter:cinter_spawn_egg",
+              "quantity": 1
+            }
+          ],
+          "max_uses": 64,
+          "reward_exp": false,
+          "trader_exp": 0
+        }
+      ]
+    }
+  ]
+}

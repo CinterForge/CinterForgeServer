@@ -18,6 +18,7 @@ import zipfile
 
 from cf.io.CinterIO import cinterforgeBuildsRootPath
 from cf.ifserver.engine.build_layout import if_browser_code_root
+from cf.ifserver.data.project_paths import configured_projects_root
 from . import build_if_inform_toolchain, build_if_story_pack_bundle, build_if_packs, stage_if_story_products
 
 SERVER = Path(__file__).resolve().parents[3]
@@ -142,31 +143,12 @@ def _stage_tools(canonical,target,system,arch,report):
         unchanged=False
     if not unchanged:
         target.parent.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='if-target-',dir=target.parent) as tmp:
-            staged=Path(tmp)/'Tools'; _copy(canonical,staged); _validate_tools(staged,system,arch)
+        from cf.build_cinterforge.runtime import developer_runtime_bundle as env_bundle
+        with env_bundle._environment_scratch(target.parent, report, prefix='if-target-', label='IF native tools') as tmp:
+            staged=tmp/'Tools'; _copy(canonical,staged); _validate_tools(staged,system,arch)
             if _inventory(staged)!=canonical_inventory:
                 raise RuntimeError(f'IF native tool copy inventory mismatch: {staged}')
-            # Never depend on deleting an earlier backup to activate verified tools.
-            # Keep the old tree on the same volume until the new tree is installed.
-            backup=None
-            if target.exists():
-                backup=Path(tempfile.mkdtemp(prefix='Tools.previous-',dir=target.parent))
-                target.replace(backup/'Tools')
-            try:
-                staged.replace(target)
-            except BaseException:
-                if backup is not None:
-                    (backup/'Tools').replace(target)
-                    backup.rmdir()
-                raise
-            if backup is not None:
-                try:
-                    shutil.rmtree(backup)
-                except OSError as exc:
-                    # macOS can refuse to remove nonempty app-bundle directories.
-                    # The replacement is already verified and active; retain and
-                    # report the generated backup rather than fail Setup or purge caches.
-                    report(f'[Cinter setup] Retained previous IF tool backup: {backup} ({exc})')
+            env_bundle._replace_environment_directory(staged,target)
     report(f'[Cinter setup] Native IF tools ready: {target}')
 
 
@@ -480,7 +462,7 @@ def _run(python, module, report, env, *args, expected_publish_route=None):
 def _ensure_projects(report):
     from cf.ifserver.data.story_registry import story_specs
     from . import if_starter_resource_sync
-    projects=root()/'Projects'; projects.mkdir(parents=True,exist_ok=True)
+    projects=(configured_projects_root() or root()/'Projects'); projects.mkdir(parents=True,exist_ok=True)
     # CraftU is a new local project, not a required member of an older release.
     required={spec.story_id for spec in story_specs() if spec.alias != 'craftu'} | {'STORY-Frobozz'}
     present={p.name for p in projects.glob('STORY-*') if p.is_dir()}
@@ -548,7 +530,7 @@ def setup(python, report, *, target):
     _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--prepare-only')
     _run(python,'cf.build_cinterforge.runtime.client_vendor',report,env,'--repo-root',WORKSPACE)
     _run(python,'cf.build_cinterforge.runtime.frontend_dependency_audit',report,env,'--repo-root',WORKSPACE)
-    _record(root()/'Intermediates/RuntimeEnvIF/setup.json',{'schema':SCHEMA,'phase':'dependency-preparation','projects':sorted(p.name for p in (root()/'Projects').glob('STORY-*')),'native':list(native_target())})
+    _record(root()/'Intermediates/RuntimeEnvIF/setup.json',{'schema':SCHEMA,'phase':'dependency-preparation','projects':sorted(p.name for p in ((configured_projects_root() or root()/'Projects')).glob('STORY-*')),'native':list(native_target())})
     report('[Cinter setup] PASS: IF dependency preparation; story production deferred to Build')
 
 def project_bundle(): return root()/'ToolBundles/InteractiveFictionStoryPacks'
@@ -568,7 +550,7 @@ def build(python, report):
     starter=root()/'Intermediates/Interactive Fiction Starter Pack'
     catalog=root()/'Intermediates/ProductStaging/Interactive Fiction Starter Pack/interactive_fiction.json'
     _run(python,'cf.build_cinterforge.interactiveFiction.build_if_product_bundle',report,env,'--root',starter,'--write-manifest','--stage-shared-runtime')
-    _run(python,'cf.build_cinterforge.interactiveFiction.build_if_story_pack_bundle',report,env,'build','--root',root()/'Projects','--starter-root',starter,'--output-root',project_bundle(),'--catalog',catalog)
+    _run(python,'cf.build_cinterforge.interactiveFiction.build_if_story_pack_bundle',report,env,'build','--root',(configured_projects_root() or root()/'Projects'),'--starter-root',starter,'--output-root',project_bundle(),'--catalog',catalog)
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     # Keep full independent starter-resource publication, not merely the zcode files.
     _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
@@ -604,6 +586,7 @@ def _payload(system,arch):
     yield IF_PREFIX+'CinterForgeServer/cf/__init__.py',SERVER/'cf/__init__.py'
     # Reuse the same headless host on all targets, including native macOS.
     yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_runtime.py',SERVER/'cf/runtime/if_runtime.py'
+    yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_titles.json',SERVER/'ServerSDK/Common/InteractiveFiction/if_titles.json'
     from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
     for name,path in glulxe.verify_local_runtime(root()/'Glulxe/Runtime'/glulxe.VERSION).items():
         yield IF_PREFIX+'Tools/Glulxe/'+name,path
@@ -673,6 +656,7 @@ def validate_environment(manifest,system,arch):
     required=('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json')
     required += _required_player_files()
     required += ('CinterForgeServer/cf/runtime/if_runtime.py',
+                 'CinterForgeServer/cf/runtime/if_titles.json',
                  'CinterForgeServer/cf/ifserver/engine/conversation.py',
                  'CinterForgeServer/cf/ifserver/engine/story_session.py',
                  'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive',
@@ -736,7 +720,7 @@ def _validate_source_backed_release_readiness(*, require_test=False):
     from .terminal_play import validate as validate_terminal
     from cf.ifserver.maintenance.install.glulxe_wasm_install import RUNTIME_SHA256
     import tarfile
-    for project in sorted((root()/'Projects').glob('STORY-*')):
+    for project in sorted(((configured_projects_root() or root()/'Projects')).glob('STORY-*')):
         if not project.is_dir() or authoritative_ni_source(project) is None:
             continue
         metadata=project/'Project/metaproject.json'
@@ -789,7 +773,7 @@ def publish(python, channel, report):
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     if channel=='dryrun': return
     # Share the explicit release-owner decision with RuntimeEnv publication.
-    if any((p/'Source/Intermediates/candidate.json').is_file() for p in (root()/'Projects').glob('STORY-*')):
+    if any((p/'Source/Intermediates/candidate.json').is_file() for p in ((configured_projects_root() or root()/'Projects')).glob('STORY-*')):
         from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
         require_redistribution_review(report=report)
     if channel not in ('internal','beta','release'):
@@ -811,7 +795,7 @@ def main():
     if sys.argv[1:]==['runtime-staging']:
         from cf.ifserver.maintenance.runtime_staging import stage_many
         from cf.ifserver.data.project_paths import project_game_root
-        ids=sorted(p.name for p in (root()/'Projects').glob('STORY-*') if (project_game_root(p)/'manifest.json').is_file())
+        ids=sorted(p.name for p in ((configured_projects_root() or root()/'Projects')).glob('STORY-*') if (project_game_root(p)/'manifest.json').is_file())
         with tempfile.TemporaryDirectory(prefix='if-runtime-',dir=root()) as tmp:
             saved=Path(tmp)/'Collaboration'
             current=root()/'Runtime/Collaboration'

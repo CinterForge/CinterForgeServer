@@ -1,0 +1,17 @@
+{
+  "schema": "cinterforge.world-commands.v1",
+  "dimensions": {"overworld": "minecraft:overworld", "nether": "minecraft:the_nether", "end": "minecraft:the_end"},
+  "sign_colors": ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"],
+  "bedrock": {
+    "description": "Conservative Java syntax subset for the CraftMaster console. More grammar and behavior-pack operations require native acceptance before activation.",
+    "rules": [
+      {"pattern": "list", "command": "list"},
+      {"pattern": "(op|deop) ([A-Za-z0-9_]{1,16})", "command": "\\1 \\2"},
+      {"pattern": "time set ([0-9]+|day|noon|night|midnight)", "command": "time set \\1"},
+      {"pattern": "time add ([0-9]+)", "command": "time add \\1"},
+      {"pattern": "weather (clear|rain|thunder)", "command": "weather \\1"},
+      {"pattern": "(?:tp|teleport) ([A-Za-z0-9_]{1,16}) (-?[0-9]+(?:\\.[0-9]+)?) (-?[0-9]+(?:\\.[0-9]+)?) (-?[0-9]+(?:\\.[0-9]+)?)", "command": "tp \\1 \\2 \\3 \\4"},
+      {"pattern": "say (.+)", "command": "say \\1"}
+    ]
+  }
+}

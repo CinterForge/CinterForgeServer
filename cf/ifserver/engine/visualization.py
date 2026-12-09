@@ -15,6 +15,7 @@ Architecture notes:
 """
 
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 
 from .process_launch import run_process
 
@@ -3980,7 +3981,7 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
     from html import escape
 
     project = Path(project).resolve()
-    data = project / 'Data'
+    data = authored_root(project)
     if not data.resolve().is_relative_to(project):
         raise PermissionError('Website Data escapes authored project')
     if semantic['source_sha256'] != profile['source_sha256']:
@@ -4108,7 +4109,7 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
     from PIL import Image, ImageDraw, ImageFont, ImageOps
 
     project = Path(project).resolve()
-    data = project / 'Data'
+    data = authored_root(project)
     if not data.is_dir() or not data.resolve().is_relative_to(project):
         raise ValueError('Missing or unsafe authored Data directory')
     if semantic['source_sha256'] != profile['source_sha256']:
@@ -4135,12 +4136,21 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
                 and not any(part == '.DS_Store' or part.startswith('._') or part == '__MACOSX'
                             for part in path.relative_to(root).parts))
 
+    def authored_resource(path: Path) -> bool:
+        # Source-only projects place generated copies under Source/Intermediates.
+        # Neither those copies nor aliases into them are authored inputs.
+        root = data.resolve()
+        resolved = path.resolve()
+        return (resolved.is_relative_to(root)
+                and all('Intermediates' not in relative.parts for relative in
+                        (path.relative_to(data), resolved.relative_to(root))))
+
     def resolve_image(ref: Any) -> Path | None:
         if not isinstance(ref, str) or not ref.strip():
             return None
         ref = ref.strip().replace('\\', '/')
-        if ref.startswith('Data/'):
-            ref = ref[5:]
+        if ref.startswith(('Data/', 'Source/')):
+            ref = ref.split('/',1)[1]
         candidates = [(data, ref)]
         if asset_root is not None:
             for prefix in ('<builds>/Assets/', 'Builds/Assets/', '/Assets/', 'Assets/'):
@@ -4195,7 +4205,7 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
         # Discover the existing authored artwork registry (including legacy
         # theme placement) without hardcoding a project name. Do not guess
         # matches by printed name or compiler number.
-        registries = [p for p in sorted(data.rglob('item-artwork.json')) if safe_file(p, data)]
+        registries = [p for p in sorted(data.rglob('item-artwork.json')) if authored_resource(p) and safe_file(p, data)]
         if len(registries) > 1:
             raise ValueError('Ambiguous authored item-artwork.json registries')
         registry = registries[0] if registries else None
@@ -4537,7 +4547,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
         model_rows = []
         loader = registry.parent / 'minecraft-model.js' if registry else None
         vendor = registry.parent / 'vendor/babylon/9.26.1' if registry else None
-        pack_roots = [p.parent for p in data.rglob('assets') if p.is_dir() and p.resolve().is_relative_to(data.resolve()) and any((namespace / 'models').is_dir() for namespace in p.iterdir() if namespace.is_dir())]
+        pack_roots = [p.parent for p in data.rglob('assets') if authored_resource(p) and p.is_dir() and any((namespace / 'models').is_dir() for namespace in p.iterdir() if namespace.is_dir())]
         has_models = bool(artwork and loader and safe_file(loader, data) and vendor and safe_file(vendor / 'babylon.js', data) and len(pack_roots) == 1)
         if has_models:
             pack = pack_roots[0]
@@ -4787,9 +4797,8 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
                  '      <label>Java assets <input id="model-local" type="file" webkitdirectory multiple></label>',
                  '      <p id="model-local-status"></p>', '    </details>'],
                  scripts=('media/java/babylon.js', 'model-assets.js', 'media/java/minecraft-model.js', 'models.js'))
-        # Map and layout remain independent authored coordinate authorities.
-        # Legacy logical map overrides use Babylon XYZ + group offsets (the
-        # spatial_scene contract). Physical layout anchors are Minecraft XYZ.
+        # Legacy map overrides remain supported; native Stories can use their
+        # layout anchors directly for the logical view without a duplicate map.
         # Never use object numbers or infer a missing location from its name.
         def authored_json(name):
             path = data / name
@@ -4808,6 +4817,12 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
 
         logical = authored_json('map.json')
         layout = authored_json('layout.json')
+        if not (data / 'map.json').exists():
+            if (data / 'map/map.json').is_file():
+                logical = authored_json('map/map.json')
+            else:
+                from cf.ifserver.data.project_source import layout_map_overlay
+                logical = layout_map_overlay(layout)
         map_nodes = []
         placed = []
         map_by_id = {}
@@ -4899,7 +4914,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
         # The existing photo catalog owns images and photographer attribution.
         # Publish only explicitly catalogued bytes, never sweep a whole folder.
         # A static Site is a snapshot; live world galleries stay in CraftMaster.
-        galleries = [p for p in sorted(data.rglob('portfolio/photos.json')) if safe_file(p, data)]
+        galleries = [p for p in sorted(data.rglob('portfolio/photos.json')) if authored_resource(p) and safe_file(p, data)]
         if len(galleries) > 1:
             raise ValueError('Ambiguous authored portfolio catalogs')
         photos = []

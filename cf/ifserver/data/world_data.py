@@ -5,6 +5,7 @@
 # defaults only when authored JSON is absent or incomplete.
 # =============================================================================
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 
 import json
 import os
@@ -70,7 +71,7 @@ def editable_dir(alias: str, story_id: str = "") -> Path | None:
         else:
             from .project_paths import project_root
             project = project_root(alias).resolve()
-        return project / "Data"
+        return authored_root(project)
     except (KeyError, ValueError):
         pass
 
@@ -86,7 +87,7 @@ def editable_dir(alias: str, story_id: str = "") -> Path | None:
         return None
     if not requested_story_id:
         raise KeyError(f"No IF project identity for alias {alias!r}")
-    return Path(root).expanduser() / requested_story_id / "Data"
+    return authored_root(Path(root).expanduser() / requested_story_id)
 
 
 CATALOG_FILES = {"rooms": "places.json", "objects": "things.json", "characters": "people.json"}
@@ -203,7 +204,7 @@ def load_dataset(alias: str, kind: str, *, story_id: str = "") -> dict[str, Any]
     # been materialized yet. Do not require alias discovery for that case.
     if story_id:
         from .project_paths import project_root_for_story_id
-        source = project_root_for_story_id(story_id) / "Data" / f"{kind}.json"
+        source = authored_root(project_root_for_story_id(story_id)) / f"{kind}.json"
         payload = _read(source)
         if payload is not None:
             _reconcile_legacy_asset_provenance(payload, source)
@@ -524,7 +525,7 @@ def normalize_with_authored(graph: dict[str, Any], *, write_canonical: bool = Fa
         result[kind] = payload
         if write_canonical:
             from .project_paths import project_root_for_story_id
-            path = (project_root_for_story_id(story_id) / "Data" if story_id else canonical_dir(alias)) / f"{kind}.json"
+            path = (authored_root(project_root_for_story_id(story_id)) if story_id else canonical_dir(alias)) / f"{kind}.json"
             if canonical_catalog_path(path.parent, kind) is None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n", encoding="utf-8")
@@ -1077,7 +1078,7 @@ def available_assignment_datasets(active_alias: str | None = None) -> list[dict[
             aliases = tuple(constituent_aliases(candidate))
             series_aliases = set(aliases)
             projects = [project_root(alias) for alias in aliases]
-            projects = [project for project in projects if (project / "Data").is_dir()]
+            projects = [project for project in projects if (authored_root(project)).is_dir()]
             series_project = candidate
     if series_project is not None:
         pass
@@ -1088,14 +1089,14 @@ def available_assignment_datasets(active_alias: str | None = None) -> list[dict[
         except (KeyError, ValueError):
             projects = []
         else:
-            projects = [active_project] if (active_project / "Data").is_dir() else []
+            projects = [active_project] if (authored_root(active_project)).is_dir() else []
     else:
         projects = sorted(
-            (p for p in _package_root().glob("STORY-*") if (p / "Data").is_dir()),
+            (p for p in _package_root().glob("STORY-*") if authored_root(p).is_dir()),
             key=lambda value: value.name.casefold(),
         )
     for project in projects:
-        probe = _read(project / "Data" / "objects.json") or _read(project / "Data" / "rooms.json") or _read(project / "Data" / "characters.json") or {}
+        probe = _read(authored_root(project) / "objects.json") or _read(authored_root(project) / "rooms.json") or _read(authored_root(project) / "characters.json") or {}
         alias = str(probe.get("story_alias") or "").strip()
         if not alias:
             try:
@@ -1107,9 +1108,9 @@ def available_assignment_datasets(active_alias: str | None = None) -> list[dict[
         if alias in series_aliases:
             # Every Story in a Series keeps its own authoritative WorldData.
             # The Series is a composition surface, never a replacement data owner.
-            objects = _read(project / "Data" / "objects.json")
-            rooms = _read(project / "Data" / "rooms.json")
-            characters = _read(project / "Data" / "characters.json")
+            objects = _read(authored_root(project) / "objects.json")
+            rooms = _read(authored_root(project) / "rooms.json")
+            characters = _read(authored_root(project) / "characters.json")
         else:
             objects = load_dataset(alias, "objects")
             rooms = load_dataset(alias, "rooms")
@@ -1189,7 +1190,7 @@ def _write_record(alias: str, kind: str, node_id: str, mutate, *, story_id: str 
         # WorldData file, but it is never a mutation target.
         if story_id:
             from .project_paths import project_root_for_story_id
-            bootstrap_dir = project_root_for_story_id(story_id) / "Data"
+            bootstrap_dir = authored_root(project_root_for_story_id(story_id))
         else:
             bootstrap_dir = canonical_dir(alias)
         payload = _read(bootstrap_dir / f"{kind}.json")

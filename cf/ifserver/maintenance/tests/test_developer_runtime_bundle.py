@@ -217,9 +217,16 @@ def test_shared_bedrock_pack_installer_preserves_unrelated_registrations(tmp_pat
 
 def test_essentials_and_testgrounds_are_independent(tmp_path):
     import runpy
-    data = Path(__file__).resolve().parents[4] / 'cinterforge-craftmaster/data'
+    data = d.cinterforgeSiblingRepoPath('cinterforge-craftmaster') / 'data'
     api = runpy.run_path(str(data / 'CinterForgeBedrockAccess.py'))
     root = tmp_path / 'BDS'; world = root / 'worlds/fixture'; world.mkdir(parents=True)
+    import shutil
+    packs = api['authored_essentials_sources'](data)
+    data = tmp_path / 'deployment'
+    for name, source in packs.items():
+        target = data/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
     essential = data / 'bedrock_status_bridge'; fixture = data / 'bedrock_testgrounds'
     with pytest.raises(RuntimeError, match='Install CinterForge Essentials'):
         api['install_testgrounds_pack'](root, world, fixture)
@@ -556,25 +563,23 @@ def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeyp
         raise OSError(errno.ENOTEMPTY, 'directory not empty')
     monkeypatch.setattr(d.shutil, 'rmtree', persistent)
     output = tmp_path / 'CinterEnv.zip'
-    with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build CinterEnv',
-                                completed_cleanup_warning=True) as scratch:
-        candidate = scratch / output.name
-        candidate.write_bytes(b'sealed fixture')
-        candidate.replace(output)
+    with pytest.raises(OSError, match='directory not empty'):
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build CinterEnv') as scratch:
+            candidate = scratch / output.name
+            candidate.write_bytes(b'sealed fixture')
+            candidate.replace(output)
     assert output.read_bytes() == b'sealed fixture'
     assert len(calls) == 4 and scratch.exists()
-    assert 'scratch cleanup deferred' in messages[0] and str(scratch) in messages[0]
+    assert 'cleanup also failed' in messages[0] and str(scratch) in messages[0]
     with pytest.raises(RuntimeError, match='sealing failed') as error:
-        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build RuntimeEnv',
-                                    completed_cleanup_warning=True):
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build RuntimeEnv'):
             raise RuntimeError('sealing failed')
     assert 'cleanup also failed' in error.value.__notes__[0]
     def denied(path):
         raise OSError(errno.EACCES, 'permission denied')
     monkeypatch.setattr(d.shutil, 'rmtree', denied)
     with pytest.raises(OSError, match='permission denied'):
-        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build',
-                                    completed_cleanup_warning=True):
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build'):
             pass
     monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
 
@@ -640,9 +645,12 @@ def test_build_reuses_verified_prior_candidate_and_assembles_remaining_profile(t
     monkeypatch.setattr(d.subprocess, 'Popen', InstallFixture)
     monkeypatch.setattr(d.time, 'sleep', lambda seconds: None)
     original_rmtree = d.shutil.rmtree
+    cleanup_attempts = []
     def busy(path):
         if Path(path).name.startswith('assemble-'):
-            raise OSError(errno.ENOTEMPTY, 'directory not empty')
+            cleanup_attempts.append(path)
+            if len(cleanup_attempts) == 1:
+                raise OSError(errno.ENOTEMPTY, 'directory not empty')
         return original_rmtree(path)
     monkeypatch.setattr(d.shutil, 'rmtree', busy)
     log = io.StringIO()
@@ -652,7 +660,7 @@ def test_build_reuses_verified_prior_candidate_and_assembles_remaining_profile(t
     runtime = d._environment_archive(root, 'mac', 'arm64', 'RuntimeEnv')
     assert d._verify_environment_archive(runtime, data, 'RuntimeEnv')['producer_sha256'] == d._runtime_digest(Path(d.__file__))
     assert 'Reusing verified Python environment candidate' in log.getvalue()
-    assert 'scratch cleanup deferred' in log.getvalue()
+    assert len(cleanup_attempts) == 2 and not list(work.glob('assemble-*'))
     d._stage_environments(root, 'mac', lambda msg: None)
     assert d._runtime_digest(d._environment_archive(root / 'Staged' / d.RUNTIME_VERSION, 'mac', 'arm64', profile)) == checksum
     monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
@@ -1237,7 +1245,7 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     assert merged['artifacts']['RuntimeEnv'] == manifest['artifacts']['RuntimeEnv']
 
 
-def test_retained_successful_phase_reuses_bytes_and_preserves_failed_work(tmp_path):
+def test_retained_successful_phase_reuses_bytes_and_discards_failed_work(tmp_path):
     messages, calls = [], []
     identity = {'input_sha256': 'a' * 64}
     expected = {'member': {'sha256': hashlib.sha256(b'installed wheel').hexdigest(),
@@ -1261,12 +1269,13 @@ def test_retained_successful_phase_reuses_bytes_and_preserves_failed_work(tmp_pa
         third.mkdir(); (third / 'member').write_bytes(b'installed wheel'); (third / 'member').chmod(0o644)
     d._retained_tree(tmp_path, 'installed', identity, third, messages.append, produce=repair, expected_files=expected)
     assert (third / 'member').read_bytes() == b'installed wheel'
-    assert len(list((tmp_path / 'Retained/installed').glob('*-rejected-*'))) == 1
+    assert not list((tmp_path / 'Retained/installed').glob('*-rejected-*'))
     with pytest.raises(RuntimeError, match='packaging failure'):
-        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build', retain_on_failure=True) as scratch:
+        with d._environment_scratch(tmp_path, messages.append, prefix='assemble-', label='Build') as scratch:
             (scratch / 'work').write_text('retained')
             raise RuntimeError('packaging failure')
-    assert (scratch / 'work').read_text() == 'retained'
+    assert not scratch.exists()
+    assert not list(tmp_path.glob('assemble-*'))
 
 
 def test_foreign_python_scratch_is_mounted_builds(tmp_path):
@@ -1307,8 +1316,7 @@ def test_windows_prebuilt_llama_acquisition_and_cache(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
         d._acquire_windows_llama(tmp_path, release, lambda msg: None)
     assert not wheel.exists()
-    assert list(wheel.parent.glob('*-rejected-*'))
-    assert list(wheel.parent.glob('*-download-*'))
+    assert not list(wheel.parent.iterdir())
 
 
 def test_windows_recovery_links_match_previous_requirements(tmp_path):
@@ -1360,9 +1368,9 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
     import sys, types, io
     from zipfile import ZipFile
     terminal=tmp_path/'CinterForgeTerminal'
-    launcher=terminal/'webapp/bedrock_display/launch.py'; launcher.parent.mkdir(parents=True); launcher.write_text('launcher')
+    launcher=d._SERVER_ROOT/'ServerSDK/Bedrock/Display/launch.py'; assert launcher.is_file()
     root=tmp_path/'Builds/CinterForgeServer'; root.mkdir(parents=True)
-    provider=tmp_path/'Builds/CinterForgeTerminal/Dependencies/BedrockDisplay/linux'; provider.mkdir(parents=True)
+    provider=tmp_path/'Builds/CinterForgeServer/Dependencies/BedrockDisplay/linux'; provider.mkdir(parents=True)
     names=['endstone_mediaplayer.so','python/bin/python3','site/endstone.py']
     for name in names:
         p=provider/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(name.encode()); p.chmod(0o755)
@@ -1382,7 +1390,7 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
     monkeypatch.setattr(d,'cinterforgeSiblingRepoPath',lambda name:tmp_path/name)
     def check_provider(path,meta,target):
         assert target=='linux' and all(d._runtime_digest(path/name)==sha for name,sha in meta['files'].items())
-    monkeypatch.setattr(d.runpy,'run_path',lambda *a,**k:{'_display_provider_members':check_provider,'compatible_bds_entry':lambda target:{'sha256':'d'*64}})
+    monkeypatch.setattr(d.runpy,'run_path',lambda *a,**k:{'_display_provider_members':check_provider,'display_generated_member':lambda name: name.endswith('.pyc'),'compatible_bds_entry':lambda target:{'sha256':'d'*64}})
     remote={}; uploaded=[]
     def put(cfg,key,path): uploaded.append(key); remote[key]=path.read_bytes()
     def get(cfg,key,path,expected_size):
@@ -1417,7 +1425,7 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
     import io
     import contextlib
     from types import SimpleNamespace
-    producer = d._SERVER_ROOT.parent / 'CinterForgeTerminal/host/python/portable_python.py'
+    producer = d._SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py'
     source = tmp_path / 'interpreter.tar.gz'
     name = 'python/python.exe' if system == 'win' else 'python/bin/python'
     payload = b'fixture interpreter bytes'
@@ -1487,8 +1495,9 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
     scratch = work / 'assemble-repair'; scratch.mkdir()
     d._build_foreign_environment(Cross(), {'path': source}, work, data, 'RuntimeEnv', scratch, output, messages.append)
     assert len(installs) == 4 and executions[-2:] == [True, False]
-    assert (scratch / 'RuntimeEnv.zip-rejected').read_bytes() == b'corrupt retained candidate'
-    assert next(native_root.glob('*/rejected-*.zip')).read_bytes() == b'corrupt retained candidate'
+    assert not (scratch / 'RuntimeEnv.zip-rejected').exists()
+    assert not list(native_root.glob('*/rejected-*.zip'))
+    assert not list(native_root.glob('*/a-*'))
     d._verify_environment_archive(output, data, 'RuntimeEnv')
 
 
@@ -1713,7 +1722,7 @@ def test_environment_reseals_only_finder_metadata_from_verified_archive(tmp_path
         assert current['files'] == {k:v for k,v in prior['files'].items() if not k.endswith('/.DS_Store')}
         if profile == 'CinterEnv':
             backup = path.with_name(path.name + '-finder-metadata-' + prior_digest)
-            assert d._runtime_digest(backup) == prior_digest
+            assert not backup.exists()
         else:
             assert d._runtime_digest(path) == prior_digest
 
@@ -1785,7 +1794,7 @@ def test_in_world_atlas_pff_overlays_zoom_and_exit(tmp_path):
     import io, runpy, struct, uuid
     from PIL import Image
     terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
-    mod=runpy.run_path(str(terminal/'webapp/runtime/CinterForgeBedrockMap.py'))
+    mod=runpy.run_path(str(d._SERVER_ROOT/'ServerSDK/Bedrock/Display/CinterForgeBedrockMap.py'))
     world=tmp_path/'World'; root=world/'CinterForge/Maps/World'; dim=root/'Overworld';dim.mkdir(parents=True)
     folder=tmp_path/'display-io';folder.mkdir()
     (dim/'LiveMap POIs.json').write_text(json.dumps({'originX':0,'originZ':0}))
@@ -1865,7 +1874,7 @@ def test_standalone_display_modes_survive_worker_restart(tmp_path, monkeypatch):
     terminal=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')
     payload=tmp_path/'host';payload.mkdir()
     for name in ('display_host.py','if_runtime.py'):shutil.copyfile(d.RUNTIME_SOURCE/name,payload/name)
-    shutil.copyfile(terminal/'webapp/runtime/CinterForgeBedrockMap.py',payload/'CinterForgeBedrockMap.py')
+    shutil.copyfile(d._SERVER_ROOT/'ServerSDK/Bedrock/Display/CinterForgeBedrockMap.py',payload/'CinterForgeBedrockMap.py')
     shutil.copyfile(terminal/'webapp/data/if_titles.json',payload/'if_titles.json')
     monkeypatch.setattr(sys,'path',list(sys.path));monkeypatch.delitem(sys.modules,'CinterForgeBedrockMap',raising=False)
     monkeypatch.delitem(sys.modules,'if_runtime',raising=False)
@@ -1931,7 +1940,7 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
         'terminal_mount':{k:None for k in ('SLOTS','blank','filled_panel','panel_geometry','tile_label','write_slot','remember_map_ids','repair_map_ids')},
     }.items():
         module=types.ModuleType(name);module.__dict__.update(attributes);monkeypatch.setitem(sys.modules,name,module)
-    source=d.cinterforgeSiblingRepoPath('CinterForgeTerminal')/'webapp/bedrock_display/cinterforge_display.py'
+    source=d._SERVER_ROOT/'ServerSDK/Bedrock/Display/cinterforge_display.py'
     mod=runpy.run_path(str(source));plugin=mod['CinterForgeDisplay']()
     name='cinter_'+'1'*32
     class Screen:
@@ -2028,7 +2037,9 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
     # Check the real, title-scoped client JSON UI routes Done to cancellation
     # and Enter to submission. This is not a live Bedrock keystroke test.
     craftmaster=d.cinterforgeSiblingRepoPath('cinterforge-craftmaster')
-    ui=json.loads((craftmaster/'data/bedrock_terminal_resources/ui/server_form.json').read_text())
+    import runpy
+    pack = runpy.run_path(str(craftmaster/'data/CinterForgeBedrockAccess.py'))['authored_essentials_roots'](craftmaster/'data')['bedrock_terminal_resources']
+    ui=json.loads((pack/'ui/server_form.json').read_text())
     bar=ui['cinter_command']['controls'][0]['bar']['controls']
     done=bar[1]['done@common_buttons.light_text_button']
     assert done['$button_text']=='Done' and done['$pressed_button_name']=='button.menu_exit'
@@ -2065,7 +2076,7 @@ def test_installed_python_checkpoint_ignores_finder_only(tmp_path, profile):
     (cache / 'payload/lib/module.py').write_bytes(b'changed module')
     assert not d._retained_tree(tmp_path, label, identity, tmp_path / 'third', messages.append)
     assert 'lib/module.py sha256' in messages[-1]
-    assert len(list((tmp_path / 'Retained' / label).glob('*-rejected-*'))) == 1
+    assert not list((tmp_path / 'Retained' / label).glob('*-rejected-*'))
 
 
 def test_verified_extractor_retries_only_transient_error_in_fresh_tree(tmp_path, monkeypatch):
@@ -2086,7 +2097,7 @@ def test_verified_extractor_retries_only_transient_error_in_fresh_tree(tmp_path,
     assert len(calls) == 2
     assert (destination / 'verified').read_bytes() == b'complete'
     assert not (destination / 'partial').exists()
-    assert (tmp_path / 'python-extract-rejected-1/partial').read_bytes() == b'not reusable'
+    assert not list(tmp_path.glob('python-extract-rejected-*'))
     assert 'retrying verified archive' in messages[0]
     failures = []
     def bad(archive, target):

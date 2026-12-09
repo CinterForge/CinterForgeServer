@@ -1,0 +1,30 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "cinter:cinter",
+      "materials": {
+        "default": "entity"
+      },
+      "textures": {
+        "default": "textures/entity/cinterforge_cinter"
+      },
+      "geometry": {
+        "default": "geometry.cinterforge.cinter.character.v2"
+      },
+      "render_controllers": [
+        "controller.render.cinterforge_cinter"
+      ],
+      "scripts": {
+        "animate": [
+          "cycle_controller"
+        ]
+      },
+      "animations": {
+        "clip_1": "animation.cinterforge.cinter.clip_1",
+        "clip_2": "animation.cinterforge.cinter.clip_2",
+        "cycle_controller": "controller.animation.cinterforge_cinter.cycle"
+      }
+    }
+  }
+}

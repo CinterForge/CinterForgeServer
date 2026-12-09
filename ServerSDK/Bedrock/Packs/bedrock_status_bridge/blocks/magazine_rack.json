@@ -1,0 +1,24 @@
+{
+  "format_version": "1.21.100",
+  "minecraft:block": {
+    "description": {
+      "identifier": "cinter:magazine_rack",
+      "menu_category": {
+        "category": "construction"
+      }
+    },
+    "components": {
+      "minecraft:geometry": "minecraft:geometry.full_block",
+      "minecraft:material_instances": {
+        "*": {
+          "texture": "cinter_magazine_rack_side",
+          "render_method": "opaque"
+        },
+        "north": {
+          "texture": "cinter_magazine_rack_front",
+          "render_method": "opaque"
+        }
+      }
+    }
+  }
+}

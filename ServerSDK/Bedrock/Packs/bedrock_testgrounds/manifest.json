@@ -1,0 +1,45 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "CinterForge Test Grounds",
+    "description": "Optional operator-requested CinterForge fixtures",
+    "uuid": "8b7c4918-b37d-4ea6-a37c-dadb14c2e168",
+    "version": [
+      1,
+      0,
+      18
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      100
+    ]
+  },
+  "modules": [
+    {
+      "type": "script",
+      "language": "javascript",
+      "entry": "scripts/main.js",
+      "uuid": "3d4c1e57-b5f5-43e7-8ad1-3c3bc6874441",
+      "version": [
+        1,
+        0,
+        18
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.1.0"
+    },
+    {
+      "uuid": "a7d28648-798d-4328-a91e-917b65aa2fea",
+      "version": [
+        1,
+        0,
+        41
+      ]
+    }
+  ]
+}

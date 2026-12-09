@@ -93,13 +93,24 @@ def configured_build_project() -> Path | None:
     return path
 
 
+def configured_projects_root() -> Path | None:
+    """Explicit developer Projects collection shared with CraftMaster."""
+    raw = os.environ.get('CINTERFORGE_PROJECTS_ROOT', '').strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute() or not path.is_dir() or any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError(f'Invalid configured Projects root: {path}')
+    return path
+
+
 def story_root() -> Path:
     """Selected Editor Projects authority, otherwise the maintainer Builds tree."""
     selected = configured_build_project()
     if selected is not None:
         return selected.parent
     from cf.io.CinterIO import cinterforgeBuildsRootPath
-    return Path(cinterforgeBuildsRootPath()).resolve() / "InteractiveFiction" / "Projects"
+    return configured_projects_root() or Path(cinterforgeBuildsRootPath()).resolve() / "InteractiveFiction" / "Projects"
 
 
 def copy_installed_projects_into_builds(source: Path, destination: Path) -> list[tuple[Path, Path]]:
@@ -455,8 +466,13 @@ def project_root(alias: str) -> Path:
     raise KeyError(f"No unique IF project for alias {alias!r}")
 
 
+def authored_root(project):
+    project = Path(project)
+    return project/'Source' if (project/'Source/world.json').is_file() else project/'Data'
+
+
 def data_dir(alias: str) -> Path:
-    return project_root(alias) / "Data"
+    return authored_root(project_root(alias))
 
 
 def source_dir(alias: str) -> Path:
@@ -485,7 +501,7 @@ def validate_asset_references(repo: Path, alias: str, *, require_present: bool =
     """
     import json
     project = project_root(alias)
-    data = project / "Data"
+    data = authored_root(project)
     from cf.io.CinterFileIO import cinterforgeBuildsRootPath
     central = cinterforgeBuildsRootPath(Path(repo)) / "Assets"
     prefixes = (

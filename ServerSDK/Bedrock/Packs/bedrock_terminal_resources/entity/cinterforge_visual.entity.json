@@ -1,0 +1,28 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "cinter:cinterforge_visual",
+      "materials": {
+        "default": "entity"
+      },
+      "textures": {
+        "default": "textures/entity/cinter_arcade"
+      },
+      "geometry": {
+        "default": "geometry.cinterforge.cinterforge"
+      },
+      "render_controllers": [
+        "controller.render.cinterforge_cinterforge"
+      ],
+      "animations": {
+        "orientation": "animation.cinterforge.storage.orientation"
+      },
+      "scripts": {
+        "animate": [
+          "orientation"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "format_version": "1.8.0",
+  "animations": {
+    "animation.cinterforge.storage.orientation": {
+      "loop": true,
+      "bones": {
+        "body": {
+          "rotation": [
+            0,
+            "query.property('cinter:orientation') * 90",
+            0
+          ]
+        }
+      }
+    },
+    "animation.cinterforge.storage.rack_anchor": {
+      "loop": true,
+      "bones": {
+        "body": {
+          "position": [
+            0,
+            -16,
+            0
+          ]
+        }
+      }
+    }
+  }
+}

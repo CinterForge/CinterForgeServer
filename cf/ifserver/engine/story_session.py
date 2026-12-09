@@ -4,6 +4,7 @@ The native profile is the only gameplay/scoring authority. Glulx and dialogue
 are independent consumers of the same authored Story. This module does not
 modify a Minecraft save, inventory, personal collection or network account.
 """
+from cf.ifserver.data.project_paths import authored_root
 from copy import deepcopy
 import hashlib
 import json
@@ -122,7 +123,7 @@ class StorySession:
         self.dialogue_project = (Path(dialogue_project).resolve()
                                  if dialogue_project is not None else product.project)
         if self.dialogue_project is not None and (self.dialogue_project.name != product.story_id
-                or not (self.dialogue_project / 'Data').is_dir()):
+                or not (authored_root(self.dialogue_project)).is_dir()):
             raise ValueError('Dialogue Data does not belong to the associated Story')
         self._bots = {}
         self._earned = set()

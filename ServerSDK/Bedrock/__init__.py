@@ -1,0 +1,1 @@
+"""Native Bedrock adapter primitives."""

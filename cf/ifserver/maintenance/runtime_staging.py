@@ -19,7 +19,9 @@ def if_root(repo: Path) -> Path:
         if value: return Path(value).expanduser().resolve()/'InteractiveFiction'
     return cinterforgeBuildsRootPath(repo) / 'InteractiveFiction'
 
-def projects_root(repo: Path)->Path: return if_root(repo)/'Projects'
+def projects_root(repo: Path)->Path:
+    from cf.ifserver.data.project_paths import configured_projects_root
+    return configured_projects_root() or if_root(repo)/'Projects'
 def story_pack(repo: Path, story_id: str)->Path:
     from cf.ifserver.data.project_paths import project_game_root
     return project_game_root(projects_root(repo)/story_id)
@@ -45,7 +47,7 @@ def stage_many(repo_root:Path, story_ids:list[str])->dict:
     for pack in packs: _overlay(pack/'Runtime',temp)
     base=if_root(repo)
     manifest={'schema':SCHEMA,'model':'playable-pack-runtime','pack_ids':story_ids,
-              'packs':[str(pack.relative_to(base)) for pack in packs]}
+              'packs':[str(pack.relative_to(base)) if pack.is_relative_to(base) else str(pack) for pack in packs]}
     (temp/'runtime.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
     if target.exists(): shutil.rmtree(target)
     os.replace(temp,target)

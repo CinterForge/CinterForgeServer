@@ -1,0 +1,58 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "CinterForge Essentials",
+    "description": "CinterForge items, commands and communications",
+    "uuid": "a7d28648-798d-4328-a91e-917b65aa2fea",
+    "version": [
+      1,
+      0,
+      41
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      110
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "3073664f-332b-40f0-9d6b-345355c7c32e",
+      "version": [
+        1,
+        0,
+        41
+      ]
+    },
+    {
+      "type": "script",
+      "language": "javascript",
+      "entry": "scripts/main.js",
+      "uuid": "d97fa921-1d6d-48f7-9875-3c70c7407ce1",
+      "version": [
+        1,
+        0,
+        41
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "module_name": "@minecraft/server",
+      "version": "2.1.0"
+    },
+    {
+      "module_name": "@minecraft/server-ui",
+      "version": "2.0.0"
+    },
+    {
+      "uuid": "a9d1b811-cc14-4eca-a6a4-a165bd507e3f",
+      "version": [
+        1,
+        0,
+        15
+      ]
+    }
+  ]
+}

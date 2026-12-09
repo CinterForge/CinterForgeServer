@@ -114,7 +114,8 @@ def main() -> int:
     builds = cinterforgeBuildsRootPath(repo)
     python = Path(sys.executable)
     toolbundles = builds / "InteractiveFiction" / "ToolBundles"
-    projects_root = builds / "InteractiveFiction" / "Projects"
+    from cf.ifserver.data.project_paths import configured_projects_root
+    projects_root = configured_projects_root() or builds / "InteractiveFiction" / "Projects"
     starter_root = builds / "InteractiveFiction" / "Intermediates" / "Interactive Fiction Starter Pack"
     story_catalog = builds / "InteractiveFiction" / "Intermediates" / "ProductStaging" / "Interactive Fiction Starter Pack" / "interactive_fiction.json"
 

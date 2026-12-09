@@ -1,5 +1,6 @@
 """Filesystem-authoritative IF Project catalog and generated Play snapshots."""
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 import json, shutil
 from pathlib import Path
 from .project_paths import project_semantic_root, project_game_root
@@ -228,7 +229,7 @@ def generate_projects_manifest(*, ifplayer_root: Path | None = None, mode: str =
             'project': project.name,
             'play': f'{project.name}/{play.name}',
             'has_play': (play/'index.html').is_file(),
-            'has_project': (project/'Source').is_dir() and (project/'Data').is_dir() and project_semantic_root(project).is_dir(),
+            'has_project': (project/'Source').is_dir() and (authored_root(project)).is_dir() and project_semantic_root(project).is_dir(),
             'thumbnail': thumb_rel,
             'files': project_files,
             'play_files': play_files,

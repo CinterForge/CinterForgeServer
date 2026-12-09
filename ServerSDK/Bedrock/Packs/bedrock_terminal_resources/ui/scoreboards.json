@@ -1,0 +1,28 @@
+{
+  "namespace": "scoreboard",
+  "scoreboard_sidebar_score": {
+    "modifications": [
+      {
+        "array_name": "bindings",
+        "operation": "insert_back",
+        "value": [
+          {
+            "binding_name": "#objective_sidebar_name",
+            "binding_type": "global"
+          },
+          {
+            "binding_type": "view",
+            "source_property_name": "(#objective_sidebar_name = (#objective_sidebar_name - '§r§r'))",
+            "target_property_name": "#visible"
+          }
+        ]
+      }
+    ]
+  },
+  "scoreboard_sidebar_player": {
+    "max_size": [
+      170,
+      10
+    ]
+  }
+}

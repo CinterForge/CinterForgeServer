@@ -330,3 +330,130 @@ class GlulxeHeadless:
         return record
     def close(self):
         self.ctx.close()
+
+
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+import tempfile
+
+LIMIT = 32 * 1024 * 1024
+
+
+def catalog(path):
+    doc = json.loads(path.read_text('utf-8'))
+    if doc.get('schema') != 'cinterforge.terminal.external-if-titles.v1' or len(doc.get('titles', [])) != 16:
+        raise ValueError('Invalid existing IF title catalog')
+    entries = {}
+    for item in doc['titles']:
+        name = item['file']; command = item['command']; url = urlparse(item['url'])
+        if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*\.(?:z3|z5|z8|zblorb)', name) or
+                not re.fullmatch(r'[a-z0-9]+', command) or command in entries or
+                url.scheme != 'https' or not url.netloc or url.username or url.password or
+                not url.path.endswith('/' + name) or not isinstance(item['title'], str)):
+            raise ValueError('Invalid existing IF title entry')
+        entries[command] = item
+    return entries
+
+
+def safe_file(path):
+    return path.is_file() and not any(p.is_symlink() for p in (path, *path.parents))
+
+
+def story_valid(path):
+    if not safe_file(path) or not 64 <= path.stat().st_size <= LIMIT:
+        raise ValueError('Invalid story file: ' + path.name)
+    with path.open('rb') as stream:
+        head = stream.read(16)
+    if path.suffix == '.zblorb':
+        if head[:4] != b'FORM' or head[8:12] != b'IFRS':
+            raise ValueError('Invalid ZBlorb story')
+    elif head[0] not in (3,5,8):
+        raise ValueError('Invalid Z-machine story')
+
+
+def acquire_story(cache, item):
+    # Existing Terminal catalog and direct upstream acquisition contract. No
+    # story binaries are distributed with Server or CraftMaster.
+    path = cache / Path(item['file']).stem / item['file']
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError('Linked story installation path')
+    if path.exists():
+        story_valid(path)
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = None
+    try:
+        with urlopen(Request(item['url'], headers={'User-Agent':'CinterForgeTerminal/1.0'}), timeout=30) as response:
+            if getattr(response, 'status', 200) != 200 or urlparse(response.geturl()).scheme != 'https':
+                raise ValueError('Unexpected story download response')
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='download-', suffix=path.suffix, delete=False) as stream:
+                pending = Path(stream.name); total = 0
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk: break
+                    total += len(chunk)
+                    if total > LIMIT: raise ValueError('Story exceeds 32 MiB')
+                    stream.write(chunk)
+        story_valid(pending)
+        os.replace(pending, path)
+        return path
+    finally:
+        if pending is not None: pending.unlink(missing_ok=True)
+
+
+class GamesOnlySession:
+    """Private per-player Arcade, using the shipped IF catalog and bound reference VM."""
+    def __init__(self, tools, product, state):
+        self.tools, self.product, self.state = Path(tools), product, Path(state)
+        self.titles = catalog(Path(__file__).with_name('if_titles.json'))
+        self.vm = None
+        self.title = None
+        self.output = ''
+
+    def menu(self):
+        lines = ['SHALL WE PLAY A GAME?', 'games — list games; play <title> — start game',
+                 'play lobby — bound Story reference game']
+        lines += [key+' — '+item['title'] for key,item in self.titles.items()]
+        return {'output':'\n'.join(lines), 'mode':'menu', 'finished':False}
+
+    def open(self):
+        return self.menu() if self.vm is None else {'output':self.output, 'mode':'if', 'finished':False}
+
+    def close(self):
+        if self.vm is not None:
+            self.vm.close()
+            self.vm = None
+
+    def submit(self, command):
+        if not isinstance(command,str) or len(command)>180 or any(ord(c)<32 for c in command):
+            raise ValueError('Invalid Arcade command')
+        key=command.strip().casefold()
+        if key==':games':
+            self.close()
+            return self.menu()
+        if self.vm is not None:
+            result=self.vm.submit(command,allow_finish=True)
+            self.output=result['output']
+            if result.get('finished'):
+                self.close()
+                return {'output':self.output+'\nStory closed. Type games.', 'mode':'menu','finished':True}
+            return self.open()
+        if key in ('','games','help'):return self.menu()
+        key=key.removeprefix('play ').strip()
+        if key=='lobby':
+            self.vm=self.product.open_reference(self.tools/'Glulxe')
+        else:
+            item=self.titles.get(key) or next((v for v in self.titles.values() if v['title'].casefold()==key),None)
+            if item is None:return {'output':'Unknown game. Type games for the catalog.','mode':'menu','finished':False}
+            story=acquire_story(self.state.parent/'Titles',item)
+            self.state.mkdir(parents=True,exist_ok=True)
+            source=Path(__file__).resolve().parents[1]/'ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine'
+            js,_=bundle_zmachine(source)
+            (self.state/'zmachine.js').write_text(js,'utf-8')
+            self.vm=ZMachineHeadless(story,self.state,self.state/'Saves'/story.stem/'autosave.conv.json')
+        self.title=key
+        self.output=self.vm.startup_output
+        if self.vm.finished:
+            self.close()
+            return {'output':self.output+'\nStory closed.','mode':'menu','finished':True}
+        return self.open()

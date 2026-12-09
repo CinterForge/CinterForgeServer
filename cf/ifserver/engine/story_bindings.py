@@ -4,6 +4,7 @@ Inform remains authoritative. No physical overlay is rewritten and no compiler
 or game is executed by the live inspector. Build projections use the exact
 native profile, not an independently maintained rule language.
 """
+from cf.ifserver.data.project_paths import authored_root
 from collections import Counter
 import hashlib
 import json
@@ -97,9 +98,9 @@ def _person_representation_links(record, placement, project, assets, filename, k
     p = placement or {}
     portrait = r.get('portrait')
     if isinstance(portrait, str) and portrait:
-        rel = portrait.removeprefix('Data/')
-        target = (project / 'Data' / rel).resolve() if project else None
-        if target and target.is_relative_to((project / 'Data').resolve()) and target.is_file():
+        rel = portrait.removeprefix('Data/').removeprefix('Source/')
+        target = (authored_root(project) / rel).resolve() if project else None
+        if target and target.is_relative_to((authored_root(project)).resolve()) and target.is_file():
             image = _link('unspecified' if r.get('portrait_placeholder') else 'linked',
                           'Placeholder portrait; replace artwork' if r.get('portrait_placeholder') else 'Local portrait present', filename, key)
         else:
@@ -111,7 +112,7 @@ def _person_representation_links(record, placement, project, assets, filename, k
         return {'Portrait': image, 'Java': _link('not-required'), 'Bedrock': _link('not-required')}
     java = _link('declared' if _xyz(p.get('anchor')) else 'missing',
                  'Authored Java placement; entity spawn not verified' if _xyz(p.get('anchor')) else 'No authored physical character placement',
-                 'Data/layout.json' if project and (project/'Data/layout.json').is_file() else None, key)
+                 authored_root(project).name+'/layout.json' if project and (authored_root(project)/'layout.json').is_file() else None, key)
     ref = next((r.get(k) for k in ('character-asset','asset3d_uci','asset_ref','asset3d') if isinstance(r.get(k),str) and r.get(k)), None)
     if not ref:
         ref = next((x.get('uci') for x in r.get('assets',[]) if isinstance(x,dict) and x.get('uci')), None) if isinstance(r.get('assets'),list) else None
@@ -171,15 +172,23 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
     tabs = {name: [] for name in ('People', 'Places', 'Things', 'Actions', 'Rules', 'Scenes', 'Scoring', 'Walkthrough', 'World')}
     result = {'tabs': tabs, 'source_sha256': outline['source_sha256'], 'diagnostics': profile.get('diagnostics', []),
               'build': 'No verified matching Build', 'overlay_errors': []}
+    prefix = authored_root(project).name + "/" if project else "Data/"
     data = {}
     for name in OVERLAYS:
-        rel = 'Data/'+name+'.json'
+        rel = prefix+name+'.json'
         value, error = _read(project, rel, buffers) if project else (None, 'no Story project selected')
         data[name] = (value, error)
         if error and error != 'missing' and project:
             result['overlay_errors'].append({'file':rel,'error':error})
     layout = data['layout'][0] if isinstance(data['layout'][0], dict) else {}
-    map_rooms = (data['map'][0] or {}).get('rooms', {}) if isinstance(data['map'][0], dict) else {}
+    map_entry = prefix+'map.json' if data['map'][0] is not None else None
+    logical = data['map'][0] if isinstance(data['map'][0], dict) else {}
+    if data['map'][1] == 'missing':
+        from cf.ifserver.data.project_source import layout_map_overlay
+        logical = layout_map_overlay(layout)
+        if logical:
+            map_entry = prefix+'layout.json'
+    map_rooms = logical.get('rooms', {})
     map_rooms = map_rooms if isinstance(map_rooms, dict) else {}
     by_map = {}
     for mk, row in map_rooms.items():
@@ -211,7 +220,7 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
         tab = tabs[name.title()]
         chosen = [k for k in (name,legacy) if data[k][1] != 'missing' and data[k][1] != 'no Story project selected']
         catname = chosen[0] if len(chosen)==1 else name
-        filename = 'Data/'+catname+'.json'
+        filename = prefix+''+catname+'.json'
         raw,error = data[catname]
         if len(chosen)>1:
             error = 'Multiple catalog authorities: '+', '.join(chosen)
@@ -254,15 +263,15 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
             if category=='room':
                 nodes=by_map.get(key,[])
                 valid=len(nodes)==1 and _xyz(nodes[0][1].get('localXYZ'))
-                link['Map']=_link('linked' if valid else 'conflict' if len(nodes)>1 else 'missing', 'Logical coordinates' if valid else 'No unique placed logical node', 'Data/map.json' if data['map'][0] is not None else None, nodes[0][0] if nodes else key)
+                link['Map']=_link('linked' if valid else 'conflict' if len(nodes)>1 else 'missing', 'Logical coordinates' if valid else 'No unique placed logical node', map_entry, nodes[0][0] if nodes else key)
             placement=placements.get(key)
             if isinstance(placement,dict):
                 ok=_xyz(placement.get('anchor'))
-                link['Layout']=_link('linked' if ok else 'conflict',str(placement.get('anchor')) if ok else 'Invalid anchor','Data/layout.json',key)
+                link['Layout']=_link('linked' if ok else 'conflict',str(placement.get('anchor')) if ok else 'Invalid anchor',prefix+'layout.json',key)
             else:
                 required=bool(record and record.get('runtime_representation')=='native') or category=='person' and bool(layout)
                 optional=bool(record and record.get('runtime_representation')=='external-only')
-                link['Layout']=_link('missing' if required else 'not-required' if optional else 'unspecified','No explicit physical placement' if not required else 'Expected physical placement','Data/layout.json' if layout else None,key)
+                link['Layout']=_link('missing' if required else 'not-required' if optional else 'unspecified','No explicit physical placement' if not required else 'Expected physical placement',prefix+'layout.json' if layout else None,key)
             link['Asset']=_asset_link(record,placement if isinstance(placement,dict) else None,assets)
             if category == 'person':
                 link.update(_person_representation_links(record, placement if isinstance(placement,dict) else None, project, assets, filename, key))
@@ -274,7 +283,7 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
             tab.append({'name':r.get('name',key),'key':key,'detail':'Authored overlay only','links':{
                 'Story':_link('not-required' if external else 'conflict' if legacy_key else 'overlay-only','External catalog' if external else 'Legacy object number is not a stable ID' if legacy_key else 'No source stable ID'),
                 'JSON':_link('conflict' if len(rs)>1 or error else 'overlay-only' if rs else 'unspecified', 'Duplicate or ambiguous catalog' if len(rs)>1 or error else '',filename if rs else None,key),
-                'Layout':_link('linked' if isinstance(p,dict) and _xyz(p.get('anchor')) else 'conflict' if p is not None else 'not-required' if external else 'unspecified', '', 'Data/layout.json' if p is not None else None,key),
+                'Layout':_link('linked' if isinstance(p,dict) and _xyz(p.get('anchor')) else 'conflict' if p is not None else 'not-required' if external else 'unspecified', '', prefix+'layout.json' if p is not None else None,key),
                 'Asset':_asset_link(r,p if isinstance(p,dict) else None,assets)}})
     def behavior(tab, name, span, detail, status, file, key=None):
         tabs[tab].append({'name':name,'line':(span or {}).get('line'),'detail':detail,'links':{
@@ -338,15 +347,15 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
     for t in outline.get('tests',[]):
         seq=[norm(c) for c in t['commands'].split('/') if c.strip()]
         matched=bool(seq) and any(normalized[i:i+len(seq)]==seq for i in range(len(normalized)))
-        tabs['Walkthrough'].append({'name':t['name'],'line':t.get('span',{}).get('line'),'detail':t['commands'],'links':{'Walkthrough':_link('linked' if matched else 'unspecified','Exact command subsequence' if matched else 'Independent test; no exact walkthrough match','Data/walkthrough.json' if walk is not None else None)}})
+        tabs['Walkthrough'].append({'name':t['name'],'line':t.get('span',{}).get('line'),'detail':t['commands'],'links':{'Walkthrough':_link('linked' if matched else 'unspecified','Exact command subsequence' if matched else 'Independent test; no exact walkthrough match',prefix+'walkthrough.json' if walk is not None else None)}})
     for i,c in enumerate(commands):
-        tabs['Walkthrough'].append({'name':f'{i+1}. {c}' if isinstance(c,str) else f'{i+1}. Invalid command','detail':'Authored walkthrough · execution not verified','links':{'Walkthrough':_link('declared' if isinstance(c,str) and c.strip() else 'conflict','','Data/walkthrough.json'), 'Command':command_binding(c)}})
+        tabs['Walkthrough'].append({'name':f'{i+1}. {c}' if isinstance(c,str) else f'{i+1}. Invalid command','detail':'Authored walkthrough · execution not verified','links':{'Walkthrough':_link('declared' if isinstance(c,str) and c.strip() else 'conflict','',prefix+'walkthrough.json'), 'Command':command_binding(c)}})
     if walk_error:
         tabs['Walkthrough'].append({'name':'Walkthrough file','links':{'Walkthrough':_link('missing' if walk_error=='missing' else 'conflict',walk_error)}})
     world=data['world'][0];world=world if isinstance(world,dict) else {}
     def worldrow(name,actual,expected=None,compare=False):
         status='missing' if actual is None else 'conflict' if compare and actual!=expected else 'linked' if compare else 'declared'
-        tabs['World'].append({'name':name,'detail':f'Inform: {expected}' if compare else '', 'links':{'World':_link(status,json.dumps(actual,ensure_ascii=False),'Data/world.json' if world else None,name)}})
+        tabs['World'].append({'name':name,'detail':f'Inform: {expected}' if compare else '', 'links':{'World':_link(status,json.dumps(actual,ensure_ascii=False),prefix+'world.json' if world else None,name)}})
     worldrow('source',world.get('source'),source_id,bool(source_id))
     worldrow('start_location_id',world.get('start_location_id'),profile.get('start'),True)
     worldrow('maximum_score',world.get('maximum_score'),profile.get('max_score'),True)
@@ -356,7 +365,7 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
     for k in ('story_id','initial_emerald_balance','coordinate_convention'):
         worldrow(k,world.get(k),project.name if k=='story_id' and project else None,k=='story_id' and bool(project))
     if 'currency' in world:worldrow('currency',world['currency'])
-    else:tabs['World'].append({'name':'currency','detail':'Default: Emerald, 1:1','links':{'World':_link('not-required','Optional custom currency configuration','Data/world.json' if world else None)}})
+    else:tabs['World'].append({'name':'currency','detail':'Default: Emerald, 1:1','links':{'World':_link('not-required','Optional custom currency configuration',prefix+'world.json' if world else None)}})
     tabs['World'].append({'name':'Build evidence','detail':result['build'],'links':{'Generated JSON':_link('linked' if len(built)==4 else 'unverified',f'{len(built)}/4 verified derived files')}})
     for issue in result['overlay_errors']:
         tabs['World'].append({'name':issue['file'],'detail':issue['error'],'links':{'JSON':_link('conflict',issue['error'],issue['file'])}})

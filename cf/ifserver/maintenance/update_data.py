@@ -8,6 +8,7 @@ pipeline. They must not be passed to legacy binary analysis or replace an
 accepted Story/Play product before the downstream consumers support them.
 """
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 
 from ..engine.process_launch import run_process
 
@@ -1539,8 +1540,11 @@ def prepare_inform7_build_candidate(repo: Path, project: Path) -> Path:
     # independent parse or a stale compiled object's identity.
     from cf.ifserver.engine.story_bindings import generated_semantics
     products = {"semantic.json": model, "native_game.json": profile, **generated_semantics(profile)}
-    maps = [p for p in (project / "Data/map.json", project / "Data/map/map.json") if p.is_file()]
-    if maps:
+    maps = [p for p in (authored_root(project)/'map.json', authored_root(project)/'map/map.json') if p.is_file()]
+    from cf.ifserver.data.project_source import layout_map_overlay
+    layout_path = authored_root(project)/'layout.json'
+    native_layout = (not maps and layout_path.is_file() and layout_map_overlay(json.loads(layout_path.read_text('utf-8'))))
+    if maps or native_layout:
         products["reconciliation.json"] = inspect_inform7_map(project, outline=model)
     else:
         # An initial Lobby does not require a physical map to be playable.
@@ -2389,7 +2393,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *,
 def authored_walkthrough(project: Path) -> dict[str, Any] | None:
     """Read the optional authored validation contract, without running the VM."""
     project = Path(project).resolve()
-    manifest = project / "Data/validation.json"
+    manifest = authored_root(project)/'validation.json'
     if not manifest.is_file():
         return None
     raw = manifest.read_bytes()
@@ -2401,7 +2405,7 @@ def authored_walkthrough(project: Path) -> dict[str, Any] | None:
     relative = Path(str(data.get("source") or ""))
     source = (project / relative).resolve()
     if (not relative.parts or relative.is_absolute() or ".." in relative.parts
-            or not source.is_relative_to(project / "Data") or not source.is_file()):
+            or not source.is_relative_to(authored_root(project)) or not source.is_file()):
         raise ValueError(f"{manifest}: expected a project-relative Data walkthrough file")
     commands_raw = source.read_bytes()
     commands = json.loads(commands_raw)

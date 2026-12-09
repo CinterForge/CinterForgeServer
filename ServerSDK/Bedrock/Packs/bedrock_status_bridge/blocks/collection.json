@@ -1,0 +1,21 @@
+{
+  "format_version": "1.21.100",
+  "minecraft:block": {
+    "description": {
+      "identifier": "cinter:collection"
+    },
+    "components": {
+      "minecraft:geometry": "minecraft:geometry.full_block",
+      "minecraft:material_instances": {
+        "*": {
+          "texture": "cinter_collection_side",
+          "render_method": "opaque"
+        },
+        "north": {
+          "texture": "cinter_collection_front",
+          "render_method": "opaque"
+        }
+      }
+    }
+  }
+}

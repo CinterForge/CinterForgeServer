@@ -5,6 +5,7 @@ bindings are exposed. Each character gets a separate bot; player IDs partition
 its conversational state. Use existing authored fields, not a new schema.
 """
 from __future__ import annotations
+from cf.ifserver.data.project_paths import authored_root
 import hashlib
 import json
 import re
@@ -100,7 +101,7 @@ def story_dialogue_context(project, semantic, profile):
     project = Path(project).resolve()
     if semantic['source_sha256'] != profile['source_sha256']:
         raise ValueError('Story conversation semantic/profile mismatch')
-    data = project / 'Data'
+    data = authored_root(project)
     if not data.is_dir() or data.is_symlink():
         raise ValueError('Story Data directory missing or unsafe')
 
@@ -183,7 +184,7 @@ class StoryConversation:
             value = props.get(key, {}).get('value')
             if value is not None:
                 self.person.setdefault('name' if key == 'printed name' else key, value)
-        data = Path(project).resolve() / 'Data'
+        data = authored_root(Path(project).resolve())
         root = data / 'Dialogue'
         if root.is_symlink():
             raise ValueError('Unsafe dialogue directory')
@@ -202,7 +203,7 @@ class StoryConversation:
         if explicit is not None:
             if not isinstance(explicit, str) or not explicit.strip():
                 raise ValueError('Invalid authored dialogue binding')
-            relative = Path(explicit.removeprefix('Data/'))
+            relative = Path(explicit.removeprefix('Data/').removeprefix('Source/'))
             if relative.is_absolute() or '..' in relative.parts or '\\' in explicit:
                 raise ValueError('Unsafe authored dialogue binding')
             add(data / relative, required=True)

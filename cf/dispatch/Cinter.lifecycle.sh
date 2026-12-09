@@ -27,6 +27,15 @@ SCRIPT_DIR="${CINTER_REPO_ROOT:?Cinter launcher must supply repository root}"
 CINTER_SERVER_ROOT="${CINTER_SERVER_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeServer}"
 CINTER_WEBAPP_ROOT="${CINTER_WEBAPP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeWebApp}"
 CINTER_DESKTOP_ROOT="${CINTER_DESKTOP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeSteam}"
+# The generic ServerSDK is a platform-neutral source distribution.
+if [[ $# -eq 2 && "$2" == serversdk && ( "$1" == build || "$1" == stage ) ]]; then
+  exec python3 -B "$SCRIPT_DIR/cf/build_cinterforge/runtime/server_sdk.py" "$1"
+fi
+# Read-only local dependency status; no provisioning or build side effects.
+if [[ "$#" -eq 2 && "$1" == status && "$2" == hosting ]]; then
+  cd "$CINTER_SERVER_ROOT"
+  exec python3 -B -c 'from cf.build_cinterforge.runtime.developer_runtime_bundle import verify_hosting_status; verify_hosting_status()'
+fi
 # Server owns its own platform lifecycle. Route before legacy suite delegation.
 case "${1:-}" in
   setup|build|stage|test|all|publish)

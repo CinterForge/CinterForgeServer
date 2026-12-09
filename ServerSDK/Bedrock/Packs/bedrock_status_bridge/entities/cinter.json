@@ -1,0 +1,132 @@
+{
+  "format_version": "1.21.80",
+  "minecraft:entity": {
+    "description": {
+      "identifier": "cinter:cinter",
+      "is_spawnable": true,
+      "is_summonable": true,
+      "is_experimental": false,
+      "properties": {
+        "cinter:work_completed": {
+          "type": "bool",
+          "default": false,
+          "client_sync": false
+        },
+        "cinter:resupplying": {
+          "type": "bool",
+          "default": false,
+          "client_sync": false
+        }
+      }
+    },
+    "components": {
+      "minecraft:physics": {},
+      "minecraft:collision_box": {
+        "width": 1.75,
+        "height": 2.0
+      },
+      "minecraft:health": {
+        "value": 20,
+        "max": 20
+      },
+      "minecraft:nameable": {},
+      "minecraft:movement.basic": {},
+      "minecraft:navigation.walk": {
+        "can_path_over_water": false,
+        "avoid_water": true
+      },
+      "minecraft:jump.static": {},
+      "minecraft:persistent": {},
+      "minecraft:interact": {
+        "interactions": [
+          {
+            "interact_text": "Talk",
+            "use_item": false,
+            "swing": false,
+            "on_interact": {
+              "filters": {
+                "all_of": [
+                  {"test": "is_family", "subject": "other", "value": "player"},
+                  {"test": "has_tag", "subject": "self", "value": "cinterforge.story_person.cinter"}
+                ]
+              },
+              "event": "cinter:story_interact",
+              "target": "self"
+            }
+          }
+        ]
+      },
+      "minecraft:economy_trade_table": {
+        "display_name": "entity.cinter:cinter.name",
+        "table": "trading/economy_trades/cinter.json",
+        "new_screen": true,
+        "persist_trades": true,
+        "show_trade_screen": true
+      },
+      "minecraft:behavior.trade_with_player": {
+        "priority": 1
+      },
+      "minecraft:behavior.look_at_trading_player": {
+        "priority": 2
+      },
+      "minecraft:movement": {
+        "value": 0.17
+      },
+      "minecraft:scale": {
+        "value": 1.0
+      }
+    },
+    "component_groups": {
+      "cinter:trade_resupply": {
+        "minecraft:trade_resupply": {}
+      },
+      "cinter:body_v118": {
+        "minecraft:movement": {
+          "value": 0.17
+        },
+        "minecraft:scale": {
+          "value": 1.0
+        },
+        "minecraft:collision_box": {
+          "width": 1.75,
+          "height": 2.0
+        }
+      }
+    },
+    "events": {
+      "cinter:story_interact": {"sequence": []},
+      "cinter:work_completed": {
+        "set_property": {
+          "cinter:work_completed": true
+        }
+      },
+      "cinter:resupply_trades": {
+        "add": {
+          "component_groups": [
+            "cinter:trade_resupply"
+          ]
+        },
+        "set_property": {
+          "cinter:resupplying": true
+        }
+      },
+      "cinter:clear_resupply": {
+        "remove": {
+          "component_groups": [
+            "cinter:trade_resupply"
+          ]
+        },
+        "set_property": {
+          "cinter:resupplying": false
+        }
+      },
+      "cinter:normalize_body_v118": {
+        "add": {
+          "component_groups": [
+            "cinter:body_v118"
+          ]
+        }
+      }
+    }
+  }
+}

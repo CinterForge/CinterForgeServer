@@ -28,69 +28,7 @@ from CinterForgeBedrockMap import DisplayMaps, MAP_ACTIONS, LAYERS, DEFAULT_LAYE
 from if_runtime import ZMachineHeadless
 
 SIZES = {(w*128,h*128) for w in range(1,8) for h in range(1,5)}
-LIMIT = 32 * 1024 * 1024
-
-
-def catalog(path):
-    doc = json.loads(path.read_text('utf-8'))
-    if doc.get('schema') != 'cinterforge.terminal.external-if-titles.v1' or len(doc.get('titles', [])) != 16:
-        raise ValueError('Invalid existing IF title catalog')
-    entries = {}
-    for item in doc['titles']:
-        name = item['file']; command = item['command']; url = urlparse(item['url'])
-        if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*\.(?:z3|z5|z8|zblorb)', name) or
-                not re.fullmatch(r'[a-z0-9]+', command) or command in entries or
-                url.scheme != 'https' or not url.netloc or url.username or url.password or
-                not url.path.endswith('/' + name) or not isinstance(item['title'], str)):
-            raise ValueError('Invalid existing IF title entry')
-        entries[command] = item
-    return entries
-
-
-def safe_file(path):
-    return path.is_file() and not any(p.is_symlink() for p in (path, *path.parents))
-
-
-def story_valid(path):
-    if not safe_file(path) or not 64 <= path.stat().st_size <= LIMIT:
-        raise ValueError('Invalid story file: ' + path.name)
-    with path.open('rb') as stream:
-        head = stream.read(16)
-    if path.suffix == '.zblorb':
-        if head[:4] != b'FORM' or head[8:12] != b'IFRS':
-            raise ValueError('Invalid ZBlorb story')
-    elif head[0] not in (3,5,8):
-        raise ValueError('Invalid Z-machine story')
-
-
-def acquire_story(cache, item):
-    # Existing Terminal catalog and direct upstream acquisition contract. No
-    # story binaries are distributed with Server or CraftMaster.
-    path = cache / Path(item['file']).stem / item['file']
-    if any(p.is_symlink() for p in (path, *path.parents)):
-        raise ValueError('Linked story installation path')
-    if path.exists():
-        story_valid(path)
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = None
-    try:
-        with urlopen(Request(item['url'], headers={'User-Agent':'CinterForgeTerminal/1.0'}), timeout=30) as response:
-            if getattr(response, 'status', 200) != 200 or urlparse(response.geturl()).scheme != 'https':
-                raise ValueError('Unexpected story download response')
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='download-', suffix=path.suffix, delete=False) as stream:
-                pending = Path(stream.name); total = 0
-                while True:
-                    chunk = response.read(65536)
-                    if not chunk: break
-                    total += len(chunk)
-                    if total > LIMIT: raise ValueError('Story exceeds 32 MiB')
-                    stream.write(chunk)
-        story_valid(pending)
-        os.replace(pending, path)
-        return path
-    finally:
-        if pending is not None: pending.unlink(missing_ok=True)
+from if_runtime import catalog, safe_file, story_valid, acquire_story, LIMIT
 
 
 class MapWorlds:

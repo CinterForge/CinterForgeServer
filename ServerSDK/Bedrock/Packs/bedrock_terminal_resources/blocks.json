@@ -1,0 +1,9 @@
+{
+  "format_version": "1.19.30",
+  "cinter:collection": {
+    "sound": "wood"
+  },
+  "cinter:magazine_rack": {
+    "sound": "wood"
+  }
+}
