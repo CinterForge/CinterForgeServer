@@ -202,18 +202,26 @@ class StorySession:
         if self._pending is not None:
             raise RuntimeError('A prepared Story action is awaiting commit or abort')
 
-    def _execute(self, fn, *args, **kwargs):
+    def _execute(self, fn, *args, record_room=False, **kwargs):
         self._require_idle()
         before = self.game.snapshot()
+        previous_room = self.game.room
         earned = set(self._earned)
         try:
             result = fn(*args, **kwargs)
+            entry = None
+            if result.get('accepted') and (record_room or self.game.room != previous_room):
+                entry = self.room_presentation()
+                if entry['first_visit']:
+                    self.game.state.setdefault('visited_rooms', []).append(self.game.room)
             awards = self._collect()
             old, new = before['state']['parents'], self.game.state['parents']
             changes = [{'entity_id': key, 'before': old.get(key), 'after': new.get(key)}
                        for key in sorted(set(old) | set(new)) if old.get(key) != new.get(key)]
             view = self.view()
             transition = {'result': result, 'new_cards': awards, 'ownership_changes': changes, **view}
+            if entry is not None:
+                transition['room_entry'] = entry
             previous = self._inventory(before['state'])
             current = self._inventory(self.game.state)
             transition['inventory_count_changes'] = [
@@ -243,12 +251,15 @@ class StorySession:
         recovery. Persist the before and candidate snapshots if coordinating
         across processes. Never retry a physical delta blindly after a crash.
         """
+        return self._prepare(self.act, action, **args)
+
+    def _prepare(self, operation, *args, **kwargs):
         self._require_idle()
         before = self.snapshot()
         earned = set(self._earned)
         messages = list(self.game.messages)
         try:
-            transition = self.act(action, **args)
+            transition = operation(*args, **kwargs)
             candidate = self.snapshot()
             after_messages = list(self.game.messages)
         finally:
@@ -259,6 +270,29 @@ class StorySession:
         self._pending = (token, before, candidate, transition, after_messages)
         return deepcopy({'token': token, 'transition': transition,
                          'candidate_snapshot': candidate})
+
+    def prepare_command(self, text):
+        """Prepare parser input in the same live session as native actions.
+
+        The native owner must reject unsupported physical effects before commit.
+        This is not a browser endpoint or a second interpreter session.
+        """
+        return self._prepare(self.command, text)
+
+    def room_presentation(self):
+        result = self.game.room_presentation()
+        result['first_visit'] = self.game.room not in self.game.state.get('visited_rooms', [])
+        return result
+
+    def prepare_room_visit(self):
+        """Record observed entry into the current logical room without a turn.
+
+        Used for initial native observation and reconnect, when no going action
+        is necessary. The visit record is persisted only on commit.
+        """
+        return self._prepare(self._execute, lambda: {'accepted': True, 'output': '',
+            'room': self.game.room, 'score': self.game.state['score'],
+            'finished': self.game.state['finished'], 'won': self.game.state['won']}, record_room=True)
 
     def prepare_place_entry(self, place_id):
         """Prepare movement after the trusted host observes entry into a Place.

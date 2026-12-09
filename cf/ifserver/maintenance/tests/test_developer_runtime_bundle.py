@@ -1375,15 +1375,15 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
     for name in names:
         p=provider/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(name.encode()); p.chmod(0o755)
     pins={'endstone_and_mediaplayer':{'linux':['platform','a'*64,'release','b'*64,'plugin']},'sdk_archive':['sdk','c'*64],'bds_archive_sha256':{'linux':'d'*64}}
-    receipt={'schema':'cinterforge.terminal.bedrock-display.v1','target':'linux','endstone':'0.11.16','mediaplayer':'2.3.1',
-             'wheel_sha256':'a'*64,'provider_sha256':'b'*64,'sdk_sha256':'c'*64,'files':{name:d._runtime_digest(provider/name) for name in names}}
+    receipt={'schema':'cinterforge.terminal.bedrock-display.v1','target':'linux','endstone':'0.11.17.dev128','mediaplayer':'2.3.1',
+             'endstone_artifact_sha256':'a'*64,'wheel_sha256':'f'*64,'provider_sha256':'b'*64,'sdk_sha256':'c'*64,'files':{name:d._runtime_digest(provider/name) for name in names}}
     (provider/'receipt.json').write_text(json.dumps(receipt))
     built=root/'CinterForgeRuntime-0.1.0.zip'; staged=root/'Staged/0.1.0'/built.name; staged.parent.mkdir(parents=True)
     payload={name:name.encode() for name in (d.RUNTIME_WHEEL,'prepare.py','terminal_mount.py','CinterForgeBedrockAccess.py','bedrock_status_bridge/manifest.json',
                                            'bedrock_terminal_resources/manifest.json','bedrock_testgrounds/manifest.json')}
     with ZipFile(built,'w') as z:
         for name,data in payload.items(): z.writestr(name,data)
-        z.writestr('manifest.json',json.dumps({'schema':'cinterforge.runtime.deployment.v1','version':'0.1.0','endstone':'0.11.16','mediaplayer':'2.3.1','sdk':'0.1.0','bds':'1.26.65.1',
+        z.writestr('manifest.json',json.dumps({'schema':'cinterforge.runtime.deployment.v1','version':'0.1.0','endstone':'0.11.17.dev128','mediaplayer':'2.3.1','sdk':'0.1.0','bds':'1.26.65.1',
             'files':{name:hashlib.sha256(data).hexdigest() for name,data in payload.items()},'provider_pins':pins}))
     staged.write_bytes(built.read_bytes())
     monkeypatch.setattr(d,'cinterforgeBuildsRootPath',lambda:tmp_path/'Builds')

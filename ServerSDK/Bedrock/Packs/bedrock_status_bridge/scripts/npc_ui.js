@@ -3,6 +3,7 @@ import { placeAt, placeTransitions } from './SpatialPolicy.js';
 // Native rendering of the existing shared Story menu. Gameplay belongs to the
 // caller's live dispatcher; the explicit admin preview never changes state.
 import { showActionForm } from './Forms.js';
+import { uiManager } from '@minecraft/server-ui';
 import { world, system, ScriptEventSource, DisplaySlotId, ObjectiveSortOrder, ItemTypes } from '@minecraft/server';
 import { createScoreboardRenderer } from './Scoreboard.js';
 import { applyInventoryChanges, inventorySnapshot } from './Inventory.js';
@@ -32,6 +33,15 @@ let configuration = null;
 const scoreboardRenderer = createScoreboardRenderer(()=>world.scoreboard, system, DisplaySlotId.Sidebar, ObjectiveSortOrder.Descending);
 const places = new Map();
 const busy = new Set();
+const roomStatus = new Map();
+const storyForms = new Map();
+// Refresh presentation locally, without transmitting position samples.
+system.runInterval(()=>{
+  for(const player of world.getAllPlayers()) {
+    const name=roomStatus.get(player.id);
+    if(name!==undefined)player.onScreenDisplay.setActionBar(name);
+  }
+},40);
 function nativeError(player, operation, error) {
   console.error('CINTERFORGE_NATIVE_UI_FAILED player='+player.name+' operation='+operation+' error='+String(error)+' stack='+(error.stack??''));
   player.sendMessage(String(error));
@@ -103,8 +113,19 @@ function eventSignal(type, player, fields={}) {
 function observePlace(player) {
   if(!configuration?.ready)return;
   const next=placeAt(player.location,player.dimension.id,configuration.volumes,configuration.fallback);
-  for(const {type,...fields} of placeTransitions(places.has(player.id),places.get(player.id),next))
-    eventSignal(type,player,fields);
+  for(const {type,...fields} of placeTransitions(places.has(player.id),places.get(player.id),next)) {
+    // An entry into another Place is a single logical transition. The host
+    // emits the previous Place's exit only after movement commits. A standalone
+    // exit is needed only when the player leaves all authored Places.
+    if(type==='place_exit' && next!==null)continue;
+    if(type==='place_enter'||type==='place_exit') {
+      const {x,y,z}=player.location;
+      const observation={position:[x,y,z],dimension:player.dimension.id};
+      console.warn('CINTERFORGE_PLACE_OBSERVED '+JSON.stringify({player:player.name,type,...fields,...observation}));
+      eventSignal(type,player,{...fields,...observation});
+    } else eventSignal(type,player,fields);
+  }
+  // This is observed native membership, not a claim that the host committed it.
   places.set(player.id,next);
 }
 installObservations(world,system,{
@@ -117,7 +138,7 @@ installObservations(world,system,{
       if(old)eventSignal('place_exit',{name},{place:old});
       eventSignal('player_leave',{name});
     }
-    places.delete(id);busy.delete(id);
+    places.delete(id);busy.delete(id);roomStatus.delete(id);storyForms.delete(id);
   },
   entity:(player,target)=>{if(!personID(target))eventSignal('entity_interact',player,{entity:target.typeId});},
   block:(player,fields)=>eventSignal('block_interact',player,fields),
@@ -146,7 +167,7 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
   const complete=error=>commandReceipt(payload,event.id,error);
   if (event.id==='cinter:npc_ui_config') {
     if (!/^[a-f0-9]{48}$/.test(payload.nonce)||!validID(payload.story)||!Array.isArray(payload.people)||!payload.people.every(validID)) throw new Error('Invalid bound NPC catalog');
-    configuration={...payload,volumes:[],arcades:[],fallback:payload.fallback??null,ready:false};places.clear();scoreboardRenderer.reset(complete);return;
+    configuration={...payload,volumes:[],arcades:[],fallback:payload.fallback??null,ready:false};places.clear();roomStatus.clear();scoreboardRenderer.reset(complete);return;
   }
   if(event.id==='cinter:npc_ui_people') {
     if(!configuration||payload.nonce!==configuration.nonce||!Array.isArray(payload.people)||!payload.people.every(validID))throw new Error('Invalid Story people');
@@ -169,6 +190,7 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
   }
   if(event.id==='cinter:npc_ui_ready') {
     if(!configuration||payload.nonce!==configuration.nonce)throw new Error('Invalid Story readiness');
+    if(payload.volume_count!==configuration.volumes.length)throw new Error('Story volume count mismatch: expected '+payload.volume_count+', received '+configuration.volumes.length);
     configuration.ready=true;
     console.warn('CINTERFORGE_STORY_READY story='+configuration.story+' people='+configuration.people.length+' volumes='+configuration.volumes.length);
     complete();return;
@@ -185,7 +207,49 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
   const player=world.getAllPlayers().find(p=>p.name===payload.player);
   if (!player) throw new Error('NPC player is not online');
   if (!configuration||payload.nonce!==configuration.nonce) throw new Error('Live NPC host is not configured');
-  if (event.id==='cinter:npc_ui_show') {
+  if(event.id==='cinter:npc_ui_room_status') {
+    if(typeof payload.name!=='string'||payload.name.length>256||/[\x00-\x1f\x7f]/.test(payload.name))throw new Error('Invalid room status');
+    if(payload.name)roomStatus.set(player.id,payload.name);else roomStatus.delete(player.id);
+    system.run(()=>{try {player.onScreenDisplay.setActionBar(payload.name);} catch(error){console.error('CINTERFORGE_ROOM_STATUS_FAILED '+String(error));}});
+  } else if(event.id==='cinter:npc_ui_story_teleport') {
+    if(!validID(payload.place)||!Array.isArray(payload.position)||payload.position.length!==3||!payload.position.every(Number.isFinite))throw new Error('Invalid Story destination');
+    system.run(()=>{
+      try {
+        const [x,y,z]=payload.position, destination={x,y,z};
+        if(player.dimension.id!=='minecraft:overworld'||placeAt(destination,player.dimension.id,configuration.volumes,configuration.fallback)!==payload.place)throw new Error('Story arrival anchor is not in the requested Place');
+        const feet={x:Math.floor(x),y:Math.floor(y),z:Math.floor(z)};
+        const head={...feet,y:feet.y+1}, floor={...feet,y:feet.y-1};
+        if(!player.dimension.getBlock(feet)?.isAir||!player.dimension.getBlock(head)?.isAir||!player.dimension.getBlock(floor)?.isSolid)throw new Error('Story arrival anchor is obstructed or unsupported');
+        const result=player.runCommand(`tp @s ${x} ${y} ${z} true`);
+        const actual=player.location;
+        if(!result.successCount||Math.hypot(actual.x-x,actual.y-y,actual.z-z)>.25||placeAt(actual,player.dimension.id,configuration.volumes,configuration.fallback)!==payload.place)throw new Error('Story teleport could not be verified');
+        complete();
+      } catch(error) {complete(error);}
+    });
+  } else if(event.id==='cinter:npc_ui_story_view') {
+    if(!/^[a-f0-9]{32}$/.test(payload.ticket)||!['room','terminal'].includes(payload.mode)||!Number.isSafeInteger(payload.seconds)||payload.seconds<1||payload.seconds>60)throw new Error('Invalid Story dialog');
+    if(busy.has(player.id))throw new Error('A Story form is already open for '+player.name);
+    busy.add(player.id);storyForms.set(player.id,payload.ticket);
+    system.run(async()=>{
+      let result, timer, expired=false;
+      try {
+        if(payload.mode==='room')timer=system.runTimeout(()=>{
+          if(storyForms.get(player.id)!==payload.ticket)return;
+          try {uiManager.closeAllForms(player);expired=true;}
+          catch(error){console.error('CINTERFORGE_STORY_DIALOG_TIMEOUT_FAILED '+String(error));}
+        },payload.seconds*20);
+        result=await showActionForm(player,payload.view);
+      } catch(error){if(!expired)console.error('CINTERFORGE_STORY_DIALOG_FAILED '+String(error));}
+      finally {
+        if(timer!==undefined)system.clearRun(timer);
+        if(storyForms.get(player.id)===payload.ticket){storyForms.delete(player.id);busy.delete(player.id);}
+      }
+      if(!player.isValid)return;
+      const action=expired||!result||result.index!==0?'close':payload.mode==='room'?'open':'command';
+      request(player,{kind:'story_action',ticket:payload.ticket,action,...(action==='command'?{command:result.value}: {})});
+    });
+    complete();
+  } else if (event.id==='cinter:npc_ui_show') {
     if(payload.menu.story!==configuration.story||!configuration.people.includes(payload.menu.person)||!nearby(player,payload.menu.person)||!/^[a-f0-9]{32}$/.test(payload.ticket)) throw new Error('Invalid live NPC dialog');
     if(busy.has(player.id)) throw new Error('A Story form is already open for '+player.name);
     busy.add(player.id);

@@ -370,6 +370,12 @@ class NativeGame:
         self.messages = []
     def _name(self, k):
         return self.state['properties'].get(k, {}).get('printed name', self.model['entities'].get(k, {}).get('name', 'player'))
+    def room_presentation(self):
+        """Current authored room name and description, without advancing a turn."""
+        room = self.room
+        return {'room': room, 'name': self._name(room),
+                'description': str(self.state['properties'].get(room, {}).get('description', ''))}
+
     def _kind(self, k, kind):
         e = self.model['entities'].get(k, {})
         return e.get('kind') == kind or e.get('category') == kind
@@ -570,7 +576,10 @@ class NativeGame:
         elif action == 'examining':
             self.messages.append(str(self.state['properties'].get(n, {}).get('description', self._name(n))))
         elif action == 'looking':
-            self.messages.append(self._name(self.room))
+            presentation = self.room_presentation()
+            self.messages.append(presentation['name'])
+            if presentation['description']:
+                self.messages.append(presentation['description'])
         elif action not in self.model['actions']:
             return False
         if not self._phase('carry out', action, ctx):
@@ -665,7 +674,8 @@ class NativeGame:
     def command(self, text):
         """Minimal development parser. Minecraft callers use stable-ID act()."""
         s = text.strip().casefold()
-        d = ALIASES.get(s, {'inside': 'in', 'outside': 'out'}.get(s, s))
+        direction = s.removeprefix('go ')
+        d = ALIASES.get(direction, {'inside': 'in', 'outside': 'out'}.get(direction, direction))
         if d in OPPOSITE:
             return self.act('going', direction=d)
         if s == 'look':

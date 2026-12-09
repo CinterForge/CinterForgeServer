@@ -1201,7 +1201,7 @@ DOWNLOAD_URL = "https://www.minecraft.net/en-us/download/server/bedrock"
 # Mojang CDN public download request pattern (also works for historical ZIPs).
 BDS_DOWNLOAD_USER_AGENT = "Mozilla/5.0"
 
-# Endstone 0.11.16's supported BDS release. Pin the actual official archive
+# Endstone 0.11.17.dev128's supported BDS release. Pin the actual official archive
 # as recorded in EndstoneMC/bedrock-server-data v2/release/1.26.65/metadata.json.
 # The registry version is 1.26.65; the official ZIP and server report 1.26.65.1.
 BDS_VERSION = '1.26.65'
@@ -1233,7 +1233,7 @@ def verified_bds_receipt(receipt, target):
     if (receipt.get('sha256') != expected['sha256'] or
             version not in (None, '', BDS_VERSION, BDS_ARCHIVE_VERSION)):
         raise ValueError(f'installed Bedrock version={version!r}, archive SHA-256={receipt.get("sha256")!r}; '
-                         f'Endstone 0.11.16 requires the official {BDS_ARCHIVE_VERSION} {target} archive '
+                         f'Endstone 0.11.17.dev128 requires the official {BDS_ARCHIVE_VERSION} {target} archive '
                          f'({expected["sha256"]})')
     return {**receipt, 'version': expected['version'], 'source': expected['url']}
 

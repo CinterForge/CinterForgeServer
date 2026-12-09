@@ -1231,6 +1231,10 @@ def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, mon
     monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
     monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     calls = []
+    def pull(builds, *, pull):
+        assert pull
+        calls.append("endstone-pull")
+    monkeypatch.setattr(d, "_endstone_provider", lambda: {"endstone_inputs": pull})
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
     monkeypatch.setattr(d, "_selected_environment_targets", lambda *args: [("mac", "arm64")])
@@ -1252,12 +1256,12 @@ def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, mon
             calls.append(phase)
         monkeypatch.setattr(d, '_' + phase + '_environments', scoped)
     def unexpected(*args, **kwargs):
-        pytest.fail('RuntimeEnv scope must not touch Endstone')
+        pytest.fail('RuntimeEnv scope must not build or publish Endstone hosting')
     monkeypatch.setattr(d, '_build_runtime_candidate', unexpected)
     monkeypatch.setattr(d, '_verify_runtime_candidate', unexpected)
     monkeypatch.setattr(d, '_publish_hosting_candidates', unexpected)
     assert d.server_lifecycle(['all', 'runtimeenv', 'mac', 'publish', 'beta']) == 0
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if','publish','if-beta']
+    assert calls == ['endstone-pull','setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if','publish','if-beta']
     assert d._selected_profiles(True) == ('RuntimeEnv',)
     from cf.build_cinterforge.runtime import server_sdk
     assert server_sdk.verified_stage(tmp_path/'ServerSDK')['Common/Endpoints/Commands.py']
@@ -1274,6 +1278,15 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     from cf.build_cinterforge.runtime import server_sdk
     server_sdk.main('build', root=tmp_path/'ServerSDK')
     server_sdk.main('stage', root=tmp_path/'ServerSDK')
+    wheel_prefix = 'CinterForgeCraftMaster/Endstone'
+    wheels = []
+    for name in ('endstone-linux.whl', 'endstone-win.whl'):
+        path = tmp_path / name
+        path.write_bytes(name.encode())
+        wheels.append((path, d._runtime_digest(path)))
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {
+        'ENDSTONE_OBJECT_PREFIX': wheel_prefix,
+        'endstone_inputs': lambda builds: wheels})
     remote={}; uploaded=[]; buckets=[]; purges=[]
     def put(cfg,key,path):
         uploaded.append(key); remote[key]=path.read_bytes()
@@ -1306,8 +1319,9 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     d._publish_environments(tmp_path,'mac','beta',lambda msg: None)
     prefix='CinterForgeServer/Distribution/beta/Environments/mac/arm64/'
     sdk_prefix='CinterForgeServer/Distribution/beta/ServerSDK/'
-    assert len(uploaded)==5 and all(k.startswith(prefix) for k in uploaded[:3])
-    assert uploaded[2]==prefix+'manifest.json'
+    assert len(uploaded)==7 and uploaded[:2]==[wheel_prefix+'/'+p.name for p, _ in wheels]
+    assert all(k.startswith(prefix) for k in uploaded[2:5])
+    assert uploaded[4]==prefix+'manifest.json'
     assert uploaded[-1]==sdk_prefix+'manifest.json'
     sdk_manifest=json.loads(remote[uploaded[-1]])
     sdk_bytes=remote[sdk_manifest['artifact']['key']]
@@ -1315,7 +1329,7 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     from zipfile import ZipFile
     with ZipFile(io.BytesIO(sdk_bytes)) as archive:
         assert {name:archive.read('ServerSDK/'+name) for name in server_sdk.verified_stage(tmp_path/'ServerSDK')} == server_sdk.verified_stage(tmp_path/'ServerSDK')
-    manifest=json.loads(remote[uploaded[2]])
+    manifest=json.loads(remote[uploaded[4]])
     assert set(manifest['artifacts'])==set(d._ENVIRONMENT_PROFILES)
     assert all(not item['test']['standalone_endstone_accepted'] for item in manifest['artifacts'].values())
     previous_cinter = manifest['artifacts']['CinterEnv']
@@ -1551,15 +1565,15 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
     for name in names:
         p=provider/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(name.encode()); p.chmod(0o755)
     pins={'endstone_and_mediaplayer':{'linux':['platform','a'*64,'release','b'*64,'plugin']},'sdk_archive':['sdk','c'*64],'endweave':{'linux':['wheel','e'*64]},'bds_archive_sha256':{'linux':'d'*64}}
-    receipt={'schema':'cinterforge.terminal.bedrock-display.v1','target':'linux','endstone':'0.11.16','mediaplayer':'2.3.1',
-             'wheel_sha256':'a'*64,'provider_sha256':'b'*64,'sdk_sha256':'c'*64,'endweave':'0.7.0','endweave_wheel_sha256':'e'*64,'files':{name:d._runtime_digest(provider/name) for name in names}}
+    receipt={'schema':'cinterforge.terminal.bedrock-display.v1','target':'linux','endstone':'0.11.17.dev128','mediaplayer':'2.3.1',
+             'endstone_artifact_sha256':'a'*64,'wheel_sha256':'f'*64,'provider_sha256':'b'*64,'sdk_sha256':'c'*64,'endweave':'0.7.0','endweave_wheel_sha256':'e'*64,'files':{name:d._runtime_digest(provider/name) for name in names}}
     (provider/'receipt.json').write_text(json.dumps(receipt))
     built=root/'CinterForgeRuntime-0.1.0.zip'; staged=root/'Staged/0.1.0'/built.name; staged.parent.mkdir(parents=True)
     payload={name:name.encode() for name in (d.RUNTIME_WHEEL,'prepare.py','terminal_mount.py','CinterForgeBedrockAccess.py','bedrock_status_bridge/manifest.json',
                                            'bedrock_terminal_resources/manifest.json','bedrock_testgrounds/manifest.json')}
     with ZipFile(built,'w') as z:
         for name,data in payload.items(): z.writestr(name,data)
-        z.writestr('manifest.json',json.dumps({'schema':'cinterforge.runtime.deployment.v1','version':'0.1.0','endstone':'0.11.16','mediaplayer':'2.3.1','endweave':'0.7.0','sdk':'0.1.0','bds':'1.26.65.1',
+        z.writestr('manifest.json',json.dumps({'schema':'cinterforge.runtime.deployment.v1','version':'0.1.0','endstone':'0.11.17.dev128','mediaplayer':'2.3.1','endweave':'0.7.0','sdk':'0.1.0','bds':'1.26.65.1',
             'files':{name:hashlib.sha256(data).hexdigest() for name,data in payload.items()},'provider_pins':pins}))
     staged.write_bytes(built.read_bytes())
     monkeypatch.setattr(d,'cinterforgeBuildsRootPath',lambda:tmp_path/'Builds')
@@ -2535,3 +2549,63 @@ def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path
         assert not receipts['RuntimeEnv'].exists()
     assert receipts['CinterEnv'].read_bytes() == cinter_before
     assert 'SKIP linux/x64 CinterEnv' in log.getvalue()
+
+
+def test_endstone_development_artifact_pin(tmp_path, monkeypatch):
+    """Publish and pull the pinned raw wheels without GitHub or interactive auth."""
+    import io, types
+    provider = d._endstone_provider()
+    settings = provider['endstone_inputs'].__globals__
+    monkeypatch.setattr(d, '_endstone_provider', lambda: provider)
+    prefix = provider['ENDSTONE_OBJECT_PREFIX']
+    builds = tmp_path / 'producer' / 'Builds'
+    root = builds / prefix
+    root.mkdir(parents=True)
+    for target, pin in list(settings['PINS'].items()):
+        platform = pin[0]
+        filename = f"endstone-{settings['ENDSTONE']}-cp311-cp311-{platform}.whl"
+        fixture = ('wheel fixture only ' + target).encode()
+        (root / filename).write_bytes(fixture)
+        monkeypatch.setitem(settings['PINS'], target, (platform, hashlib.sha256(fixture).hexdigest(), *pin[2:]))
+    remote, requests, uploads = {}, [], []
+    def put(cfg, key, path):
+        uploads.append(key)
+        remote[key] = path.read_bytes()
+    def get(cfg, key, path, expected_size):
+        assert len(remote[key]) == expected_size
+        path.write_bytes(remote[key])
+    def public(request, timeout):
+        url = request.full_url
+        requests.append(url)
+        assert url.startswith(provider['ENDSTONE_BASE']) and url.endswith('.whl')
+        return io.BytesIO(remote[url.removeprefix('https://cinterforge.ucreg.io/')])
+    r2 = types.SimpleNamespace(_list_remote=lambda cfg, prefix: {key[len(prefix)+1:]: {'size': len(value)} for key,value in remote.items() if key.startswith(prefix+'/')}, _put_file=put, _get_file=get, purge_bucket_cache=lambda cfg: None)
+    monkeypatch.setattr(d.urllib.request, 'urlopen', public)
+    inputs = provider['endstone_inputs'](builds, pull=True)
+    assert len(inputs) == 2 and not requests
+    d._publish_endstone_wheels(r2, {}, inputs, lambda msg: None, public=True)
+    assert len(uploads) == 2 and len(requests) == 2
+    consumer = tmp_path / 'consumer' / 'Builds'
+    pulled = provider['endstone_inputs'](consumer, pull=True)
+    assert [(p.name, sha) for p, sha in pulled] == [(p.name, sha) for p, sha in inputs]
+    assert len(requests) == 4
+    for (source, sha), (copy, copy_sha) in zip(inputs, pulled):
+        assert source.read_bytes() == copy.read_bytes() and sha == copy_sha
+    assert provider['endstone_inputs'](consumer, pull=True) == pulled
+    assert len(requests) == 4
+    for target, pin in settings['PINS'].items():
+        output = tmp_path / target
+        output.mkdir()
+        assert provider['acquire_endstone'](consumer / prefix, target, output) == pin[1]
+        name = f"endstone-{settings['ENDSTONE']}-cp311-cp311-{pin[0]}.whl"
+        assert (output / name).read_bytes() == (consumer / prefix / name).read_bytes()
+    d._publish_endstone_wheels(r2, {}, inputs, lambda msg: None, public=True)
+    assert len(uploads) == 2
+    pulled[0][0].write_bytes(b'corrupt wheel')
+    with pytest.raises(RuntimeError, match='Pinned Endstone wheel SHA-256 mismatch'):
+        provider['endstone_inputs'](consumer, pull=True)
+    pulled[0][0].unlink()
+    remote[prefix + '/' + pulled[0][0].name] = b'corrupt remote wheel'
+    with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
+        provider['endstone_inputs'](consumer, pull=True)
+    assert not pulled[0][0].exists()

@@ -3372,8 +3372,34 @@ def _verify_public_environment(key, size, digest, report):
         raise RuntimeError('Public environment SHA-256 mismatch: ' + url)
 
 
+def _endstone_provider():
+    return runpy.run_path(str(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/provider.py'))
+
+
+def _publish_endstone_wheels(r2, cfg, inputs, report, *, public):
+    """Publish raw wheel bytes under the fixed Setup acquisition keys."""
+    prefix = _endstone_provider()['ENDSTONE_OBJECT_PREFIX']
+    existing = r2._list_remote(cfg, prefix)
+    for source, digest in inputs:
+        key = f'{prefix}/{source.name}'
+        size = source.stat().st_size
+        if _runtime_digest(source) != digest:
+            raise RuntimeError('Endstone wheel changed during publication: ' + str(source))
+        if source.name not in existing:
+            r2._put_file(cfg, key, source)
+        with tempfile.TemporaryDirectory(prefix='verify-', dir=source.parent) as scratch:
+            checked = Path(scratch) / source.name
+            r2._get_file(cfg, key, checked, expected_size=size)
+            if _runtime_digest(checked) != digest:
+                raise RuntimeError('R2 Endstone wheel SHA-256 mismatch: ' + key)
+        if public:
+            r2.purge_bucket_cache(cfg)
+            _verify_public_environment(key, size, digest, report)
+        report('[Cinter publish] Verified Endstone wheel: ' + key)
+
+
 def _publish_environments(root, selection, channel, report, *, runtime_only=False):
-    """Independent Server-owned environment publications, not Endstone bundles."""
+    """Publish Server environments, SDK and pinned raw Endstone acquisition inputs."""
     # Validate every selected archive before making any remote change.
     targets = {}
     for system, arch in _selected_environment_targets(selection):
@@ -3395,6 +3421,7 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
     from cf.build_cinterforge.runtime import server_sdk
     sdk_archive = server_sdk.publication_archive(root/'ServerSDK',
         root/'Distribution'/channel/'ServerSDK/ServerSDK.zip')
+    endstone_inputs = _endstone_provider()['endstone_inputs'](cinterforgeBuildsRootPath())
     # Reuse the existing shared Terminal transport (same owner dependency as
     # portable Python and managed AMD64 runner). No application install needed.
     terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
@@ -3414,6 +3441,7 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
         bucket = 'cdn-assets-dev' if channel == 'internal' else 'cinterforge'
         cfg = r2._load_config(config, 'auto', required_bucket=bucket)
         r2._cache_purge_settings(cfg)
+        _publish_endstone_wheels(r2, cfg, endstone_inputs, report, public=(bucket == 'cinterforge'))
         if channel == 'beta':
             prefix += '/beta'
         # Per-target manifest avoids overwriting another platform's index.
@@ -3563,7 +3591,7 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
             raise RuntimeError('Missing or linked Server deployment candidate: ' + str(source))
     manifest = _verify_runtime_candidate(staged)
     pins = manifest['provider_pins']
-    if (any(manifest.get(k) != v for k,v in {'endstone':'0.11.16','mediaplayer':'2.3.1','endweave':'0.7.0','sdk':'0.1.0','bds':'1.26.65.1'}.items()) or
+    if (any(manifest.get(k) != v for k,v in {'endstone':'0.11.17.dev128','mediaplayer':'2.3.1','endweave':'0.7.0','sdk':'0.1.0','bds':'1.26.65.1'}.items()) or
             not {'terminal_mount.py','CinterForgeBedrockAccess.py'} <= manifest['files'].keys()):
         raise RuntimeError('Incompatible standalone deployment inputs')
     if _runtime_digest(built) != _runtime_digest(staged):
@@ -3576,8 +3604,8 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
     meta = json.loads(receipt.read_text('utf-8'))
     pin = pins['endstone_and_mediaplayer'][target]
     expected = {'schema': 'cinterforge.terminal.bedrock-display.v1', 'target': target,
-                'endstone': '0.11.16', 'mediaplayer': '2.3.1', 'endweave': manifest['endweave'],
-                'endweave_wheel_sha256': pins['endweave'][target][1], 'wheel_sha256': pin[1],
+                'endstone': '0.11.17.dev128', 'mediaplayer': '2.3.1', 'endweave': manifest['endweave'],
+                'endweave_wheel_sha256': pins['endweave'][target][1], 'endstone_artifact_sha256': pin[1],
                 'provider_sha256': pin[3], 'sdk_sha256': pins['sdk_archive'][1]}
     if any(meta.get(k) != v for k,v in expected.items()):
         raise RuntimeError('Server provider receipt differs from Server deployment pins')
@@ -4154,8 +4182,10 @@ def server_lifecycle(arguments):
                     glulxe_wasm_install.prepare_local_runtime(glulxe_cache, report)
                     from cf.ifserver.maintenance.install import rivescript_install
                     rivescript_install.acquire_dialogue(cinterforgeBuildsRootPath()/'InteractiveFiction/Dialogue', report)
-                    if not runtime_only:
-                        provider = runpy.run_path(str(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/provider.py'))
+                    provider = _endstone_provider()
+                    if runtime_only:
+                        provider['endstone_inputs'](cinterforgeBuildsRootPath(), pull=True)
+                    else:
                         provider['setup'](cinterforgeBuildsRootPath(), args.platform)
                         if args.platform in ('mac', 'all') and platform.system() == 'Darwin':
                             from ServerSDK.Bedrock.Hosting.LinuxKit.lifecycle import setup_hosting
