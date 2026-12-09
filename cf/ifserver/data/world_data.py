@@ -106,7 +106,8 @@ def _canonical_catalog_dataset(root: Path, kind: str) -> dict[str, Any] | None:
     legacy = Path(root) / f"{kind}.json"
     if legacy.exists():
         raise ValueError(f"Multiple authored catalog candidates: {path}, {legacy}")
-    rows = json.loads(path.read_text(encoding="utf-8"))
+    from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+    rows = resolve_catalog(Path(root), path.stem, json.loads(path.read_text(encoding="utf-8")))
     if not isinstance(rows, list):
         raise ValueError(f"Expected canonical catalog array: {path}")
     world_path = Path(root) / "world.json"
@@ -143,6 +144,9 @@ def write_catalog_dataset(root: Path, kind: str, payload: dict[str, Any]) -> str
     path = canonical_catalog_path(root, kind)
     if path is None:
         return _write_world_data_json(root / f"{kind}.json", payload)
+    authored = json.loads(path.read_text(encoding='utf-8'))
+    if isinstance(authored, list) and any(isinstance(row, dict) and 'entity' in row for row in authored):
+        raise ValueError('Edit the portable entity.json or Story catalog directly; legacy bulk edits cannot flatten entity folders')
     existing = _canonical_catalog_dataset(root, kind)
     records = payload.get("records", {})
     if not isinstance(records, dict):

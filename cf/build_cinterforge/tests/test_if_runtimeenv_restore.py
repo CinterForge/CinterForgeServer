@@ -18,7 +18,7 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
     files=[]
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
     import hashlib
-    names += ('CinterForgeServer/cf/runtime/if_runtime.py','CinterForgeServer/cf/runtime/if_titles.json') + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
+    names += ('CinterForgeServer/cf/runtime/if_runtime.py','CinterForgeServer/cf/runtime/if_titles.json','CinterForgeServer/ServerSDK/Common/InteractiveFiction/StoryEntities.py') + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
     monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(('Tools/Glulxe/'+name).encode()).hexdigest() for name in g.RUNTIME_SHA256})
     names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/engine/story_session.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
     for n in (*names,*i._required_player_files()):
@@ -2690,3 +2690,54 @@ def test_games_only_arcade_uses_existing_catalog_and_interpreters(tmp_path, monk
     assert arcade.submit('play lobby')['output']=='Outside'
     product.open_reference.assert_called_once_with(tmp_path/'Tools/Glulxe')
     arcade.close();ref.close.assert_called_once()
+
+
+def test_portable_story_entity_catalog(tmp_path):
+    import json
+    from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+    from cf.ifserver.engine.source_topology import inform7_source_outline
+    from cf.ifserver.engine.native_game import compile_native_profile
+    from cf.ifserver.engine.conversation import story_dialogue_context
+    from cf.ifserver.engine.visualization import build_source_story_site, source_story_website_preview
+    from cf.ifserver.data.world_data import _canonical_catalog_dataset, write_catalog_dataset
+    from cf.ifserver.engine.story_bindings import inspect_story_bindings
+    project = tmp_path/'STORY-Portable'
+    data = project/'Source'
+    entity = data/'People/guide'
+    entity.mkdir(parents=True)
+    (data/'world.json').write_text('{}')
+    (entity/'Portrait.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>')
+    (entity/'Guide.rive').write_text('! version = 2.0\n+ hello\n- Hello.\n')
+    record = {'id':'guide','name':'Portable Guide','description':'Entity-local biography.',
+              'portrait':'Portrait.svg','dialogue':'Guide.rive'}
+    metadata = entity/'entity.json'
+    metadata.write_text(json.dumps(record))
+    rows = [{'id':'guide','entity':'People/guide/entity.json','initial_location_id':'hall'}]
+    catalog = data/'people.json'
+    catalog.write_text(json.dumps(rows))
+    (data/'places.json').write_text(json.dumps([{'id':'hall','name':'Hall'}]))
+    (data/'things.json').write_text('[]')
+    source = '"Portable" by CinterForge\n\nA room has a text called location-key.\nA person has a text called character-key.\nThe Hall is a room.\nThe location-key of the Hall is "hall".\nThe Guide is a person in the Hall.\nThe character-key of the Guide is "guide".\nThe player is in the Hall.\n'
+    semantic = inform7_source_outline(source)
+    profile = compile_native_profile(source, outline=semantic)
+    assert not profile['diagnostics'], profile['diagnostics']
+    expected = {**record,'portrait':'People/guide/Portrait.svg','dialogue':'People/guide/Guide.rive','initial_location_id':'hall'}
+    assert resolve_catalog(data,'people',rows) == [expected]
+    assert _canonical_catalog_dataset(data,'characters')['records']['guide'] == expected
+    assert story_dialogue_context(project,semantic,profile)['people']['guide']['dialogue'] == expected['dialogue']
+    inspection = inspect_story_bindings(outline=semantic, profile=profile, project=str(project))
+    assert not inspection['overlay_errors']
+    assert b'Portable Guide' in source_story_website_preview(project,semantic,profile)['website.html']
+    assert build_source_story_site(project,semantic,profile)['counts']['people'] == 1
+    assert 'Portable Guide' in (project/'Site/people/guide.html').read_text()
+    assert not list((project/'Site').rglob('*.rive'))
+    assert json.loads(catalog.read_text()) == rows and json.loads(metadata.read_text()) == record
+    for bad in ({**rows[0],'entity':'../entity.json'}, {**rows[0],'name':'Duplicate'}):
+        with pytest.raises(ValueError): resolve_catalog(data,'people',[bad])
+    metadata.write_text(json.dumps({**record,'portrait':'../missing.svg'}))
+    with pytest.raises(ValueError,match='Unsafe entity-local path'): resolve_catalog(data,'people',rows)
+    metadata.write_text(json.dumps(record))
+    (entity/'Portrait.svg').unlink()
+    with pytest.raises(ValueError,match='Missing or linked entity resource'): resolve_catalog(data,'people',rows)
+    with pytest.raises(ValueError,match='legacy bulk edits'): write_catalog_dataset(data,'characters',{'records':{'guide':expected}})
+    assert resolve_catalog(data,'people',[expected]) == [expected]

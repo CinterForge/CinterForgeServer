@@ -637,7 +637,7 @@ _RUNTIME_REQUIREMENTS = frozenset({
 
 
 def _runtime_requirements_text(requirements, *, inform=False):
-    roots = _RUNTIME_REQUIREMENTS | ({"aiohttp", "networkx", "playwright"} if inform else set())
+    roots = _RUNTIME_REQUIREMENTS | ({"aiohttp", "networkx", "playwright", "mistune"} if inform else set())
     import re
     selected = {}
     for line in requirements.splitlines():
@@ -2658,8 +2658,6 @@ def _verify_environment_archive(path, data, profile):
         # The two immediately preceding IF lifecycle producers used the
         # same Python assembly recipe; retain full byte/receipt verification.
         compatible_producers = (_runtime_digest(Path(__file__)),
-                                # Guest scratch/storage change only; payload recipe unchanged.
-                                '924709dceece1f1381c42b6b2bb417ea6d6648e7bc840430d312dfa52a2ea8fd',
                                 '1794dde1b8be8bc8f29e3a330c8eeea2a6e5517253df36eb7e0c85a272f4884c',
                                 '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',
                                 '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
@@ -2846,72 +2844,27 @@ def _reseal_environment_without_finder_metadata(source, data, profile, manifest,
     return True
 
 
-def _require_assembly_space(path, required, phase):
-    """Check the filesystem that will actually receive the assembly bytes."""
-    free = shutil.disk_usage(path).free
-    print(f'Guest environment storage ({phase}): {free:,} bytes available; '
-          f'{required:,} bytes required at {path}', flush=True)
-    if free < required:
-        raise RuntimeError(f'Insufficient filesystem space for {phase} at {path}: '
-                           f'{free:,} available bytes, {required:,} required bytes. '
-                           'Free space or expand the Setup-owned guest disk before Build.')
-
-
-def _wheel_install_budget(job):
-    """Estimate peak install storage from actual offline wheel ZIP inventories."""
-    compressed = expanded = largest = members = 0
-    for name in job['manifest']['wheels']:
-        if Path(name).name != name or not name.endswith('.whl'):
-            raise RuntimeError('Unsafe wheel name: ' + name)
-        path = Path(job['wheelhouse']) / name
-        compressed += path.stat().st_size
-        with zipfile.ZipFile(path) as archive:
-            entries = archive.infolist()
-            size = sum(entry.file_size for entry in entries)
-            members += len(entries)
-        expanded += size
-        largest = max(largest, size)
-    # One compressed wheelhouse, installed files, largest wheel's transient
-    # unpack, per-file allocation slack and a small pip/native-library reserve.
-    return compressed + expanded + largest + members * 4096 + 512 * 1024**2
-
-
-def _discard_legacy_guest_archives(native_root):
-    """Remove only completed, redundant v1 assembly ZIPs from this owned cache.
-
-    Canonical Build/Stage archives reside on the host. Never remove an active
-    assembly directory, Wine state, or any unrecognized files.
-    """
-    for cache in sorted(native_root.iterdir()):
-        if (len(cache.name) != 32 or any(c not in '0123456789abcdef' for c in cache.name)
-                or cache.is_symlink() or not cache.is_dir()):
-            continue
-        sealed = cache / 'candidate.zip'
-        entries = list(cache.iterdir())
-        if not entries:
-            cache.rmdir()
-        elif entries == [sealed] and sealed.is_file() and not sealed.is_symlink():
-            size = sealed.stat().st_size
-            sealed.unlink()
-            cache.rmdir()
-            print(f'Released redundant guest assembly archive: {cache} ({size:,} bytes)', flush=True)
-
-
 def _assemble_environment_in_guest(job, native_root, producer):
-    """Install and seal in guest-native scratch; retain only the host candidate."""
-    import fcntl
+    """Run under the managed guest's Python, not on the macOS bind mount.
+
+    The only large transfer out is the ZIP. A completed candidate is retained
+    for a retry of the host transfer; disposable assembly attempts are removed.
+    The host independently verifies the candidate before committing it.
+    """
     system = job['system']
     manifest = job['manifest']
-    if native_root.is_symlink():
-        raise RuntimeError('Linked guest assembly root: ' + str(native_root))
-    native_root.mkdir(parents=True, exist_ok=True)
-    # Linux guest for both Linux and Wine. Lock the owned directory itself;
-    # never compete for the same disk with another environment assembly.
-    lock_fd = os.open(native_root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _discard_legacy_guest_archives(native_root)
-        with tempfile.TemporaryDirectory(prefix='assemble-', dir=native_root) as temporary_root:
+    key = job['key']
+    cache = native_root / key
+    cache.mkdir(parents=True, exist_ok=True)
+    sealed = cache / 'candidate.zip'
+    if sealed.is_symlink():
+        raise RuntimeError('Linked guest candidate')
+    if sealed.is_file() and job.get('reuse', True):
+        print('Reusing guest-native sealed candidate: ' + str(sealed), flush=True)
+    else:
+        if sealed.exists():
+            sealed.unlink()
+        with tempfile.TemporaryDirectory(prefix='a-', dir=cache) as temporary_root:
             scratch = Path(temporary_root)
             print('Guest-native environment assembly: ' + str(scratch), flush=True)
             python = scratch / 'python'
@@ -2919,7 +2872,6 @@ def _assemble_environment_in_guest(job, native_root, producer):
             source = Path(job['interpreter'])
             if _runtime_digest(source) != manifest['inputs']['source_sha256']:
                 raise RuntimeError('Guest interpreter input SHA mismatch')
-            _require_assembly_space(scratch, 1024**3, 'portable interpreter extraction')
             api['_extract_portable'](source, python)
             exe = api['_binary'](python, system)
             if system != 'win' and not exe.is_file():
@@ -2928,8 +2880,6 @@ def _assemble_environment_in_guest(job, native_root, producer):
                 raise RuntimeError('Target Python executable missing: ' + str(exe))
             # Copy each verified wheel once rather than allowing pip/Wine random
             # reads and metadata lookups across VirtioFS for every installed file.
-            _require_assembly_space(scratch, _wheel_install_budget(job),
-                                    'offline wheel installation')
             wheels = scratch / 'wheels'
             wheels.mkdir()
             for name, digest in manifest['wheels'].items():
@@ -2955,9 +2905,6 @@ def _assemble_environment_in_guest(job, native_root, producer):
                 command = prefix + ['-B', '-I', '-m', *args]
                 print('Guest install: ' + ' '.join(command), flush=True)
                 subprocess.run(command, cwd=scratch, env=env, check=True)
-            # The wheel copies and pip temporary files are no longer needed.
-            shutil.rmtree(wheels)
-            shutil.rmtree(temporary)
             if job.get('windows_cairo'):
                 _install_windows_cairo(Path(job['windows_cairo']), python, manifest['native_windows_cairo'])
             if job.get('cairo'):
@@ -2968,21 +2915,14 @@ def _assemble_environment_in_guest(job, native_root, producer):
                 launcher.write_bytes(bytes.fromhex(job['launcher_hex']))
                 launcher.chmod(0o755)
             pending = scratch / 'candidate.zip'
-            files = [p for p in python.rglob('*') if p.is_file()]
-            size = sum(p.stat().st_size for p in files)
-            # Conservative ZIP upper estimate: allow for incompressible members,
-            # directory headers, manifest, and filesystem allocation overhead.
-            seal_bytes = size + size // 20 + len(files) * 2048 + 64 * 1024**2
-            _require_assembly_space(scratch, seal_bytes, 'environment ZIP sealing')
             print('Sealing guest-native environment: ' + str(pending), flush=True)
             _seal_environment_archive(scratch, pending, manifest)
-            destination = Path(job['destination'])
-            _require_assembly_space(destination.parent, pending.stat().st_size, 'host candidate transfer')
-            # Host independently verifies the scratch archive before commit.
-            shutil.copyfile(pending, destination)
-            print('Transferred sealed guest-native archive: ' + str(destination), flush=True)
-    finally:
-        os.close(lock_fd)
+            pending.replace(sealed)
+    destination = Path(job['destination'])
+    # A failed copy never becomes the canonical output. Host verifies every
+    # member against the manifest before replacing the existing Build ZIP.
+    shutil.copyfile(sealed, destination)
+    print('Transferred sealed guest-native archive: ' + str(destination), flush=True)
 
 
 def _build_foreign_environment(cross, target, work, data, profile, scratch, output, report):
@@ -3005,11 +2945,12 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
         manifest['outstanding'].append('native target entrypoint acceptance and console-script relocation')
         job.update(cairo=cross.path(native_work / 'native-cairo'), entrypoint=_LINUX_ENV_ENTRYPOINT,
                    launcher_hex=_LINUX_ENV_LAUNCHER.hex())
+    # Key only exact assembly inputs/recipe, not the transient host output path.
+    job['key'] = hashlib.sha256(json.dumps({'manifest': manifest, 'recipe': 'guest-native-v1'},
+                                         sort_keys=True).encode()).hexdigest()[:32]
     code = ('import hashlib,json,os,runpy,shutil,subprocess,sys,tempfile,time,zipfile\n'
             'from pathlib import Path\n' + '\n'.join(inspect.getsource(fn) for fn in
-            (_runtime_digest, _seal_environment_archive, _install_windows_cairo,
-             _require_assembly_space, _wheel_install_budget, _discard_legacy_guest_archives,
-             _assemble_environment_in_guest)) +
+            (_runtime_digest, _seal_environment_archive, _install_windows_cairo, _assemble_environment_in_guest)) +
             '\n_assemble_environment_in_guest(json.loads(Path(sys.argv[1]).read_text()), '
             'Path("/cinterwine/home/ServerEnvironments"), Path(sys.argv[1]).with_name("portable_python.py"))\n')
     producer = scratch / 'portable_python.py'
@@ -3018,18 +2959,29 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
     script = scratch / 'native-assembly.py'
     script.write_text(code, encoding='utf-8')
     candidate = scratch / output.name
-    config.write_text(json.dumps(job), encoding='utf-8')
-    # The explicit wine argument lets the existing runner mount and set up
-    # Wine's prefix even though the outer process is Linux Python.
-    command = ['python3', '-B', '-u', cross.path(script), cross.path(config), 'wine' if system == 'win' else 'linux']
-    report(f'[Cinter build] {system}/{profile}: installing and sealing on the guest-native filesystem')
-    result = cross.execute(command, cwd=scratch, timeout=14400, network=False, native_workspace=True,
-                           stream_output=True, diagnostic_log=work / (profile + '-install.log'))
-    if result.returncode:
-        raise RuntimeError(f'{profile} guest assembly failed ({result.returncode}): {result.stdout[-2000:]}')
-    _verify_environment_archive(candidate, data, profile)
-    candidate.replace(output)
-    report(f'[Cinter build] Python environment candidate: {output} ({output.stat().st_size:,} bytes)')
+    for reuse in (True, False):
+        job['reuse'] = reuse
+        config.write_text(json.dumps(job), encoding='utf-8')
+        # The explicit wine argument lets the existing runner mount and set
+        # up Wine's prefix even though the outer process is Linux Python.
+        command = ['python3', '-B', '-u', cross.path(script), cross.path(config), 'wine' if system == 'win' else 'linux']
+        report(f'[Cinter build] {system}/{profile}: installing and sealing on the guest-native filesystem')
+        result = cross.execute(command, cwd=scratch, timeout=14400, network=False, native_workspace=True,
+                               stream_output=True, diagnostic_log=work / (profile + '-install.log'))
+        if result.returncode:
+            raise RuntimeError(f'{profile} guest assembly failed ({result.returncode}): {result.stdout[-2000:]}')
+        try:
+            _verify_environment_archive(candidate, data, profile)
+        except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
+            if not reuse or 'Reusing guest-native sealed candidate:' not in (result.stdout or ''):
+                raise
+            if candidate.exists():
+                candidate.unlink()
+            report(f'[Cinter build] Guest candidate rejected ({exc}); rebuilding once')
+            continue
+        candidate.replace(output)
+        report(f'[Cinter build] Python environment candidate: {output} ({output.stat().st_size:,} bytes)')
+        return
 
 
 def _extract_environment_python(api, archive, destination, report):
@@ -3370,7 +3322,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data, *, requi
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '924709dceece1f1381c42b6b2bb417ea6d6648e7bc840430d312dfa52a2ea8fd', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
                                 '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):

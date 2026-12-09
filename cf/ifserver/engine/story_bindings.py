@@ -177,6 +177,12 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
     for name in OVERLAYS:
         rel = prefix+name+'.json'
         value, error = _read(project, rel, buffers) if project else (None, 'no Story project selected')
+        if not error and name in ('people', 'places', 'things'):
+            from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+            try:
+                value = resolve_catalog(authored_root(project), name, value)
+            except (OSError, ValueError) as exc:
+                error = str(exc)
         data[name] = (value, error)
         if error and error != 'missing' and project:
             result['overlay_errors'].append({'file':rel,'error':error})

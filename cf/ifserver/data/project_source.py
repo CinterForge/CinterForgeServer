@@ -363,6 +363,9 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
             raise PermissionError('Catalog escapes project')
         try:
             payload = json.loads(catalog.read_text(encoding='utf-8'))
+            if catalog.stem == name:
+                from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+                payload = resolve_catalog(authored_root(project), name, payload)
             if isinstance(payload, dict) and isinstance(payload.get('records'), dict):
                 # Retain the original record IDs as opaque overlay references.
                 payload = list(payload['records'].values())

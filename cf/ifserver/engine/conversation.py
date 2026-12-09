@@ -133,6 +133,9 @@ def story_dialogue_context(project, semantic, profile):
         if len(names) > 1:
             raise ValueError('Ambiguous dialogue catalog: ' + group)
         raw = read(names[0] + '.json', []) if names else []
+        if names and names[0] == group:
+            from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+            raw = resolve_catalog(data, group, raw)
         if isinstance(raw, dict):
             raw = list(raw.get('records', {}).values())
         if not isinstance(raw, list):

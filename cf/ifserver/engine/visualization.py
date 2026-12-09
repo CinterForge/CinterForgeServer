@@ -4022,6 +4022,9 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
         if len(files) > 1:
             raise ValueError(f'Ambiguous website catalog: {name}')
         catalog = json.loads(read(files[0])) if files else []
+        if files and files[0].stem == name:
+            from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+            catalog = resolve_catalog(data, name, catalog)
         if isinstance(catalog, dict) and isinstance(catalog.get('records'), dict):
             catalog = list(catalog['records'].values())
         if not isinstance(catalog, list):
@@ -4094,7 +4097,7 @@ window.addEventListener('hashchange',display);display();})();</script>"""
 
 
 def build_source_story_site(project: Path, semantic: dict[str, Any], profile: dict[str, Any],
-                            *, assets_root: Path | None = None) -> dict[str, Any]:
+                            *, assets_root: Path | None = None, preview_output: Path | None = None) -> dict[str, Any]:
     """Generate the portable public presentation from the verified Build model.
 
     The caller verifies the sealed semantic candidate. This is a separate
@@ -4119,12 +4122,17 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
         raise PermissionError('Website configuration escapes authored Data')
     config = json.loads(config_path.read_text('utf-8')) if config_path.is_file() else {}
     labels = {key: config.get('labels', {}).get(key, key.title()) for key in ('people', 'places', 'things')}
-    visible = [key for key in labels if config.get('visibility', {}).get(key, True)]
+    visible = [key for key in labels if preview_output is not None or config.get('visibility', {}).get(key, True)]
     title = str(config.get('title') or semantic['metadata'].get('title') or project.name)
     home = config.get('home', {})
     description = str(home.get('description') or semantic['metadata'].get('description') or '')
     diagnostics: list[dict[str, str]] = []
-    output = project / 'Site'
+    output = Path(preview_output).absolute() if preview_output is not None else project / 'Site'
+    if preview_output is not None:
+        # Private authoring render: never replace the published product.
+        if output.name != 'Site' or output.resolve().is_relative_to(project) or any(p.is_symlink() for p in (output, *output.parents)):
+            raise PermissionError('Unsafe private Site preview destination')
+        output.parent.mkdir(parents=True, exist_ok=True)
     if output.is_symlink():
         raise PermissionError('Site output cannot be a symbolic link')
     if output.exists() and not output.is_dir():
@@ -4178,7 +4186,10 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
             return identity
         return 'id-' + hashlib.sha256(identity.encode()).hexdigest()[:24]
 
-    with site_build_workspace(project) as scratch:
+    from tempfile import TemporaryDirectory
+    scratch_context = (TemporaryDirectory(prefix="Site-preview-", dir=output.parent)
+                       if preview_output is not None else site_build_workspace(project))
+    with scratch_context as scratch:
         site = Path(scratch) / 'Site'
         site.mkdir()
         def write(name: str, value: str) -> None:
@@ -4218,6 +4229,9 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
             if catalogs and not safe_file(catalogs[0], data):
                 raise PermissionError(f'Website catalog escapes Data: {group}')
             raw = json.loads(catalogs[0].read_text('utf-8')) if catalogs else []
+            if catalogs and catalogs[0].stem == group:
+                from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
+                raw = resolve_catalog(data, group, raw)
             if isinstance(raw, dict):
                 raw = list(raw.get('records', {}).values())
             records = {}
@@ -4256,7 +4270,9 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
                     diagnostics.append({'category': group, 'id': identity, 'issue': 'Authored catalog ID has no stable semantic binding'})
             result = []
             for identity, item, name, detail in entries:
-                art = artwork.get(identity, {})
+                if identity in artwork and 'item_artwork' in item:
+                    raise ValueError('Duplicate Story item artwork: '+identity)
+                art = item.get('item_artwork', artwork.get(identity, {}))
                 refs = [item.get('portrait'), item.get('image'), item.get('thumbnail'), art.get('texture')]
                 for asset in (item.get('assets') or []):
                     if isinstance(asset, dict):
@@ -4739,6 +4755,33 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
         if cards_enabled and config['cards'].get('completion_reward'):
             landing += ['    <h2>Story Card</h2>', '    <p>Unlocked by winning the story.</p>',
                         entity_card('story', title, logo, 0, completion=True)]
+        world_path = data / 'world.json'
+        if world_path.is_file():
+            if not safe_file(world_path, data):
+                raise PermissionError('Unsafe world.json')
+            world = json.loads(world_path.read_text('utf-8-sig'))
+            if not isinstance(world, dict):
+                raise ValueError('world.json must be an object')
+            def world_label(key):
+                return key.replace('_', ' ').replace('-', ' ').capitalize()
+            def world_value(value):
+                if isinstance(value, dict):
+                    return '<dl>' + ''.join('<dt>' + html(world_label(k)) + '</dt><dd>' + world_value(v) + '</dd>' for k,v in value.items()) + '</dl>'
+                if isinstance(value, list):
+                    return '<ul>' + ''.join('<li>' + world_value(v) + '</li>' for v in value) + '</ul>'
+                if isinstance(value, bool):
+                    return 'Yes' if value else 'No'
+                return html(value)
+            currency = world.get('currency')
+            if isinstance(currency, dict):
+                coin = copy_image(currency.get('icon'))
+                landing.append('    <h2>Currency</h2>')
+                if coin:
+                    landing.append(f'    <img src="{html(coin)}" alt="{html(currency.get("name", "Currency"))}" width="48" height="48">')
+                landing.append(world_value({k:v for k,v in currency.items() if k != 'icon'}))
+            settings = {k:v for k,v in world.items() if k not in ('schema', 'story_id', 'source', 'coordinate_convention') and not (k == 'currency' and isinstance(currency, dict))}
+            if settings:
+                landing.extend(['    <h2>World</h2>', world_value(settings)])
         page('index.html', home.get('heading') or title, landing)
         page('play.html', 'Play Game', ['    <p data-game-pending>Game will be available after the playable pack is built.</p>'])
         index = {key: {r['id']: r for r in rows[key]} for key in rows}
@@ -4770,7 +4813,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
                     body.append(f'    <p><img src="../{row["inventory_icon"]}" width="64" height="64" alt="Minecraft item artwork"> Minecraft item</p>')
                 if has_models and row['model']:
                     body.append(f'    <p><a href="../models.html?item={quote(row["model"], safe="")}">View Java model</a></p>')
-                if group == 'people' and row['id'] != profile.get('player') and any(
+                if preview_output is None and group == 'people' and row['id'] != profile.get('player') and any(
                         e.get('key') == row['id'] and e.get('category') == 'person' for e in semantic['entities']):
                     body += [f'    <section class="talk-panel" data-talk-character="{html(row["id"])}" data-talk-name="{html(row["name"])}">',
                              '      <h2>Conversation</h2>',
@@ -4962,6 +5005,6 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
             if backup.exists():
                 backup.rename(output)
             raise
-    return {'path': str(output), 'counts': {key: len(rows[key]) for key in visible},
+    return {'path': str(output), **({'pages': {key: {r['id']: r['page'] for r in rows[key]} for key in visible}} if preview_output is not None else {}), 'counts': {key: len(rows[key]) for key in visible},
             'logical_map_nodes': len(map_nodes), 'physical_map_anchors': len(placed), 'portfolio_photos': len(photos),
             'java_catalog_entries': len(model_rows), 'java_model_bindings': sum(bool(row['model']) for row in model_rows), 'diagnostics': len(diagnostics)}

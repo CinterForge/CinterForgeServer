@@ -587,6 +587,8 @@ def _payload(system,arch):
     # Reuse the same headless host on all targets, including native macOS.
     yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_runtime.py',SERVER/'cf/runtime/if_runtime.py'
     yield IF_PREFIX+'CinterForgeServer/cf/runtime/if_titles.json',SERVER/'ServerSDK/Common/InteractiveFiction/if_titles.json'
+    entity_catalog = 'ServerSDK/Common/InteractiveFiction/StoryEntities.py'
+    yield IF_PREFIX+'CinterForgeServer/'+entity_catalog, SERVER/entity_catalog
     from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
     for name,path in glulxe.verify_local_runtime(root()/'Glulxe/Runtime'/glulxe.VERSION).items():
         yield IF_PREFIX+'Tools/Glulxe/'+name,path
@@ -657,6 +659,9 @@ def validate_environment(manifest,system,arch):
     required += _required_player_files()
     required += ('CinterForgeServer/cf/runtime/if_runtime.py',
                  'CinterForgeServer/cf/runtime/if_titles.json',
+                 'CinterForgeServer/cf/io/CinterMarkdownPDF.py',
+                 'CinterForgeServer/cf/io/CinterChromium.py',
+                 'CinterForgeServer/ServerSDK/Common/InteractiveFiction/StoryEntities.py',
                  'CinterForgeServer/cf/ifserver/engine/conversation.py',
                  'CinterForgeServer/cf/ifserver/engine/story_session.py',
                  'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive',
