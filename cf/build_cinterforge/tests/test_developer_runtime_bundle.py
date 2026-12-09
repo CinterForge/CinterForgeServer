@@ -1610,7 +1610,7 @@ def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, m
 
 
 @pytest.mark.parametrize('system', ['linux', 'win'])
-def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monkeypatch, system):
+def test_guest_native_assembly_seals_and_releases_offline_candidate(tmp_path, monkeypatch, system):
     """Real safe extraction/sealing and offline job contract; interpreter/pip fixture."""
     import io
     import contextlib
@@ -1624,7 +1624,9 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
         archive.addfile(info, io.BytesIO(payload))
     work = tmp_path / 'shared'; work.mkdir()
     wheelhouse = work / 'RuntimeEnv'; wheelhouse.mkdir()
-    wheel = wheelhouse / 'example-1.0-py3-none-any.whl'; wheel.write_bytes(b'fixture wheel')
+    wheel = wheelhouse / 'example-1.0-py3-none-any.whl'
+    with d.zipfile.ZipFile(wheel, 'w') as archive:
+        archive.writestr('example.py', 'fixture wheel')
     data = {'inputs': {'platform': system, 'arch': 'x64', 'source_sha256': d._runtime_digest(source)},
             'wheels': {'RuntimeEnv': {wheel.name: d._runtime_digest(wheel)}}}
     if system == 'linux':
@@ -1635,6 +1637,10 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
     else:
         data['native_windows_cairo'] = _windows_cairo_fixture(work)
     native_root = tmp_path / 'vm'; native_root.mkdir()
+    legacy = native_root / ('a' * 32); legacy.mkdir()
+    (legacy / 'candidate.zip').write_bytes(b'redundant guest archive')
+    unrelated = native_root / 'unrelated'; unrelated.mkdir()
+    (unrelated / 'candidate.zip').write_bytes(b'not an owned cache')
     installs = []
     def process(command, *, cwd, env, check):
         assert cwd.is_relative_to(native_root)
@@ -1660,7 +1666,7 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
             assert command[-1] == ('wine' if system == 'win' else 'linux')
             compile(Path(command[-3]).read_text(), command[-3], 'exec')
             job = json.loads(Path(command[-2]).read_text())
-            executions.append(job['reuse'])
+            executions.append(job['system'])
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 d._assemble_environment_in_guest(job, native_root, producer)
@@ -1679,16 +1685,18 @@ def test_guest_native_assembly_seals_and_reuses_offline_candidate(tmp_path, monk
             assert result['native_windows_cairo'] == data['native_windows_cairo']
             assert 'python/libcairo-2.dll' in result['files']
         assert not (scratch / 'python').exists()
-    assert len(installs) == 2 and executions == [True, True]
-    sealed = next(native_root.glob('*/candidate.zip'))
-    sealed.write_bytes(b'corrupt retained candidate')
-    scratch = work / 'assemble-repair'; scratch.mkdir()
-    d._build_foreign_environment(Cross(), {'path': source}, work, data, 'RuntimeEnv', scratch, output, messages.append)
-    assert len(installs) == 4 and executions[-2:] == [True, False]
-    assert not (scratch / 'RuntimeEnv.zip-rejected').exists()
-    assert not list(native_root.glob('*/rejected-*.zip'))
-    assert not list(native_root.glob('*/a-*'))
-    d._verify_environment_archive(output, data, 'RuntimeEnv')
+    assert len(installs) == 4 and executions == [system, system]
+    assert not legacy.exists()
+    assert list(native_root.iterdir()) == [unrelated]
+    assert (unrelated / 'candidate.zip').read_bytes() == b'not an owned cache'
+    original = d._runtime_digest(output)
+    scratch = work / 'assemble-low-space'; scratch.mkdir()
+    monkeypatch.setattr(d.shutil, 'disk_usage', lambda path: SimpleNamespace(free=0))
+    with pytest.raises(RuntimeError, match='Insufficient filesystem space'):
+        d._build_foreign_environment(Cross(), {'path': source}, work, data, 'RuntimeEnv', scratch, output, messages.append)
+    assert len(installs) == 4 and executions == [system, system, system]
+    assert list(native_root.iterdir()) == [unrelated]
+    assert d._runtime_digest(output) == original
 
 
 def test_cross_runner_mounts_existing_native_volume_without_wine_for_linux(tmp_path, monkeypatch):
