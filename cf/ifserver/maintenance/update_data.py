@@ -29,6 +29,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -1317,6 +1318,44 @@ def validate_glulx(path: Path) -> dict[str, Any]:
             "checksum_ok": True, "test": "glulx-structural-v1"}
 
 
+def _inform7_report_signature(path: Path) -> tuple[int, int, int] | None:
+    """Distinguish this compiler run's report from a previous build's report."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+class _Inform7ProblemReport(HTMLParser):
+    """Render Inform's HTML problem report as readable console diagnostics."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.ignored = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"head", "script", "style"}:
+            self.ignored += 1
+        elif not self.ignored and tag in {"p", "div", "li", "br", "tr", "h1", "h2", "h3", "h4", "pre"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"head", "script", "style"} and self.ignored:
+            self.ignored -= 1
+        elif not self.ignored and tag in {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "pre"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.ignored:
+            self.parts.append(data)
+
+    def text(self) -> str:
+        return "\n".join(line for raw in "".join(self.parts).splitlines()
+                         if (line := " ".join(raw.split())))
+
+
 def _translate_inform7_official(source_root: Path, project: Path, install: dict[str, Path], *, glulx: bool, release: bool) -> None:
     """Shared official translator invocation; no Inform 6 executable generation."""
     (project / "Build").mkdir(parents=True, exist_ok=True)
@@ -1325,10 +1364,40 @@ def _translate_inform7_official(source_root: Path, project: Path, install: dict[
     if release:
         command.append("-release")
     log("compile Inform 7 translator: " + " ".join(shlex.quote(part) for part in command))
+    report = project / "Build" / "Problems.html"
+    previous_report = _inform7_report_signature(report)
     try:
-        run_process(command, cwd=str(project if release else source_root), check=True)
+        completed = run_process(command, cwd=str(project if release else source_root),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                encoding="utf-8", errors="replace", check=True)
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Official Inform translator failed for {project}") from exc
+        diagnostics = []
+        if exc.stdout and exc.stdout.strip():
+            diagnostics.append("Inform 7 console output:\n" + exc.stdout.rstrip())
+        else:
+            diagnostics.append("Inform 7 produced no console output.")
+        try:
+            current_report = _inform7_report_signature(report)
+            if current_report is not None and current_report != previous_report:
+                parser = _Inform7ProblemReport()
+                parser.feed(report.read_text(encoding="utf-8", errors="replace"))
+                parser.close()
+                problem_text = parser.text()
+                diagnostics.append("Inform 7 Build/Problems.html:\n" +
+                                   (problem_text or "Problem report contains no readable text."))
+            else:
+                diagnostics.append("Inform 7 produced no new Build/Problems.html.")
+        except OSError as report_error:
+            diagnostics.append(f"Cannot read Inform 7 problem report {report}: {report_error}")
+        message = (f"Official Inform translator exited {exc.returncode} for {project}\n" +
+                   "\n".join(diagnostics))
+        # Read and report diagnostics while the temporary project still exists.
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        log(message.encode(encoding, errors="backslashreplace").decode(encoding))
+        raise RuntimeError(message) from exc
+    if completed.stdout and completed.stdout.strip():
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        log(completed.stdout.rstrip().encode(encoding, errors="backslashreplace").decode(encoding))
     if not (project / "Build" / "auto.inf").is_file():
         raise RuntimeError(f"Official Inform translator produced no Build/auto.inf for {project}")
 
