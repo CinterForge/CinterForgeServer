@@ -4,7 +4,9 @@ Minecraft server acquisition and hosting policy belong to CraftMaster.
 """
 
 LAN_RELAY_C = r'''#include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -12,6 +14,7 @@ LAN_RELAY_C = r'''#include <arpa/inet.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t running = 1;
@@ -38,10 +41,127 @@ static void *udp_main(void *opaque){
     int port=((struct udp_arg*)opaque)->port;int fd=socket(AF_INET,SOCK_DGRAM,0),one=1;if(fd<0){running=0;return NULL;}setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&one,sizeof one);struct sockaddr_in bind_addr={0};bind_addr.sin_family=AF_INET;bind_addr.sin_port=htons((uint16_t)port);bind_addr.sin_addr.s_addr=htonl(INADDR_ANY);if(bind(fd,(struct sockaddr*)&bind_addr,sizeof bind_addr)!=0){perror("CINTER_BDS_LAN_RELAY udp bind");close(fd);running=0;return NULL;}struct sockaddr_in guest={0};guest.sin_family=AF_INET;guest.sin_port=htons((uint16_t)port);inet_pton(AF_INET,guest_ip,&guest.sin_addr);struct sockaddr_in client={0};socklen_t client_len=sizeof client;int have_client=0;fprintf(stderr,"CINTER_BDS_LAN_RELAY_UDP_READY port=%d guest=%s\n",port,guest_ip);fflush(stderr);char buf[65536];
     while(running){struct timeval tv={1,0};fd_set r;FD_ZERO(&r);FD_SET(fd,&r);if(select(fd+1,&r,NULL,NULL,&tv)<=0)continue;struct sockaddr_in src={0};socklen_t slen=sizeof src;ssize_t n=recvfrom(fd,buf,sizeof buf,0,(struct sockaddr*)&src,&slen);if(n<=0)continue;if(src.sin_addr.s_addr==guest.sin_addr.s_addr){if(have_client)sendto(fd,buf,(size_t)n,0,(struct sockaddr*)&client,client_len);}else{if(!have_client){char addr[INET_ADDRSTRLEN]={0};inet_ntop(AF_INET,&src.sin_addr,addr,sizeof addr);fprintf(stderr,"CINTER_BDS_LAN_RELAY_UDP_CLIENT client=%s:%u port=%d\n",addr,(unsigned)ntohs(src.sin_port),port);fflush(stderr);}client=src;client_len=slen;have_client=1;sendto(fd,buf,(size_t)n,0,(struct sockaddr*)&guest,sizeof guest);}}close(fd);return NULL;
 }
-static void *discovery_main(void *opaque){
-    (void)opaque;int port=7551;int fd=socket(AF_INET,SOCK_DGRAM,0),one=1;if(fd<0){running=0;return NULL;}setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one);setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&one,sizeof one);struct sockaddr_in bind_addr={0};bind_addr.sin_family=AF_INET;bind_addr.sin_port=htons((uint16_t)port);bind_addr.sin_addr.s_addr=htonl(INADDR_ANY);if(bind(fd,(struct sockaddr*)&bind_addr,sizeof bind_addr)!=0){perror("CINTER_BDS_LAN_DISCOVERY bind");close(fd);running=0;return NULL;}struct sockaddr_in guest={0};guest.sin_family=AF_INET;guest.sin_port=htons((uint16_t)port);inet_pton(AF_INET,guest_ip,&guest.sin_addr);struct sockaddr_in broadcast={0};broadcast.sin_family=AF_INET;broadcast.sin_port=htons((uint16_t)port);broadcast.sin_addr.s_addr=htonl(INADDR_BROADCAST);fprintf(stderr,"CINTER_BDS_LAN_DISCOVERY_READY port=7551 guest=%s\n",guest_ip);fflush(stderr);char buf[65536];int reported_client=0;
-    while(running){struct timeval tv={1,0};fd_set r;FD_ZERO(&r);FD_SET(fd,&r);if(select(fd+1,&r,NULL,NULL,&tv)<=0)continue;struct sockaddr_in src={0};socklen_t slen=sizeof src;ssize_t n=recvfrom(fd,buf,sizeof buf,0,(struct sockaddr*)&src,&slen);if(n<=0)continue;char src_ip[INET_ADDRSTRLEN]={0};inet_ntop(AF_INET,&src.sin_addr,src_ip,sizeof src_ip);if(src.sin_addr.s_addr==guest.sin_addr.s_addr){if(sendto(fd,buf,(size_t)n,0,(struct sockaddr*)&broadcast,sizeof broadcast)<0)perror("CINTER_BDS_LAN_DISCOVERY broadcast sendto");}else if(strcmp(src_ip,host_ip)==0){/* Loopback broadcast; do not flood the interactive console. */}else{if(!reported_client){fprintf(stderr,"CINTER_BDS_LAN_DISCOVERY_CLIENT client=%s:%u\n",src_ip,(unsigned)ntohs(src.sin_port));fflush(stderr);reported_client=1;}if(sendto(fd,buf,(size_t)n,0,(struct sockaddr*)&guest,sizeof guest)<0)perror("CINTER_BDS_LAN_DISCOVERY guest sendto");}}
-    close(fd);return NULL;
+/* NetherNet uses the same UDP port for discovery AND unicast signaling.
+ * Give each LAN endpoint its own connected guest-side socket, so BDS can
+ * keep distinct peer addresses and replies go only to the originating peer.
+ * The encrypted/authenticated payload is opaque; never rewrite it.
+ * Idle associations expire after two minutes (the NetherNet peer table
+ * expires after one minute). Active signaling refreshes the association.
+ */
+#define DISCOVERY_PEERS 128
+#define DISCOVERY_IDLE_SECONDS 120
+struct discovery_peer {
+    int fd;
+    struct sockaddr_in client;
+    time_t last_active;
+};
+static time_t discovery_now(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return (time_t)-1;
+    return ts.tv_sec;
+}
+static void discovery_close(struct discovery_peer *peer) {
+    if (peer->fd >= 0) close(peer->fd);
+    peer->fd = -1;
+}
+static void *discovery_main(void *opaque) {
+    (void)opaque;
+    const int port = 7551;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0), one = 1;
+    if (fd < 0) { perror("CINTER_BDS_LAN_DISCOVERY socket"); running = 0; return NULL; }
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in bind_addr = {0}, guest = {0};
+    bind_addr.sin_family = AF_INET;
+    bind_addr.sin_port = htons(port);
+    bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    guest.sin_family = AF_INET;
+    guest.sin_port = htons(port);
+    inet_pton(AF_INET, guest_ip, &guest.sin_addr);
+    if (bind(fd, (struct sockaddr *)&bind_addr, sizeof bind_addr) != 0) {
+        perror("CINTER_BDS_LAN_DISCOVERY bind"); close(fd); running = 0; return NULL;
+    }
+    struct discovery_peer peers[DISCOVERY_PEERS];
+    struct pollfd watches[DISCOVERY_PEERS + 1];
+    for (int i = 0; i < DISCOVERY_PEERS; ++i) peers[i].fd = -1;
+    fprintf(stderr, "CINTER_BDS_LAN_DISCOVERY_READY port=7551 guest=%s mode=per-peer-unicast\n", guest_ip);
+    fflush(stderr);
+    char buf[65536];
+    while (running) {
+        time_t now = discovery_now();
+        if (now == (time_t)-1) { perror("CINTER_BDS_LAN_DISCOVERY clock"); running = 0; break; }
+        watches[0] = (struct pollfd){fd, POLLIN, 0};
+        for (int i = 0; i < DISCOVERY_PEERS; ++i) {
+            if (peers[i].fd >= 0 && now - peers[i].last_active >= DISCOVERY_IDLE_SECONDS)
+                discovery_close(&peers[i]);
+            watches[i + 1] = (struct pollfd){peers[i].fd, POLLIN, 0};
+        }
+        int ready = poll(watches, DISCOVERY_PEERS + 1, 1000);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            perror("CINTER_BDS_LAN_DISCOVERY poll"); running = 0; break;
+        }
+        if (!ready) continue;
+        now = discovery_now();
+        if (now == (time_t)-1) { perror("CINTER_BDS_LAN_DISCOVERY clock"); running = 0; break; }
+        /* Process existing guest replies first: new clients may allocate a slot. */
+        for (int i = 0; i < DISCOVERY_PEERS; ++i) {
+            if (peers[i].fd < 0) continue;
+            if (watches[i + 1].revents & POLLIN) {
+                ssize_t n = recv(peers[i].fd, buf, sizeof buf, 0);
+                if (n < 0) {
+                    perror("CINTER_BDS_LAN_DISCOVERY guest recv");
+                    discovery_close(&peers[i]);
+                } else {
+                    peers[i].last_active = now;
+                    if (sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&peers[i].client,
+                               sizeof peers[i].client) < 0)
+                        perror("CINTER_BDS_LAN_DISCOVERY client sendto");
+                }
+            } else if (watches[i + 1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                /* A disconnected/unreachable peer is not a server-wide error. */
+                fprintf(stderr, "CINTER_BDS_LAN_DISCOVERY peer socket error events=%d\n", watches[i + 1].revents);
+                discovery_close(&peers[i]);
+            }
+        }
+        if (watches[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            fprintf(stderr, "CINTER_BDS_LAN_DISCOVERY listener error events=%d\n", watches[0].revents);
+            running = 0; break;
+        }
+        if (!(watches[0].revents & POLLIN)) continue;
+        struct sockaddr_in src = {0}; socklen_t slen = sizeof src;
+        ssize_t n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&src, &slen);
+        if (n < 0) { perror("CINTER_BDS_LAN_DISCOVERY client recvfrom"); continue; }
+        if (src.sin_addr.s_addr == guest.sin_addr.s_addr) continue;
+        int slot = -1, vacant = -1;
+        for (int i = 0; i < DISCOVERY_PEERS; ++i) {
+            if (peers[i].fd < 0) { if (vacant < 0) vacant = i; continue; }
+            if (peers[i].client.sin_addr.s_addr == src.sin_addr.s_addr &&
+                peers[i].client.sin_port == src.sin_port) { slot = i; break; }
+        }
+        if (slot < 0) {
+            if (vacant < 0) { fprintf(stderr, "CINTER_BDS_LAN_DISCOVERY peer capacity reached\n"); continue; }
+            int peer_fd = socket(AF_INET, SOCK_DGRAM, 0);
+            if (peer_fd < 0) { perror("CINTER_BDS_LAN_DISCOVERY peer socket"); continue; }
+            if (connect(peer_fd, (struct sockaddr *)&guest, sizeof guest) != 0) {
+                perror("CINTER_BDS_LAN_DISCOVERY peer connect"); close(peer_fd); continue;
+            }
+            slot = vacant;
+            peers[slot].fd = peer_fd;
+            peers[slot].client = src;
+            char addr[INET_ADDRSTRLEN] = {0};
+            inet_ntop(AF_INET, &src.sin_addr, addr, sizeof addr);
+            fprintf(stderr, "CINTER_BDS_LAN_DISCOVERY_CLIENT client=%s:%u\n", addr, (unsigned)ntohs(src.sin_port));
+            fflush(stderr);
+        }
+        peers[slot].last_active = now;
+        if (send(peers[slot].fd, buf, (size_t)n, 0) < 0) {
+            perror("CINTER_BDS_LAN_DISCOVERY guest send");
+            discovery_close(&peers[slot]);
+        }
+    }
+    for (int i = 0; i < DISCOVERY_PEERS; ++i) discovery_close(&peers[i]);
+    close(fd);
+    return NULL;
 }
 static int read_guest_ip(const char*path){for(int i=0;i<300&&running;++i){FILE*f=fopen(path,"r");if(f){char line[128]={0};if(fgets(line,sizeof line,f)){line[strcspn(line,"\r\n")]=0;struct in_addr a;if(inet_pton(AF_INET,line,&a)==1){snprintf(guest_ip,sizeof guest_ip,"%s",line);fclose(f);return 0;}}fclose(f);}usleep(100000);}return -1;}
 /* Port configuration is supplied by the existing host launcher, reading the
