@@ -143,34 +143,39 @@ function endFocus(player) {
     focused.delete(player.id);
   }
 }
+function closeFocus(player,record) {
+  try {providerEvent(player.dimension,'close',{player:player.name,screen:record.screen});}
+  finally {endFocus(player);}
+}
 function renewFocus(player,screen) {
-  // Each accepted command renews the watchdog; obsolete timers must not
-  // release the camera while the next input form is active.
-  const token=screenId();focused.set(player.id,token);
-  system.runTimeout(()=>{if(focused.get(player.id)===token) {try {providerEvent(player.dimension,'close',{player:player.name,screen});endFocus(player);}catch(_){} focused.delete(player.id);}},2400);
+  const old=focused.get(player.id);
+  if(!old || old.screen!==screen)return;
+  const record={...old,token:screenId()};focused.set(player.id,record);
+  system.runTimeout(()=>{if(focused.get(player.id)===record)closeFocus(player,record);},2400);
 }
 function focusDisplay(player,display) {
-  if(focused.has(player.id)) {
-    providerEvent(player.dimension,'close',{player:player.name,screen:display.screen});
-    endFocus(player);return;
-  }
+  const previous=focused.get(player.id);
+  if(previous) {closeFocus(player,previous);return;}
   if(!panelOccupied(player.dimension,display)) {
-    player.sendMessage("Terminal frames are not all filled; display interaction is unavailable.");
-    return;
+    player.sendMessage("Terminal frames are not all filled; display interaction is unavailable.");return;
   }
-  renewFocus(player,display.screen);
+  if([...focused.values()].some(v=>v.screen===display.screen)) {
+    player.sendMessage('Terminal is already in use.');return;
+  }
+  // The physical display and chat lease do not change the player's camera or position.
+  focused.set(player.id,display);renewFocus(player,display.screen);
   try {
-    if(Number.isInteger(display.dx) && Number.isInteger(display.dz)) {
-      const xs=display.cells.map(p=>p.x),ys=display.cells.map(p=>p.y),zs=display.cells.map(p=>p.z);
-      const center={x:(Math.min(...xs)+Math.max(...xs))/2+.5,y:(Math.min(...ys)+Math.max(...ys))/2+.5,z:(Math.min(...zs)+Math.max(...zs))/2+.5};
-      const distance=Math.max(1.4,Math.max(display.width,display.height)*.95);
-      player.setDynamicProperty(FOCUS_KEY,player.inputPermissions.isPermissionCategoryEnabled(InputPermissionCategory.Movement));
-      player.inputPermissions.setPermissionCategory(InputPermissionCategory.Movement,false);
-      player.camera.setCamera('minecraft:free',{location:{x:center.x+display.dx*distance,y:center.y,z:center.z+display.dz*distance},facingLocation:center});
-    }
-    providerEvent(player.dimension,'open',{player:player.name,screen:display.screen});
-  } catch(error) {try {endFocus(player);}finally {focused.delete(player.id);} player.sendMessage(String(error.message??error));}
+    providerEvent(player.dimension,'open',{player:player.name,screen:display.screen,...(display.arcade?{arcade:display.arcade}:{})});
+  } catch(error) {endFocus(player);player.sendMessage(String(error.message??error));}
 }
+// Native local observation, not host position polling. Other players can watch.
+system.runInterval(()=>{
+  for(const player of world.getAllPlayers()) {
+    const record=focused.get(player.id);if(!record)continue;
+    const p=player.location;
+    if(player.dimension.id!==record.dimension || !record.cells.some(c=>Math.hypot(p.x-c.x-.5,p.y-c.y-.5,p.z-c.z-.5)<=6))closeFocus(player,record);
+  }
+},10);
 function displays() { return JSON.parse(world.getDynamicProperty(DISPLAY_KEY) ?? '[]'); }
 function saveDisplays(records) { world.setDynamicProperty(DISPLAY_KEY,JSON.stringify(records)); }
 function providerEvent(dim,id,payload) {
@@ -277,6 +282,10 @@ function finishRemoval(id,ok,reason,screen) {
   } catch(error){q.player.sendMessage(String(error.message??error));console.warn('CINTERFORGE_TERMINAL_REMOVE_FAILED:'+String(error));}
 }
 function recoverDisplay(player,dim,display,slot) {
+  if(display.arcade){
+    if(!panelOccupied(dim,display)){player.sendMessage('Arcade screen frame is missing; inspect the cabinet before reopening.');return;}
+    focusDisplay(player,display);return;
+  }
   if([...placements.values()].some(q=>q.player.id===player.id || q.screen===display.screen))return;
   let id;
   try {
@@ -371,7 +380,7 @@ function finishPlacement(id,ok,reason,screen) {
   if(!request) return;
   placements.delete(id);
   const {player,slot,old,rotation,panel,dim}=request;
-  const record={screen:request.screen,dimension:dim.id,cells:panel.cells,dx:panel.dx,dz:panel.dz,width:panel.width,height:panel.height,cleanLabels:true};
+  const record={screen:request.screen,dimension:dim.id,cells:panel.cells,dx:panel.dx,dz:panel.dz,width:panel.width,height:panel.height,cleanLabels:true,...(request.arcade?{arcade:request.arcade}:{})};
   try {
     if(old)player.teleport(old,{dimension:dim,rotation});
     if(!ok) throw new Error(reason || 'Display materialization failed');
@@ -387,7 +396,8 @@ function finishPlacement(id,ok,reason,screen) {
     }
     saveDisplays([...displays().filter(d=>d.screen!==screen),record]);
     finishConvertedTerminal(request.convertedKey);
-    player.sendMessage('CinterForge Terminal installed. Click the screen to enter commands.');
+    if(request.arcade)focusDisplay(player,record);
+    else player.sendMessage('CinterForge Terminal installed. Click the screen to enter commands.');
     console.warn('CINTERFORGE_TERMINAL_PLACEMENT_READY:'+screen);
   } catch(error) {
     // Keep exact locations of provider-created frames for an automatic retry.
@@ -403,6 +413,7 @@ function finishPlacement(id,ok,reason,screen) {
   }
 }
 world.beforeEvents.playerInteractWithBlock.subscribe(event=> {
+  if(event.cancel)return;
   const player=event.player, dim=event.block.dimension, hit=event.block.location;
   const face=String(event.blockFace).toLowerCase();
   const display=displays().find(d=>d.dimension===dim.id && d.cells.some(p=>samePos(p,hit) ||
@@ -471,7 +482,7 @@ world.afterEvents.playerSpawn.subscribe(event=> {
   if(!event.initialSpawn)return;
   try {endFocus(event.player);}catch(error){console.warn('CINTERFORGE_TERMINAL_FOCUS_FAILED:'+String(error));}
   system.runTimeout(()=> {
-    for(const display of displays()) if(!display.pending && display.dimension===event.player.dimension.id && panelOccupied(event.player.dimension,display))
+    for(const display of displays()) if(!display.arcade && !display.pending && display.dimension===event.player.dimension.id && panelOccupied(event.player.dimension,display))
       providerEvent(event.player.dimension,'restore',{screen:display.screen});
   },40);
 });
@@ -479,9 +490,41 @@ world.afterEvents.playerSpawn.subscribe(event=> {
 world.afterEvents.playerLeave.subscribe(event=>focused.delete(event.playerId));
 
 
+// The authored cabinet has one native map tile on its front upper face.
+// Reuse the verified mount transaction; the first mount is an operator action.
+function openStoryArcade(player,row) {
+  const dim=player.dimension;
+  if(dim.id!=='minecraft:overworld'||!Array.isArray(row.position)||row.position.length!==3||!row.position.every(Number.isSafeInteger)||!Object.hasOwn(directions,row.facing)||! /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(row.id))throw new Error('Invalid Arcade screen binding');
+  const [x,y,z]=row.position,[dx,dz]=directions[row.facing];
+  if(dim.getBlock({x,y,z})?.typeId!=='minecraft:lectern'||dim.getBlock({x,y:y+1,z})?.typeId!=='cinter:cinterforge_upper')throw new Error('Arcade cabinet backing is missing');
+  const front={x:x+dx,y:y+1,z:z+dz};
+  const existing=displays().find(d=>d.arcade===row.id&&d.dimension===dim.id&&d.cells.length===1&&samePos(d.cells[0],front)&&d.dx===dx&&d.dz===dz);
+  if(existing){recoverDisplay(player,dim,existing,player.selectedSlotIndex);return;}
+  if([...placements.values()].some(q=>q.player.id===player.id||q.arcade===row.id))throw new Error('Arcade screen mounting already in progress');
+  const panel=anchoredPanel(dim,{x,y:y+1,z},row.facing,1,1);
+  const screen=screenId(),id=screen.slice(7);
+  // MediaPlayer's materialize command discovers the wall from the operator's
+  // feet row and facing, not from our registered panel coordinates. Position
+  // only for this first installation, exactly like converted Terminal mounts.
+  // finishPlacement restores the original position/rotation before focus opens.
+  // Ordinary clicks on the installed Arcade never reposition the player.
+  const old={...player.location},rotation={...player.getRotation()};
+  placements.set(id,{player,old,rotation,panel,dim,screen,consume:false,arcade:row.id});
+  try {
+    const p=panel.cells[0];
+    player.teleport({x:p.x+.5,y:p.y+.05,z:p.z+.5},{dimension:dim,rotation:{x:0,y:panel.yaw}});
+    console.warn('CINTERFORGE_ARCADE_MOUNT_REQUEST:'+JSON.stringify({id,screen,width:panel.width,height:panel.height,origin:p,facing:row.facing}));
+    providerEvent(dim,'place',mountPayload(id,screen,panel,player));
+    system.runTimeout(()=>finishPlacement(id,false,'Timed out waiting for native Arcade screen mounting'),200);
+  } catch(error){finishPlacement(id,false,String(error));}
+}
+
 export function dispatchTerminalEvent(event) {
   if (event.id === TERMINAL || event.id.startsWith('cinter:terminal_')) {
-    if (event.id === 'cinter:terminal_import' && event.sourceType === ScriptEventSource.Server) {
+    if(event.id==='cinter:terminal_arcade_open' && event.sourceType===ScriptEventSource.Server) {
+      try {const r=JSON.parse(event.message),p=world.getAllPlayers().find(p=>p.name===r.player);if(!p)throw new Error('Arcade player left');openStoryArcade(p,r.row);}
+      catch(error){console.error('CINTERFORGE_ARCADE_MOUNT_FAILED:'+String(error));const r=JSON.parse(event.message);world.getAllPlayers().find(p=>p.name===r.player)?.sendMessage(String(error));}
+    } else if (event.id === 'cinter:terminal_import' && event.sourceType === ScriptEventSource.Server) {
       try {const r=JSON.parse(event.message);registerConvertedTerminal(r);console.warn('CINTERFORGE_TERMINAL_IMPORT_READY:'+r.key);}
       catch(error){console.warn('CINTERFORGE_TERMINAL_IMPORT_FAILED:'+String(error));}
     } else if (event.id === 'cinter:terminal_mount_probe' && event.sourceType === ScriptEventSource.Server) {

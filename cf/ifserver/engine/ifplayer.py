@@ -19,6 +19,7 @@ normal CinterForge IF runtime/traversal loopback service, and opens the Photosho
 style HTML viewer in the default browser.
 """
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member, organized_source
 from cf.ifserver.data.project_paths import authored_root
 
 import argparse
@@ -840,6 +841,8 @@ def _initialize_missing_world_data_files(seed_dir: Path, world_data_dir: Path) -
     so use those only as first-write seeds.  Older closures that still expose the
     individual JSON files remain supported as seed input.
     """
+    if organized_source(world_data_dir):
+        return []  # Organized Source/Story contains only authored data.
     world_data_dir.mkdir(parents=True, exist_ok=True)
     seeded: list[str] = []
 
@@ -1341,7 +1344,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
     os.environ["CINTERFORGE_IF_STORY_ALIAS"] = str(alias)
     print(f"[ifplayer-physics] Project WorldData authority alias={alias} path={world_data_dir}", flush=True)
 
-    working_map_shell = world_data_dir / "map_shell.json"
+    working_map_shell = authored_member(world_data_dir, "map_shell.json")
     if working_map_shell.is_file():
         try:
             working_map_shell_payload = json.loads(working_map_shell.read_text(encoding="utf-8"))
@@ -1437,7 +1440,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
         if not isinstance(scene_payload, dict):
             raise RuntimeError(f"{title}: unified scene must be a JSON object: {unified_scene}")
 
-        authored_map_path = world_data_dir / "map.json"
+        authored_map_path = authored_member(world_data_dir, "map.json")
         authored_room_count = 0
         authored_group_count = 0
         if authored_map_path.is_file():
@@ -1650,7 +1653,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
         # browser fetch from generated presentation folders.  This preserves the
         # castle transform, authored floor coordinate system/names/offsets/scales,
         # sectioning, and camera across Story rebuilds.
-        authored_map_shell_path = world_data_dir / "map_shell.json"
+        authored_map_shell_path = authored_member(world_data_dir, "map_shell.json")
         if authored_map_shell_path.is_file():
             authored_map_shell = json.loads(authored_map_shell_path.read_text(encoding="utf-8"))
             if not isinstance(authored_map_shell, dict):
@@ -1763,7 +1766,7 @@ def play(alias: str, *, no_browser: bool = False, serve_only: bool = False, solu
     # Removing that file gives the discovery run no preloaded puzzle answers.
     solution_path = runtime_output_dir / "solutions.json"
     if solutions:
-        authored_solution_path = data_dir(alias) / "solutions.json"
+        authored_solution_path = authored_member(data_dir(alias), "solutions.json")
         if not authored_solution_path.is_file():
             raise RuntimeError(f"No repo-authored solutions for {alias}: {authored_solution_path}")
         solution_payload = json.loads(authored_solution_path.read_text(encoding="utf-8"))
@@ -2146,7 +2149,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
     active_world_data = editable_dir(alias)
     if active_world_data is None:
         raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
-    map_shell_source = active_world_data / "map_shell.json"
+    map_shell_source = authored_member(active_world_data, "map_shell.json")
     if map_shell_source.is_file():
         shutil.copy2(map_shell_source, svg / "map_shell.json")
     else:
@@ -2159,7 +2162,7 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
         encoding="utf-8",
     )
 
-    vocab_source = active_world_data / "vocabulary.json"
+    vocab_source = authored_member(active_world_data, "vocabulary.json")
     vocab_groups = []
     if vocab_source.is_file():
         vocab_data = json.loads(vocab_source.read_text(encoding="utf-8"))
@@ -2902,7 +2905,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     world_root=editable_dir(game)
                     if world_root is not None:
                         for auxiliary_name in ("map", "map_shell"):
-                            auxiliary_path=world_root / f"{auxiliary_name}.json"
+                            auxiliary_path=authored_member(world_root, f"{auxiliary_name}.json")
                             if auxiliary_path.is_file():
                                 auxiliary=json.loads(auxiliary_path.read_text(encoding="utf-8"))
                                 if isinstance(auxiliary,dict):
@@ -3372,7 +3375,7 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
                     if world_root is None:
                         raise RuntimeError("editable world-data root is not configured")
                     world_root.mkdir(parents=True, exist_ok=True)
-                    shell_path = world_root / "map_shell.json"
+                    shell_path = authored_member(world_root, "map_shell.json")
                     if body.get("load") is True:
                         shell = None
                         if shell_path.is_file():
@@ -4194,7 +4197,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         active_world_data = editable_dir(alias)
         if active_world_data is None:
             raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
-        map_shell=active_world_data / "map_shell.json"
+        map_shell=authored_member(active_world_data, "map_shell.json")
         if map_shell.is_file(): shutil.copy2(map_shell, story_stage / "map_shell.json")
         else: (story_stage / "map_shell.json").write_text("{}\n",encoding="utf-8")
         # Terrain is a story-owned static runtime product.  Python may assemble it
@@ -4203,7 +4206,7 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         terrain_rows=terrain_world_payload(alias,story_id,title)
         (story_stage / "terrain.json").write_text(json.dumps({"ok":True,"terrain":terrain_rows},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
         if not (story_stage / "ifplayer_panels.json").is_file(): (story_stage / "ifplayer_panels.json").write_text("{}\n",encoding="utf-8")
-        vocab_source=active_world_data / "vocabulary.json"
+        vocab_source=authored_member(active_world_data, "vocabulary.json")
         vocab_groups=[]
         if vocab_source.is_file():
             vocab_data=json.loads(vocab_source.read_text(encoding="utf-8"))
@@ -4296,14 +4299,14 @@ def play_frobozz(*, no_browser: bool = False, serve_only: bool = False, solution
         active_world_data=editable_dir(alias)
         if active_world_data is None:
             raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
-        map_shell=active_world_data/"map_shell.json"
+        map_shell=authored_member(active_world_data, "map_shell.json")
         if map_shell.is_file(): shutil.copy2(map_shell,dst/"map_shell.json")
         else: (dst/"map_shell.json").write_text("{}\n",encoding="utf-8")
         from cf.ifserver.assets.asset_management import terrain_world_payload
         terrain_rows=terrain_world_payload(alias,story_id,title)
         (dst/"terrain.json").write_text(json.dumps({"ok":True,"terrain":terrain_rows},ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
         if not (dst/"ifplayer_panels.json").is_file(): (dst/"ifplayer_panels.json").write_text("{}\n",encoding="utf-8")
-        vocab_source=active_world_data/"vocabulary.json"
+        vocab_source=authored_member(active_world_data, "vocabulary.json")
         vocab_groups=[]
         if vocab_source.is_file():
             vocab_data=json.loads(vocab_source.read_text(encoding="utf-8")); categories={str(c.get("id","")):str(c.get("name") or c.get("id") or "Vocabulary") for c in vocab_data.get("categories",[]) if isinstance(c,dict)}; grouped={key:[] for key in categories}

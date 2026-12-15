@@ -4,6 +4,7 @@ The Story tree remains intact for CraftMaster and other representations. The
 hosted authoring IFPlayer remains unchanged. No RPG code is loaded by Terminal.
 """
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 from cf.ifserver.data.project_paths import authored_root
 import base64, hashlib, html, json, re, shutil
 from pathlib import Path
@@ -89,7 +90,7 @@ def create_shell(shell, source, product, story, row):
     # The authored project can customize its standalone presentation. Do not
     # edit generated Play/Style: Build replaces that output transactionally.
     project=story.parent.parent if story.name=='Intermediates' and story.parent.name=='Source' else story.parent
-    override=authored_root(project)/'GameTheme/TerminalPlay.css'
+    override=authored_member(authored_root(project), 'GameTheme/TerminalPlay.css')
     if not override.is_file():
         override=project/CSS
     if override.is_file():

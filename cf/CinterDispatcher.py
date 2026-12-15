@@ -25,17 +25,6 @@ from pathlib import Path
 # from pynput import keyboard
 
 from datetime import datetime
-from diffusers import StableDiffusionPipeline
-
-from cf.ai.CinterSpeak import handleTextChatCommand, handleTitleCommand, handleTextThinkCommand
-from cf.ai.CinterSpeak import handleSummarizeCommand
-from cf.ai.CinterSpeak import generate_prompts
-
-from cf.ai.CinterDraw import handleImageWebCommand
-from cf.ai.CinterDraw import handleAIImageRequest
-from cf.ai.CinterDraw import handleCancelRequest
-# from cf.ai.CinterDraw import handleSaveCardCommand
-
 from cf.io.CinterFileIO import handleUCI3DRequest
 from cf.io.CinterFileIO import handleFileRequest
 from cf.io.CinterFileIO import openFolder
@@ -51,12 +40,6 @@ from cf.io.CinterFileIO import cinterforgeDocumentsPath
 from cf.io.CinterFileIO import cinterforgeInstallStorageRootPath
 from cf.io.CinterFileIO import cinterforgeProgressPath
 from cf.io.CinterLog import print_log
-
-from cf.io.CinterDiscord import disconnect_from_discord
-from cf.io.CinterDiscord import connect_to_discord
-from cf.io.CinterDiscord import discord_status
-
-from cf.imaging.cinter_psd import psd_to_json_command
 
 from cf.scheduling import api as jobs_api
 from cf.io.CinterSession import CinterSession
@@ -844,51 +827,75 @@ async def HandleCinterCommand(cinter):
 
         # Text Gen
         elif command == "summarize":
+            from cf.ai.CinterSpeak import handleSummarizeCommand
+
             await handleSummarizeCommand(cinter, user_name)
             return True
         elif command == "chat":
+            from cf.ai.CinterSpeak import handleTextChatCommand
+
             await handleTextChatCommand(cinter, user_name)
             return True
         elif command == "think":
+            from cf.ai.CinterSpeak import handleTextThinkCommand
+
             await handleTextThinkCommand(cinter, user_name)
             return True
         elif command == "title":
+            from cf.ai.CinterSpeak import handleTitleCommand
+
             await handleTitleCommand(cinter, user_name)
             return True
         elif command == "prompt":
+            from cf.ai.CinterSpeak import generate_prompts
+
             cinter.steam_id = await generate_prompts(cinter)
             return True
 
         # Discord
         elif command == "discord_disconnect":
+            from cf.io.CinterDiscord import disconnect_from_discord
+
             await disconnect_from_discord(cinter, user_name)
             return True
         elif command == "discord_connect":
+            from cf.io.CinterDiscord import connect_to_discord
+
             connect_to_discord(cinter, user_name)
             return True
         elif command == "discord_status":
+            from cf.io.CinterDiscord import discord_status
+
             await discord_status(cinter, user_name)
             return True
 
         # Image Gen
         elif command == "image":
+            from cf.ai.CinterDraw import handleImageWebCommand
+
             await handleImageWebCommand(cinter, user_name)
             return True
         elif command == "aistep":
             handleAIStepRequest(cinter)
             return True
         elif command == "ai":
+            from cf.ai.CinterDraw import handleAIImageRequest
+
             handleAIImageRequest(cinter)
             return True
         elif command == "dlprogress":
             handleDLProgressRequest(cinter)
             return True
         elif command == "cancel":
+            from cf.ai.CinterDraw import handleCancelRequest
+
             handleCancelRequest(cinter)
             return True
 
         # Card Templates
         elif command == "psd_json":
+            from cf.imaging.cinter_psd import psd_to_json_command
+
             psd_to_json_command(cinter)
             return True
 
@@ -920,7 +927,8 @@ async def HandleCinterCommand(cinter):
             return True
 
     except Exception as e:
-        print_log(str(e))
+        print_log(f"[CinterDispatcher] {command}: {e!r}")
+        raise
     return False
 
 

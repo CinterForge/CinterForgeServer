@@ -154,7 +154,7 @@ def _iter_distribution_files(pack: Path):
             name for name in directory_names
             if name not in ignored_directories and not name.startswith('._')
             and not (relative_root == Path('.') and name == 'Runtime')
-            and not (relative_root == Path('Source/Intermediates') and name == SITE_BUILD_DIRECTORY)
+            and not (relative_root in (Path('Source/Intermediates'), Path('Intermediates')) and name == SITE_BUILD_DIRECTORY)
         ]
 
         for name in file_names:

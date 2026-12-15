@@ -4,6 +4,7 @@ The editable .ni source and JSON overlays are independent authorities. Legacy
 runtime discovery/build helpers remain separate from Inform 7 candidates.
 """
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member, organized_source
 from cf.ifserver.data.project_paths import authored_root
 
 import hashlib
@@ -72,7 +73,8 @@ def authoritative_ni_source(project: Path) -> Path | None:
     if not source_root.is_dir():
         return None
     ignored = {"build", "index", "release", "examples", "example", "tests", "test", "documentation", "__macosx"}
-    candidates = [p for p in source_root.rglob("*")
+    search_root = source_root / 'Code' if organized_source(source_root) else source_root
+    candidates = [p for p in search_root.rglob("*")
                   if p.is_file() and p.suffix.casefold() == ".ni"
                   and not p.name.startswith("._")
                   and not _is_generated_source_copy(p, source_root)
@@ -126,7 +128,8 @@ def inform7_authored_input_sha256(project: Path) -> str:
     if source is None:
         raise RuntimeError('No authoritative Inform 7 source')
     root = project / 'Source'
-    extensions = [p for p in root.rglob('*.i7x') if p.is_file()
+    search_root = root / 'Code' if organized_source(root) else root
+    extensions = [p for p in search_root.rglob('*.i7x') if p.is_file()
                   and not p.name.startswith('._')
                   and not any(part.casefold() in {'build','index','release','__macosx'}
                               for part in p.relative_to(root).parts[:-1])
@@ -332,9 +335,9 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
         if not path.is_file():
             raise FileNotFoundError(path)
     else:
-        paths = [p for p in (authored_root(project)/'map.json', authored_root(project)/'map/map.json') if p.is_file()]
-        if not paths and (authored_root(project)/'layout.json').is_file():
-            path = authored_root(project)/'layout.json'
+        paths = [p for p in (authored_member(authored_root(project), 'map.json'), authored_member(authored_root(project), 'map/map.json')) if p.is_file()]
+        if not paths and (authored_member(authored_root(project), 'layout.json')).is_file():
+            path = authored_member(authored_root(project), 'layout.json')
         else:
             if len(paths) != 1:
                 raise RuntimeError(f"Expected one authored map overlay in {project}; found {len(paths)}")
@@ -342,7 +345,7 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
     if not path.resolve().is_relative_to(authored_root(project)):
         raise PermissionError('Map overlay escapes authored Data')
     overlay = json.loads(path.read_text(encoding='utf-8'))
-    if path == authored_root(project)/'layout.json':
+    if path == authored_member(authored_root(project), 'layout.json'):
         overlay = layout_map_overlay(overlay)
         if not overlay:
             raise ValueError('Expected a native layout with named Places')
@@ -351,7 +354,7 @@ def inspect_inform7_map(project: Path, *, outline: dict | None = None) -> dict:
                   source_sha256=outline['source_sha256'], evidence=outline['evidence'])
     catalogs = {}
     for name, category, legacy in (('places', 'room', 'rooms'), ('people', 'person', 'characters'), ('things', 'thing', 'objects')):
-        paths = [authored_root(project) / (stem + '.json') for stem in (name, legacy)]
+        paths = [authored_member(authored_root(project), stem + '.json') for stem in (name, legacy)]
         paths = [path for path in paths if path.is_file()]
         if not paths:
             continue
@@ -414,9 +417,10 @@ def resolve_project_source(project: Path) -> ProjectSource:
     if ni_source is not None:
         return ProjectSource(kind="inform7", source=ni_source, source_root=source_root)
 
+    search_root = source_root / 'Code' if organized_source(source_root) else source_root
     candidates = [
         path
-        for path in source_root.rglob("*")
+        for path in search_root.rglob("*")
         if path.is_file()
         and path.suffix.casefold() in SOURCE_SUFFIXES
         and not _is_generated_source_copy(path, source_root)

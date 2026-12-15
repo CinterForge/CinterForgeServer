@@ -60,3 +60,49 @@ Publishing the selected Glulxe runtime requires an explicit release-owner review
 ## ServerSDK
 
 See [ServerSDK](ServerSDK/README.md). Normal `build`, `stage`, `test` and explicit `publish` include the platform-neutral ServerSDK, including `./Cinter all runtimeenv all publish beta`. SDK-only Build/Stage remain optional shortcuts. Publish verifies the staged SDK and distributes one shared ZIP in the selected channel under `CinterForgeServer/Distribution/[beta/]ServerSDK/`.
+
+## Desktop HTTP listener contract
+
+`CinterCore.py` starts the existing CinterHTTP listener on IPv4 loopback (default
+20380), waits for the actual socket bind before reporting readiness, and closes
+the aiohttp runner on shutdown. The optional legacy progress/files helpers use
+the same managed lifecycle. The desktop HTTP middleware rejects foreign Host,
+Origin, Referer and cross-origin browser requests; it no longer grants wildcard
+CORS. Serve the desktop WebApp and its direct API calls from the same origin.
+The separate Runtime Preview on 20383 is not changed.
+
+Managed native mode is selected explicitly with `--native-session`. The parent
+must provide a fresh 36-byte URL-safe random credential (48 ASCII characters)
+followed by a newline on its private stdin pipe. Missing or malformed input
+fails startup; the credential is never placed in argv, saved CinterSession
+settings or logs. All routes, including static files and optional auxiliary
+listeners when started with that credential, require exactly one matching
+`X-CPH-Token` header in addition to the existing loopback/Origin policy.
+The middleware consumes that header before dispatch so legacy route handlers
+and the embedded IFPlayer adapter cannot log or forward the credential.
+Standalone invocation without that flag retains the existing local-only
+behavior for development. The native owner must launch in managed mode and
+forward requests server-side with a separate process credential, not expose it
+to WebView JavaScript or use the LAN session token. Native launcher, routing,
+Collection ownership and hosted account authorization still need integration.
+Do not expose this listener to a remote network or treat a local caller as an
+authenticated CinterForge account. Optional AI catalog diagnostics remain
+separate from socket readiness.
+
+### Managed desktop process ownership
+
+The launcher's private stdin pipe must stay open after the token line.
+CinterCore reads the token without buffering, then watches that pipe for EOF.
+Closing the write end (including launcher process exit) requests normal HTTP
+and worker shutdown. Additional bytes are a protocol error. After successful
+listener bind, managed mode emits the exact private stdout line
+`CINTER_NATIVE_READY http://127.0.0.1:20380/` (using the actual configured port).
+The line contains no credential and is not account or feature readiness.
+Terminal must still supply the actual packaged Server interpreter/entrypoint,
+retain the pipe, monitor process exit, and forward authorized requests.
+
+Legacy AI generation, bot commands and the unfinished Suite routes load their
+existing owners on invocation instead of imposing their dependencies on HTTP
+startup. Missing command dependencies report the actual error. Discord OAuth
+identity federation and existing communications remain shipping requirements;
+they are not replaced by this transport contract.

@@ -273,7 +273,7 @@ cinter_stop_local_web() {
     kill -TERM "$controller" 2>/dev/null || true
   fi
   rm -f -- "$cinter_web_pid_file"
-  echo '[Cinter stop web] Managed servers stopped; port 20380 is available for Desktop.'
+  echo '[Cinter stop web] Managed servers stopped; preview port 20383 released.'
 }
 
 cinter_build_web() {
@@ -352,7 +352,7 @@ PYASSETS
   python3 "$web_runtime" build --repo-root "$CINTER_WEBAPP_ROOT" \
     --builds "$CINTER_BUILDS_ROOT" || return 1
   echo '[Cinter build web] Ready: standalone Builds/WebApps/CinterForgeWebApp/2026 and versioned component ZIPs.'
-  echo '[Cinter build web] Preview: Hugo at localhost:1313 and Python at localhost:20380.'
+  echo '[Cinter build web] Preview: Hugo at localhost:1313 and Python at localhost:20383.'
 }
 
 cinter_serve_local_web() {
@@ -369,7 +369,7 @@ cinter_serve_local_web() {
   # port; the Desktop app may legitimately own 20380 already.
   python3 - <<'PYPORTS'
 import socket
-for port in (20380, 1313):
+for port in (20383, 1313):
     with socket.socket() as s:
         # Allow immediate restart after Stop while old HTTP connections are in
         # TCP TIME_WAIT; a genuinely listening server still blocks the bind.
@@ -379,6 +379,7 @@ for port in (20380, 1313):
         except OSError as exc:
             raise SystemExit(f"ERROR: Port {port} is already in use: {exc}")
 PYPORTS
+  [[ $? -eq 0 ]] || return 1
   mkdir -p -- "$(dirname "$cinter_web_pid_file")"
   if [[ -f "$cinter_web_pid_file" ]]; then
     echo "ERROR: Managed session state already exists: $cinter_web_pid_file" >&2
@@ -401,7 +402,7 @@ PYPORTS
   trap 'exit 143' INT TERM
   trap 'cinter_web_cleanup' EXIT
   echo '[Cinter serve web] Starting local Python API and Hugo website...'
-  python3 -u "$runtime" --builds "$CINTER_BUILDS_ROOT" --port 20380 --host 127.0.0.1 &
+  python3 -u "$runtime" --builds "$CINTER_BUILDS_ROOT" --port 20383 --host 127.0.0.1 &
   api_pid=$!
   hugo server --source "$website" --environment development --port 1313 --bind 127.0.0.1 &
   hugo_pid=$!
@@ -411,9 +412,9 @@ PYPORTS
       echo 'ERROR: A local server exited before readiness; see server output above.' >&2
       return 1
     fi
-    if curl -fsS --max-time 1 'http://127.0.0.1:20380/api?resource=health' >/dev/null 2>&1 &&
+    if curl -fsS --max-time 1 'http://127.0.0.1:20383/api?resource=health' >/dev/null 2>&1 &&
        curl -fsS --max-time 1 'http://127.0.0.1:1313/products/cinterforge-desktop/' >/dev/null 2>&1; then
-      echo '[Cinter serve web] Ready: http://127.0.0.1:1313/products/cinterforge-desktop/ (API 127.0.0.1:20380)'
+      echo '[Cinter serve web] Ready: http://127.0.0.1:1313/products/cinterforge-desktop/ (API 127.0.0.1:20383)'
       while kill -0 "$api_pid" 2>/dev/null && kill -0 "$hugo_pid" 2>/dev/null; do sleep 1; done
       echo 'ERROR: A local server exited; shutting down the companion server.' >&2
       return 1
@@ -692,9 +693,8 @@ publish_interactive_fiction_product_bundles() {
 }
 
 
-run_artwork_publish() {
-  # Publish only the last locally finalized Update Artwork outputs. This command
-  # never regenerates artwork; it uploads exactly what app-finalize left behind.
+run_generated_product_publish() {
+  # Publish existing Python SVG Build products. Never regenerate Cards here.
   require_internal_config
 
   local cinter_root="$ROOT_DIR"
@@ -702,8 +702,8 @@ run_artwork_publish() {
   local venv_python="${CINTER_BUILDS_ROOT}/cinterenv/bin/python"
   local product_sync="${script_root}/orchestration/product_asset_sync.py"
   local cloudflare_sync="${script_root}/publishing/cloudflare_r2_sync.py"
-  local pack_masters="${CINTER_BUILDS_ROOT}/Intermediates/DLC/PackMasters"
-  local mod_masters="${CINTER_BUILDS_ROOT}/Intermediates/DLC/MODMasters"
+  local pack_masters="${CINTER_BUILDS_ROOT}/Intermediates/Packs/PackMasters"
+  local mod_masters="${CINTER_BUILDS_ROOT}/Intermediates/Packs/MODMasters"
   local provider="${CINTERFORGE_PACKS_CLOUDFLARE_PROVIDER:-cloudflare_r2_usdz}"
   local prefix="${CINTERFORGE_PACKS_CLOUDFLARE_PREFIX:-packs}"
 
@@ -716,7 +716,7 @@ run_artwork_publish() {
     return 1
   fi
   if [[ ! -d "$pack_masters" || ! -d "$mod_masters" ]]; then
-    echo "ERROR: Finalized artwork folders are missing. Run Update Artwork locally first." >&2
+    echo "ERROR: Generated Card master folders are missing. Run the owning CinterForgePlugins Build first." >&2
     echo "  Pack masters: $pack_masters" >&2
     echo "  MOD masters:  $mod_masters" >&2
     return 1
@@ -726,7 +726,7 @@ run_artwork_publish() {
   export CINTERFORGE_SETUP_DISABLE_UPLOADS=0
   export CINTERFORGE_ALLOW_PACK_MODEL_PAYLOAD_SYNC=1
 
-  echo "[Cinter publish] Uploading last finalized Pack payload cards..."
+  echo "[Cinter publish] Uploading generated Pack payload cards..."
   "$venv_python" "$product_sync" publish \
     --repo-root "$cinter_root" \
     --cinter-root "$SCRIPT_DIR" \
@@ -735,7 +735,7 @@ run_artwork_publish() {
     --skip-examples \
     --allow-upload
 
-  echo "[Cinter publish] Uploading last finalized Pack master artwork..."
+  echo "[Cinter publish] Uploading generated Pack master artwork..."
   "$venv_python" "$cloudflare_sync" upload-sync \
     --config "$CONFIG_PATH" \
     --provider "$provider" \
@@ -745,7 +745,7 @@ run_artwork_publish() {
     --preserve-remote-subprefix MODS \
     --allow-upload
 
-  echo "[Cinter publish] Uploading last finalized MOD master artwork..."
+  echo "[Cinter publish] Uploading generated MOD master artwork..."
   "$venv_python" "$cloudflare_sync" upload-sync \
     --config "$CONFIG_PATH" \
     --provider "$provider" \
@@ -756,7 +756,7 @@ run_artwork_publish() {
 
   publish_interactive_fiction_product_bundles
 
-  echo "[Cinter publish] Complete. Artwork was not regenerated; product publishers completed."
+  echo "[Cinter publish] Complete. Cards were not regenerated; product publishers completed."
 }
 
 run_product_download_syncs() {
@@ -1974,8 +1974,8 @@ if [[ "$cmd" == "publish" ]]; then
     exec python3 -u "$publisher" "$scope" "$@" --repo-root "$SCRIPT_DIR"
   fi
   if [[ $# -eq 0 ]]; then
-    # The established product/artwork publisher is unchanged.
-    run_artwork_publish
+    # Publish already-built products; no browser artwork phase.
+    run_generated_product_publish
     exit $?
   fi
   if [[ $# -lt 2 || $# -gt 3 ]]; then

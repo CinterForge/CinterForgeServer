@@ -21,15 +21,16 @@ import importlib.util
 import os, sys, multiprocessing as mp
 from datetime import datetime
 # Starting the servers
-from cf.io.CinterDiscord import connect_to_discord
 from cf.io.CinterHTTP import start_http_in_thread
 from cf.io.CinterHTTP import start_http_progress_in_thread
 from cf.io.CinterHTTP import start_http_files_in_thread
 from cf.io.CinterLog import print_log
+from cf.io.CinterLocalHTTP import read_native_token, watch_native_owner, native_ready_line
 
 heartIndex = 0
 
 import subprocess, traceback
+from contextlib import ExitStack
 
 _real_popen = subprocess.Popen
 _real_run = subprocess.run
@@ -77,7 +78,6 @@ else:
 
 
 # heartbeat_thread = None
-http_thread = None
 # http_thread2 = None
 # http_thread3 = None
 discord_thread = None
@@ -377,7 +377,7 @@ def worker_supervisor_loop(poll_s: float = 1.0):
 
     print_log(f"[worker-supervisor] started poll_s={poll_s}")
 
-    while True:
+    while not gCinter.stop_event.is_set():
         try:
             if _worker_proc is not None and _worker_proc.poll() is None:
                 time.sleep(poll_s)
@@ -568,43 +568,37 @@ def stop_ai_worker():
         _worker_proc = None
 
 
-def kill_thread(thread):
-  import ctypes
-  tid = thread.ident
-  res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
-      ctypes.c_long(tid),
-      ctypes.py_object(SystemExit)
-  )
-  if res == 0:
-      raise ValueError("Invalid thread id")
-  elif res > 1:
-      ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_long(tid), 0)
-      raise SystemError("PyThreadState_SetAsyncExc failed")
 # Do not create a separate logging system here. print_log already writes to Progress.
-def start_http_server():  
-  global gCinter
-  print_log("[release-startup] start_http_server entered")
-  try:
-      gCinter.web_server = start_http_in_thread(gCinter)
-      print_log(f"[release-startup] start_http_in_thread returned: {gCinter.web_server!r}")
-  except Exception:
-      print_log("[release-startup] EXCEPTION in start_http_server")
-      print_log(traceback.format_exc())
+def start_http_server(*, native_token=None):
+    global gCinter
+    print_log("[release-startup] starting desktop HTTP listener")
+    gCinter.web_server = start_http_in_thread(gCinter, native_token=native_token)
+    print_log("[release-startup] desktop HTTP listener ready")
 
-def start_http_server_progress():  
+def start_http_server_progress(*, native_token=None):
   global gCinter
-  gCinter.progress_server=start_http_progress_in_thread(gCinter) 
+  gCinter.progress_server=start_http_progress_in_thread(gCinter, native_token=native_token) 
 
-def start_http_server_files():  
+def start_http_server_files(*, native_token=None):
   global gCinter
-  gCinter.file_server=start_http_files_in_thread(gCinter) 
+  gCinter.file_server=start_http_files_in_thread(gCinter, native_token=native_token) 
 
 
 def main(args):
   print_log("[release-startup] main entered")
   global gCinter
+  # Never attach this credential to CinterSession: its attributes are persisted.
+  native_token = None
+  owner_watch = None
+  stop_event = threading.Event()
+  if args.native_session:
+      # Read exactly one token line without buffering past it. The launcher
+      # retains its write end until shutdown; EOF is the ownership signal.
+      with os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0) as pipe:
+          native_token = read_native_token(pipe)
+      owner_watch = watch_native_owner(sys.stdin.fileno(), stop_event)
   gCinter = CinterSession(HandleCinterCommand)
-  gCinter.stop_event = threading.Event()
+  gCinter.stop_event = stop_event
   gCinter.gCinterIsAwake = True
 
   clear_cinterforge_progress_on_launch()
@@ -613,38 +607,52 @@ def main(args):
   # Windows Release worker rule:
   #   The supervisor may spawn exactly one worker for a non-empty pending queue.
   #   It must not spawn another until the pending queue becomes empty.
-  threading.Thread(target=worker_supervisor_loop, daemon=True).start()
   # Direct worker launch is intentionally disabled. It bypasses the pending-queue gate.
   # threading.Thread(target=start_ai_worker_once, daemon=True).start()
 
   gCinter.update = None
   gCinter.shutdown = None
-  gCinter.serverPort = 20380
+  gCinter.serverPort = args.http_server
+  if not 1 <= gCinter.serverPort <= 65535:
+      raise ValueError(f"Invalid desktop HTTP port: {gCinter.serverPort}")
 
-  print(f"Starting HTTP server on port {gCinter.serverPort}...")
-  print_log(f"[release-startup] starting HTTP server thread port={gCinter.serverPort}")
-  http_thread.start()
-  print_log("[release-startup] HTTP server thread start returned")
+  print_log(f"[release-startup] starting HTTP listener port={gCinter.serverPort}")
+  supervisor = None
+  try:
+      if stop_event.is_set():
+          if owner_watch is not None:
+              owner_watch.result()
+          return 0
+      start_http_server(native_token=native_token)
+      if stop_event.is_set():
+          if owner_watch is not None:
+              owner_watch.result()
+          return 0
+      if owner_watch is not None:
+          print(native_ready_line(gCinter.serverPort), flush=True)
+      if not args.native_session:
+          supervisor = threading.Thread(target=worker_supervisor_loop, daemon=True)
+          supervisor.start()
+      print("Cinter has been restored.")
+      print_log("[release-startup] entering keepalive loop")
+      while gCinter.gCinterIsAwake and not gCinter.stop_event.is_set():
+          gCinter.web_server.check_running()
+          gCinter.stop_event.wait(1)
+      if owner_watch is not None and owner_watch.done():
+          owner_watch.result()
+  finally:
+      gCinter.stop_event.set()
+      # Close listeners before joining the worker supervisor and stopping the
+      # worker. ExitStack runs every registered cleanup even if one fails.
+      with ExitStack() as cleanup:
+          cleanup.callback(stop_ai_worker)
+          if supervisor is not None and supervisor.ident is not None:
+              cleanup.callback(supervisor.join)
+          for name in ("progress_server", "web_server", "file_server"):
+              server = getattr(gCinter, name, None)
+              if server is not None:
+                  cleanup.callback(server.stop)
 
-  print("Cinter has been restored.")
-  print_log("[release-startup] entering keepalive loop")
-
-  while gCinter.gCinterIsAwake:
-      time.sleep(1)
-
-  print("Abort.....")
-  stop_ai_worker()
-
-  for name in ("file_server", "web_server", "progress_server"):
-      t = getattr(gCinter, name, None)
-      if t is not None:
-          try:
-              kill_thread(t)
-          except Exception as e:
-              print_log(f"[shutdown] failed to kill {name}: {e}")
-
-  gCinter.stop_event.set()
-  time.sleep(1)
   print("Sleeping.....")
   return 0
 
@@ -656,14 +664,18 @@ parser = argparse.ArgumentParser()
 
 rser = argparse.ArgumentParser()
 
-parser.add_argument("-s", "--http_server", dest = "http_server", default = 20380, help="Start Cinter HTTP Server on given port")
+parser.add_argument("-s", "--http_server", dest = "http_server", type=int, default = 20380, help="Start Cinter HTTP Server on given port")
 parser.add_argument("-d", "--discord_bot", dest = "discord_bot", default = "True", help="Start Discord bot.  Must pass in app token")
 parser.add_argument("-l", "--listen",dest ="listen", default = "False", help="Turn on local microphone and listen/reply")
+
+parser.add_argument(
+    "--native-session", action="store_true",
+    help="Require a private native credential read from the launcher stdin pipe",
+)
 
 args = parser.parse_args()
 
 # heartbeat_thread = threading.Thread(target=heartbeat, daemon = True)
-http_thread = threading.Thread(target=start_http_server, daemon = True)
 # http_thread2 = threading.Thread(target=start_http_server_progress, daemon = True)
 # http_thread3 = threading.Thread(target=start_http_server_files, daemon = True)
 

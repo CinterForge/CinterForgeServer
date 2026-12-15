@@ -1,12 +1,14 @@
 # Portable Story entities — catalog contract
 
 An existing inline People, Places or Things catalog remains valid. A portable
-entry is explicit, e.g. `{"id":"cinter","entity":"People/cinter/entity.json","initial_location_id":"lobby"}`.
-The corresponding `Source/People/cinter/entity.json` contains the same stable
+entry is explicit, e.g. `{"id":"cinter","entity":"Media/People/cinter/entity.json","initial_location_id":"lobby"}`.
+The corresponding `Source/Media/People/cinter/entity.json` contains the same stable
 `id`, portable fields such as `name`, `description`, and entity-local resource
 paths. Example: `{"id":"cinter","name":"Cinter","portrait":"Portrait.webp","dialogue":"Cinter.rive","javascript":"Cinter.js"}`.
 The Story catalog owns relationships/placement associations; `layout.json`
 continues owning coordinates. A field belongs to exactly one authored source.
+
+Organized projects are identified by `Source/Story/`; their catalog JSON lives in that directory. The resolver maps internal folder roles to `Code/`, `Media/`, `Minecraft/`, `Story/`, and `UI/`. Catalog asset references remain relative to `Source/` and entity-local resources remain relative to their entity definition. Flat `Source/` and legacy `Data/` layouts remain readable. Mixed flat and organized catalogs are rejected. Generated semantic products for organized projects belong in top-level `Intermediates/`.
 
 The Server-owned resolver returns the existing catalog row contract to native
 runtime, dialogue, Inform inspection and Website generation. Local file paths
@@ -29,5 +31,4 @@ Binder, etc.) remain references to their existing product definitions.
 
 Legacy inline catalog records and Story-level native artwork registries remain
 valid. A Story can contain both forms, with distinct IDs and native resources.
-The native exporter does not rewrite authored inputs. The semantic Code
-workspace and Atlas path layer are separate follow-up work.
+The native exporter does not rewrite authored inputs. The authoring workspace and native adapters use the same organized role contract; native client acceptance remains separate.

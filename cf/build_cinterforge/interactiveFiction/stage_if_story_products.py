@@ -19,7 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 SERVER_ROOT=Path(__file__).resolve().parent.parents[2]
 if str(SERVER_ROOT) not in sys.path: sys.path.insert(0,str(SERVER_ROOT))
-from cf.ifserver.data.project_paths import authored_root
+from ServerSDK.Common.InteractiveFiction.StoryEntities import organized_source, resolve_catalog, GROUPS, semantic_directory
+from cf.ifserver.data.project_paths import authored_member, authored_root
 from cf.build_cinterforge.interactiveFiction.if_build_layout import product_staging_root
 from cf.io.CinterIO import cinterforgeBuildsRootPath
 Z_SUFFIXES={f'.z{i}' for i in range(1,9)}|{'.zblorb','.zlb'}
@@ -55,7 +56,7 @@ SITE_BUILD_DIRECTORY = 'SiteBuild'
 def site_build_workspace(project: Path):
     """Keep disposable Site generation and retirement under visible Intermediates."""
     project = Path(project).resolve()
-    root = project / 'Source' / 'Intermediates' / SITE_BUILD_DIRECTORY
+    root = semantic_directory(project) / SITE_BUILD_DIRECTORY
     for path in (root.parent.parent, root.parent, root):
         if path.is_symlink():
             raise PermissionError(f'Unsafe Site build directory: {path}')
@@ -342,7 +343,21 @@ def _stage_source_story(repo: Path, product: Path, row: dict, project: Path, ifp
         # The normalized Source root also contains compiler and script inputs.
         # Publish only the authored data/resource projection, not generated trees.
         root = authored_root(project)
-        if root.name == 'Source':
+        if organized_source(root):
+            destination = story / 'data'
+            # Runtime catalog arrays stay at Story/data/*.json. Resolve portable
+            # entity records into that generated projection, preserving literal
+            # Media/... references; the authored catalogs remain untouched.
+            _copytree(root / 'Story', destination)
+            for group in GROUPS:
+                member = destination / (group + '.json')
+                if member.is_file():
+                    rows = resolve_catalog(root, group, json.loads(member.read_text('utf-8-sig')))
+                    member.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            for name in ('Media', 'UI'):
+                if (root / name).is_dir():
+                    _copytree(root / name, destination / name)
+        elif root.name == 'Source':
             shutil.copytree(root, story/'data', ignore=shutil.ignore_patterns(
                 'Intermediates', 'Build', 'Index', '*.inform', 'JavaScript', 'Dialogs',
                 '__pycache__', '*.pyc', '.DS_Store', '__MACOSX', '._*', 'Thumbs.db', 'desktop.ini'), dirs_exist_ok=True)
@@ -361,6 +376,16 @@ def _stage_source_story(repo: Path, product: Path, row: dict, project: Path, ifp
     shutil.copy2(ifp / 'Media/cinterforge-logo.png', product / 'Media/cinterforge-logo.png')
     verify_source_story_product(story, identity=identity, project=project)
     print(f'[if-product-stage] {project.name}: source-backed Story ready ({identity})', flush=True)
+
+
+def _stage_map_shell(authored_data: Path, story: Path) -> None:
+    """Publish the saved map shell from the project's authored layout."""
+    source = authored_member(authored_data, 'map_shell.json')
+    destination = story / 'map_shell.json'
+    if source.is_file():
+        shutil.copy2(source, destination)
+    elif not destination.exists():
+        destination.write_text('{}\n', encoding='utf-8')
 
 
 def stage(repo_root:Path,target_story:str|None=None)->dict:
@@ -489,12 +514,7 @@ def stage(repo_root:Path,target_story:str|None=None)->dict:
         # the current saved authoring state here rather than placeholders, otherwise
         # Build -> Test can combine fresh Cloudflare Assets with stale/local story
         # placement data.
-        from cf.ifserver.data.project_paths import project_root_for_story_id
-        map_shell_source = authored_root(project_root_for_story_id(sid)) / 'map_shell.json'
-        if map_shell_source.is_file():
-            shutil.copy2(map_shell_source, story / 'map_shell.json')
-        elif not (story / 'map_shell.json').exists():
-            (story / 'map_shell.json').write_text('{}\n', encoding='utf-8')
+        _stage_map_shell(authored_data, story)
         from cf.ifserver.assets.asset_management import terrain_world_payload
         terrain_rows = terrain_world_payload(str(row.get('alias') or sid), sid, str(row.get('title') or sid))
         (story / 'terrain.json').write_text(json.dumps({'ok':True,'terrain':terrain_rows},ensure_ascii=False,separators=(',',':'))+'\n',encoding='utf-8')

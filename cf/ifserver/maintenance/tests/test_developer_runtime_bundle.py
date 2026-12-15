@@ -1934,7 +1934,7 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
     class ActionForm(Form):pass
     class ModalForm(Form):pass
     for name,attributes in {
-        'endstone':{'Player':object}, 'endstone.event':{'event_handler':lambda f:f,'ScriptMessageEvent':object,'PlayerQuitEvent':object},
+        'endstone':{'Player':object}, 'endstone.event':{'event_handler':lambda f:f,'ScriptMessageEvent':object,'PlayerQuitEvent':object,'PlayerChatEvent':object},
         'endstone.form':{'ActionForm':ActionForm,'ModalForm':ModalForm,'TextInput':lambda *a,**k:None},
         'endstone.plugin':{'Plugin':object},'endstone_mediaplayer':{'mediaplayer':lambda:None},
         'terminal_mount':{k:None for k in ('SLOTS','blank','filled_panel','panel_geometry','tile_label','write_slot','remember_map_ids','repair_map_ids')},
@@ -1956,6 +1956,9 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
             if self.form:
                 form,self.form=self.form,None;form.on_close(self)
         def send_message(self,message):pass
+    class Chat:
+        def __init__(self,p,message):self.player=p;self.message=message;self.is_cancelled=False
+        def cancel(self):self.is_cancelled=True
     player=Player();plugin.server=NS(get_player=lambda _:player,scheduler=NS(run_task=lambda p,cb,**kw:callbacks.append(cb)))
     plugin.emit_mount=lambda event,data:events.append((event,data));plugin.end_focus=lambda _:None
     plugin.logger=NS(info=lambda _:None,warning=lambda _:None,error=lambda _:None)
@@ -1967,9 +1970,20 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
         while callbacks:callbacks.pop(0)()
     frame={'title':'World','dimension':'Overworld','width':128,'height':128,'view_height':128,'buttons':[],
            'tiles':[['0-0-0.png',0,0,128,128]],'status':'Overworld','overlays':[]}
-    plugin.open_form(player,name);assert isinstance(player.form,ModalForm)
+    def chat(message,p=player):
+        event=Chat(p,message);plugin.chat_input(event);return event.is_cancelled
+    assert not chat('normal multiplayer chat')
+    plugin.open_form(player,name);assert player.form is None and plugin.is_chat_focus(plugin.focus[player.unique_id])
+    other=Player();other.unique_id='other';other.name='Other'
+    assert not chat('ordinary chat',other)
+    assert chat('a'*181) and not plugin.pending
+    player.is_op=False
+    assert chat('play zork1') and not plugin.pending
+    player.is_op=True
+    cancelled=Chat(player,'already cancelled');cancelled.cancel()
+    plugin.chat_input(cancelled);assert not plugin.pending
     frame['layers']=[{'key':'players','label':'Players','visible':True},{'key':'chests','label':'Chests','visible':False}]
-    player.form.on_submit(player,['craftmaster']);deliver({'mode':'map','map':frame},tile=True)
+    assert chat('craftmaster');assert chat('second command while busy') and len(plugin.pending)==1;deliver({'mode':'map','map':frame},tile=True)
     assert isinstance(player.form,ActionForm) and player.form.buttons[0]=='Done'
     assert 'Hide Players' in player.form.buttons and 'Show Chests' in player.form.buttons
     assert not any('Places (' in b for b in player.form.buttons)
@@ -1991,22 +2005,28 @@ def test_standalone_map_dialog_only_and_reopens_current_mode(tmp_path, monkeypat
     player.close_form();assert name in plugin.map_modes and not plugin.focus
     plugin.open_form(player,name);assert 'Hide Chests' in player.form.buttons
     player.form.on_submit(player,player.form.buttons.index('Return to Terminal'));deliver({'mode':'terminal','output':'CraftMaster map closed.'})
-    assert isinstance(player.form,ModalForm) and name not in plugin.map_modes
-    # The command modal Done uses native cancellation; no request is queued.
-    player.close_form();assert not plugin.focus and not plugin.pending
+    assert player.form is None and name not in plugin.map_modes and plugin.is_chat_focus(plugin.focus[player.unique_id])
+    assert chat(':exit');assert not plugin.focus and not plugin.pending
+    assert not chat('normal multiplayer chat')
     plugin.transcripts.clear();assert 'CraftMaster map closed.' in plugin.saved_transcript(name)
-    plugin.open_form(player,name);player.form.on_submit(player,['play zork1'])
+    plugin.open_form(player,name);assert chat('play zork1')
     deliver({'mode':'if','replace':True,'output':'Story prompt'});assert name in plugin.story_modes
-    assert isinstance(player.form,ModalForm)
-    player.form.on_submit(player,['look']);old_form=player.form
-    while callbacks:callbacks.pop(0)()
-    assert isinstance(player.form,ModalForm) and old_form is not player.form
-    player.close_form();assert not plugin.focus and name in plugin.story_modes
+    assert player.form is None and plugin.is_chat_focus(plugin.focus[player.unique_id])
+    assert chat('look');assert player.form is None
+    assert chat(':exit');assert not plugin.focus and name in plugin.story_modes
     deliver({'mode':'if','replace':True,'output':'You see a lamp.'})
     assert not plugin.focus and player.form is None and name in plugin.story_modes
-    plugin.open_form(player,name);assert isinstance(player.form,ModalForm)
+    plugin.open_form(player,name);assert player.form is None and plugin.is_chat_focus(plugin.focus[player.unique_id])
     assert 'You see a lamp.' in plugin.saved_transcript(name)
-    player.close_form()
+    assert chat(':exit');assert not plugin.focus
+    plugin.open_form(player,name)
+    plugin.quit(NS(player=player));assert not plugin.focus
+    assert not chat('normal multiplayer chat after quit')
+    plugin.open_form(player,name)
+    state=plugin.focus[player.unique_id]
+    plugin.focus[player.unique_id]=(state[0],state[1],0,state[3])
+    assert chat('expired command') and not plugin.focus and not plugin.pending
+    assert not chat('normal multiplayer chat after expiry')
     # 5x4 sidebar is rendered by the same native map renderer; smaller screens
     # retain their complete terrain area. List paging is a native action.
     screen.info=lambda:NS(pixel_width=640,pixel_height=512)

@@ -1,0 +1,249 @@
+"""Loopback HTTP access policy and supervised asyncio listener lifecycle.
+
+The managed native listener also requires a private process credential.
+Neither mode authenticates a hosted account.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from concurrent.futures import Future
+from dataclasses import dataclass
+import threading
+import re
+import secrets
+from typing import BinaryIO, TextIO
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+from cf.io.CinterLog import print_log
+
+
+LOOPBACK_HOST = "127.0.0.1"
+NATIVE_TOKEN_HEADER = "X-CPH-Token"
+_NATIVE_TOKEN = web.AppKey("native_http_token", str)
+
+
+def validate_native_token(token: str) -> str:
+    """Match Terminal's 36-byte URL-safe token format without logging it."""
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{48}", token):
+        raise ValueError("Invalid desktop native session credential")
+    return token
+
+
+def read_native_token(stream: TextIO | BinaryIO) -> str:
+    """Read one credential from a private launcher pipe, never argv or settings."""
+    if stream.isatty():
+        raise ValueError("Desktop native session requires a private launch pipe")
+    line = stream.readline(50)
+    if isinstance(line, bytes):
+        try:
+            line = line.decode("ascii")
+        except UnicodeDecodeError:
+            raise ValueError("Invalid desktop native session credential") from None
+    if not line.endswith("\n"):
+        raise ValueError("Missing or invalid desktop native session credential")
+    return validate_native_token(line[:-1])
+
+
+def watch_native_owner(pipe_fd: int, stop_event: threading.Event) -> Future:
+    """The launcher owns the service for as long as its private pipe is open.
+
+    The token line has already been consumed from an unbuffered pipe. No
+    further input is valid. Use a raw OS read so an independent service exit
+    cannot leave a daemon thread holding Python's buffered stdin lock.
+    """
+    result = Future()
+
+    def watch():
+        try:
+            if os.read(pipe_fd, 1):
+                raise ValueError("Unexpected input on desktop native owner pipe")
+        except BaseException as error:
+            result.set_exception(error)
+        else:
+            result.set_result(None)
+        finally:
+            stop_event.set()
+
+    threading.Thread(target=watch, name="CinterNativeOwner", daemon=True).start()
+    return result
+
+
+def native_ready_line(port: int) -> str:
+    """Private launcher stdout protocol, never includes the credential."""
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Invalid desktop HTTP port: {port}")
+    return f"CINTER_NATIVE_READY http://{LOOPBACK_HOST}:{port}/"
+
+
+def configure_native_authorization(app: web.Application, token: str | None) -> None:
+    """Set once before binding. None is the explicit standalone service mode."""
+    if token is not None:
+        app[_NATIVE_TOKEN] = validate_native_token(token)
+
+
+def native_request_authorized(request: web.Request) -> bool:
+    expected = request.app.get(_NATIVE_TOKEN)
+    if expected is None:
+        return True
+    presented = request.headers.getall(NATIVE_TOKEN_HEADER, [])
+    if len(presented) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{48}", presented[0]):
+        return False
+    return secrets.compare_digest(presented[0], expected)
+
+
+def local_request_rejection(request: web.Request) -> str | None:
+    """Reject foreign Host/Origin and cross-origin browser requests before routing."""
+    if request.transport is None:
+        return "missing local transport"
+    socket_address = request.transport.get_extra_info("sockname")
+    if not socket_address or socket_address[0] != LOOPBACK_HOST:
+        return "untrusted local transport"
+    port = socket_address[1]
+    allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+    if len(request.headers.getall("Host", [])) != 1:
+        return "invalid Host"
+    host = request.headers.get("Host", "").lower()
+    if host not in allowed_hosts:
+        return "untrusted Host"
+    expected_origin = f"http://{host}"
+    if len(request.headers.getall("Origin", [])) > 1:
+        return "invalid Origin"
+    origin = request.headers.get("Origin")
+    if origin is not None and origin != expected_origin:
+        return "untrusted Origin"
+    fetch_site = request.headers.get("Sec-Fetch-Site")
+    if fetch_site is not None and fetch_site not in {"same-origin", "none"}:
+        return "cross-origin browser request"
+    referer = request.headers.get("Referer")
+    if referer:
+        try:
+            parsed = urlsplit(referer)
+        except ValueError:
+            return "invalid Referer"
+        if f"{parsed.scheme}://{parsed.netloc}" != expected_origin:
+            return "untrusted Referer"
+    return None
+
+
+@web.middleware
+async def local_http_middleware(request: web.Request, handler):
+    rejection = local_request_rejection(request)
+    if rejection:
+        print_log(f"[UI-HTTP] rejected request: {rejection}")
+        return web.Response(status=403, text=rejection, headers={"Cache-Control": "no-store"})
+    if not native_request_authorized(request):
+        print_log("[UI-HTTP] rejected request: native session authorization required")
+        return web.Response(status=401, text="native session authorization required",
+                            headers={"Cache-Control": "no-store"})
+    # Consume the transport credential at the boundary. Legacy handlers can
+    # log headers or forward requests to the embedded IFPlayer adapter; they
+    # must never see the native credential in either headers representation.
+    if NATIVE_TOKEN_HEADER in request.headers:
+        request = request.clone(headers=[
+            (name, value) for name, value in request.headers.items()
+            if name.lower() != NATIVE_TOKEN_HEADER.lower()
+        ])
+    resp = await handler(request)
+
+    if request.path in ("/", "/index.html"):
+        print_log(
+            f"[UI-HTTP] {request.method} {request.path} "
+            f"status={resp.status} content_type={resp.content_type} "
+            f"content_length={resp.content_length}"
+        )
+        if resp.status != 200 or resp.content_type != "text/html":
+            print_log("[UI-HTTP][ERROR] UI entrypoint did not return successful HTML")
+
+    # Desktop assets and routes are same-origin. Do not grant CORS access.
+    # No-cache
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
+
+@dataclass
+class LocalHTTPHandle:
+    runner: web.AppRunner
+    site: web.TCPSite
+    host: str
+    port: int
+
+    async def stop(self):
+        await self.site.stop()
+        await self.runner.cleanup()
+
+
+async def start_local_listener(app: web.Application, host: str, port: int) -> LocalHTTPHandle:
+    """Bind the real listener; close the runner if binding fails."""
+    if host != LOOPBACK_HOST:
+        raise ValueError("Desktop CinterHTTP requires an IPv4 loopback listener")
+    runner = web.AppRunner(app, access_log=None)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, host, port)
+        await site.start()
+    except BaseException:
+        await runner.cleanup()
+        raise
+    actual_port = runner.addresses[0][1]
+    print_log(f"Server started http://{host}:{actual_port}")
+    return LocalHTTPHandle(runner=runner, site=site, host=host, port=actual_port)
+
+
+class LocalHTTPThread(threading.Thread):
+    """Own one event loop and server handle; return only after a successful bind."""
+
+    def __init__(self, name, start_server):
+        super().__init__(name=name, daemon=True)
+        self._start_server = start_server
+        self._ready = Future()
+        self._finished = Future()
+        self._stop_requested = Future()
+        self._stop_lock = threading.Lock()
+
+    async def _serve(self):
+        handle = await self._start_server()
+        self._ready.set_result(None)
+        try:
+            await asyncio.wrap_future(self._stop_requested)
+        finally:
+            await handle.stop()
+
+    def run(self):
+        try:
+            asyncio.run(self._serve())
+        except BaseException as error:
+            if not self._ready.done():
+                self._ready.set_exception(error)
+            self._finished.set_exception(error)
+        else:
+            self._finished.set_result(None)
+
+    def start_and_wait(self):
+        self.start()
+        try:
+            self._ready.result()
+        except BaseException:
+            self._request_stop()
+            self.join()
+            raise
+        return self
+
+    def check_running(self):
+        if self._finished.done():
+            self._finished.result()
+            raise RuntimeError(f"{self.name} stopped unexpectedly")
+
+    def _request_stop(self):
+        with self._stop_lock:
+            if not self._stop_requested.done():
+                self._stop_requested.set_result(None)
+
+    def stop(self):
+        self._request_stop()
+        self.join()
+        self._finished.result()

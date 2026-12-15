@@ -141,6 +141,31 @@ def cinterforgeDatabasesRootPath(repo_root=None):
 
 
 def cinterforgeRegistryRootPath(repo_root=None):
+    """Resolve the Registry warehouse or the native Desktop runtime Registry.
+
+    Setup/Build uses the sibling Builds warehouse. The native Card service has
+    no source checkout: its host supplies immutable application resources and
+    a separate writable product storage root before importing CinterCore.
+    Do not route runtime Registry access through developer checkout discovery.
+    """
+    desktop_app = os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip()
+    if desktop_app:
+        app = Path(desktop_app).expanduser()
+        storage_value = os.environ.get("CINTERFORGE_INSTALL_STORAGE_ROOT", "").strip()
+        storage = Path(storage_value).expanduser()
+        if not app.is_absolute() or not app.is_dir():
+            raise RuntimeError("Desktop Registry requires an existing absolute application root")
+        if not storage_value or not storage.is_absolute() or not storage.is_dir():
+            raise RuntimeError("Desktop Registry requires an existing absolute CINTERFORGE_INSTALL_STORAGE_ROOT")
+        app = app.resolve()
+        storage = storage.resolve()
+        registry = storage / "Registry"
+        if registry.is_symlink():
+            raise RuntimeError(f"Desktop Registry cannot be a symlink: {registry}")
+        if (os.environ.get("CINTER_TERMINAL_RUNTIME_MODE") != "developer"
+                and registry.is_relative_to(app)):
+            raise RuntimeError(f"Installed Desktop Registry must be outside application resources: {registry}")
+        return registry
     return cinterforgeBuildsRootPath(repo_root) / "Registry"
 
 

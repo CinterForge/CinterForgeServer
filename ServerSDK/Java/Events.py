@@ -143,3 +143,21 @@ def decode_mailbox(value):
     if not isinstance(events,list) or len(events)>1024 or any(not isinstance(event,dict) for event in events):
         raise ValueError('Invalid native Story event FIFO')
     return mailbox, requests, events
+
+
+# The agent writes a private, process-authenticated raw stdout record, not chat logs.
+def native_chat_event(line, token):
+    import base64
+    prefix = 'CINTER_NATIVE_CHAT '+token+' '
+    if not line.startswith(prefix):
+        return None
+    value = line[len(prefix):]
+    if value == 'READY': return {'type':'chat_ready'}
+    if value.startswith('ERROR '): return {'type':'chat_error','error':value[6:]}
+    fields = value.split(' ', 2)
+    if len(fields)!=3 or fields[0]!='INPUT' or not re.fullmatch(r'[A-Za-z0-9_]{1,16}',fields[1]):
+        raise ValueError('Invalid native chat event')
+    text = base64.b64decode(fields[2],validate=True).decode('utf-8')
+    if not text.strip() or len(text)>256 or any(ord(c)<32 for c in text):
+        raise ValueError('Invalid native chat input')
+    return {'type':'arcade_chat','player':fields[1],'command':text}

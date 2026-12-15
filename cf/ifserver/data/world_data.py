@@ -5,6 +5,7 @@
 # defaults only when authored JSON is absent or incomplete.
 # =============================================================================
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member, organized_source
 from cf.ifserver.data.project_paths import authored_root
 
 import json
@@ -95,7 +96,7 @@ CATALOG_FILES = {"rooms": "places.json", "objects": "things.json", "characters":
 
 def canonical_catalog_path(root: Path, kind: str) -> Path | None:
     filename = CATALOG_FILES.get(kind)
-    path = Path(root) / filename if filename else None
+    path = authored_member(root, filename) if filename else None
     return path if path is not None and path.is_file() else None
 
 
@@ -103,14 +104,14 @@ def _canonical_catalog_dataset(root: Path, kind: str) -> dict[str, Any] | None:
     path = canonical_catalog_path(root, kind)
     if path is None:
         return None
-    legacy = Path(root) / f"{kind}.json"
+    legacy = authored_member(root, f"{kind}.json")
     if legacy.exists():
         raise ValueError(f"Multiple authored catalog candidates: {path}, {legacy}")
     from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
     rows = resolve_catalog(Path(root), path.stem, json.loads(path.read_text(encoding="utf-8")))
     if not isinstance(rows, list):
         raise ValueError(f"Expected canonical catalog array: {path}")
-    world_path = Path(root) / "world.json"
+    world_path = authored_member(root, "world.json")
     world = json.loads(world_path.read_text(encoding="utf-8")) if world_path.exists() else {}
     if not isinstance(world, dict) or not isinstance(world.get("legacy_catalog_metadata", {}), dict):
         raise ValueError(f"Invalid catalog metadata: {world_path}")
@@ -143,7 +144,7 @@ def write_catalog_dataset(root: Path, kind: str, payload: dict[str, Any]) -> str
     root = Path(root)
     path = canonical_catalog_path(root, kind)
     if path is None:
-        return _write_world_data_json(root / f"{kind}.json", payload)
+        return _write_world_data_json(authored_member(root, f"{kind}.json"), payload)
     authored = json.loads(path.read_text(encoding='utf-8'))
     if isinstance(authored, list) and any(isinstance(row, dict) and 'entity' in row for row in authored):
         raise ValueError('Edit the portable entity.json or Story catalog directly; legacy bulk edits cannot flatten entity folders')
@@ -169,7 +170,7 @@ def write_catalog_dataset(root: Path, kind: str, payload: dict[str, Any]) -> str
     unknown = set(records) - known
     if unknown:
         raise ValueError(f"Unbound legacy catalog records; edit {path.name} directly: {sorted(unknown)}")
-    world_path = root / "world.json"
+    world_path = authored_member(root, "world.json")
     world = json.loads(world_path.read_text(encoding="utf-8")) if world_path.exists() else {}
     if not isinstance(world, dict) or not isinstance(world.get("legacy_catalog_metadata", {}), dict):
         raise ValueError(f"Invalid catalog metadata: {world_path}")
@@ -191,7 +192,8 @@ def write_catalog_dataset(root: Path, kind: str, payload: dict[str, Any]) -> str
 
 def _read(path: Path) -> dict[str, Any] | None:
     if path.stem in CATALOG_FILES and path.suffix == ".json":
-        canonical = _canonical_catalog_dataset(path.parent, path.stem)
+        base = path.parent.parent if path.parent.name == "Story" and organized_source(path.parent.parent) else path.parent
+        canonical = _canonical_catalog_dataset(base, path.stem)
         if canonical is not None:
             return canonical
     try:
@@ -208,19 +210,19 @@ def load_dataset(alias: str, kind: str, *, story_id: str = "") -> dict[str, Any]
     # been materialized yet. Do not require alias discovery for that case.
     if story_id:
         from .project_paths import project_root_for_story_id
-        source = authored_root(project_root_for_story_id(story_id)) / f"{kind}.json"
+        source = authored_member(authored_root(project_root_for_story_id(story_id)), f"{kind}.json")
         payload = _read(source)
         if payload is not None:
             _reconcile_legacy_asset_provenance(payload, source)
         return payload
     editable = editable_dir(alias)
     if editable:
-        source = editable / f"{kind}.json"
+        source = authored_member(editable, f"{kind}.json")
         payload = _read(source)
         if payload is not None:
             _reconcile_legacy_asset_provenance(payload, source)
             return payload
-    source = canonical_dir(alias) / f"{kind}.json"
+    source = authored_member(canonical_dir(alias), f"{kind}.json")
     payload = _read(source)
     if payload is not None:
         _reconcile_legacy_asset_provenance(payload, source)
@@ -529,8 +531,9 @@ def normalize_with_authored(graph: dict[str, Any], *, write_canonical: bool = Fa
         result[kind] = payload
         if write_canonical:
             from .project_paths import project_root_for_story_id
-            path = (authored_root(project_root_for_story_id(story_id)) if story_id else canonical_dir(alias)) / f"{kind}.json"
-            if canonical_catalog_path(path.parent, kind) is None:
+            base = authored_root(project_root_for_story_id(story_id)) if story_id else canonical_dir(alias)
+            path = authored_member(base, f"{kind}.json")
+            if not organized_source(base) and canonical_catalog_path(base, kind) is None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n", encoding="utf-8")
     return result
@@ -592,7 +595,7 @@ def save_auxiliary(alias: str, name: str, payload: dict[str, Any]) -> str:
     working_root = editable_dir(alias)
     if working_root is None:
         raise RuntimeError(f"No persistent WorldData directory is bound for {alias!r}")
-    working_path = working_root / f"{name}.json"
+    working_path = authored_member(working_root, f"{name}.json")
     return _write_world_data_json(working_path, payload)
 
 
@@ -863,7 +866,7 @@ def reconcile_loaded_world_data_provenance(alias: str) -> dict[str, Any]:
         return {"story": alias, "total": 0, "known": 0, "recovered": 0, "unknown": 0, "changed_files": 0, "changed_paths": []}
 
     for source in sorted(root.rglob("*.json")):
-        kind = next((k for k, name in CATALOG_FILES.items() if source.parent == root and source.name == name), None)
+        kind = next((k for k, name in CATALOG_FILES.items() if source == authored_member(root, name)), None)
         payload = _canonical_catalog_dataset(root, kind) if kind else _read(source)
         if payload is None:
             continue
@@ -1100,7 +1103,7 @@ def available_assignment_datasets(active_alias: str | None = None) -> list[dict[
             key=lambda value: value.name.casefold(),
         )
     for project in projects:
-        probe = _read(authored_root(project) / "objects.json") or _read(authored_root(project) / "rooms.json") or _read(authored_root(project) / "characters.json") or {}
+        probe = _read(authored_member(authored_root(project), "objects.json")) or _read(authored_member(authored_root(project), "rooms.json")) or _read(authored_member(authored_root(project), "characters.json")) or {}
         alias = str(probe.get("story_alias") or "").strip()
         if not alias:
             try:
@@ -1112,9 +1115,9 @@ def available_assignment_datasets(active_alias: str | None = None) -> list[dict[
         if alias in series_aliases:
             # Every Story in a Series keeps its own authoritative WorldData.
             # The Series is a composition surface, never a replacement data owner.
-            objects = _read(authored_root(project) / "objects.json")
-            rooms = _read(authored_root(project) / "rooms.json")
-            characters = _read(authored_root(project) / "characters.json")
+            objects = _read(authored_member(authored_root(project), "objects.json"))
+            rooms = _read(authored_member(authored_root(project), "rooms.json"))
+            characters = _read(authored_member(authored_root(project), "characters.json"))
         else:
             objects = load_dataset(alias, "objects")
             rooms = load_dataset(alias, "rooms")
@@ -1187,7 +1190,7 @@ def _write_record(alias: str, kind: str, node_id: str, mutate, *, story_id: str 
         raise RuntimeError(
             f"No synchronized WorldData directory is bound for {alias!r}; refusing to write project/source Data"
         )
-    target = editable / f"{kind}.json"
+    target = authored_member(editable, f"{kind}.json")
     payload = _read(target)
     if not isinstance(payload, dict):
         # Canonical Story/Data is bootstrap input only.  It may seed a newly bound
@@ -1197,7 +1200,7 @@ def _write_record(alias: str, kind: str, node_id: str, mutate, *, story_id: str 
             bootstrap_dir = authored_root(project_root_for_story_id(story_id))
         else:
             bootstrap_dir = canonical_dir(alias)
-        payload = _read(bootstrap_dir / f"{kind}.json")
+        payload = _read(authored_member(bootstrap_dir, f"{kind}.json"))
     if not isinstance(payload, dict):
         raise FileNotFoundError(target)
     records = payload.get("records") if isinstance(payload.get("records"), dict) else {}
@@ -1212,7 +1215,7 @@ def _write_record(alias: str, kind: str, node_id: str, mutate, *, story_id: str 
         raise KeyError(f"Unknown IF {kind[:-1]} {node_id!r} for {alias}")
     mutate(record)
     payload["records"] = records
-    write_catalog_dataset(target.parent, kind, payload)
+    write_catalog_dataset(editable, kind, payload)
 
     # Saving authored WorldData is local-only. Do not register or publish a
     # collaboration change here; explicit Push/Sync owns local -> Cloudflare.
@@ -1317,13 +1320,13 @@ def _classify_terrain_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], 
 
 def migrate_terrain_categories(alias: str) -> dict[str, Any]:
     """Persist the same generic Terrain classification returned by /world-data."""
-    path=canonical_dir(alias)/"objects.json"; payload=_read(path)
+    base=canonical_dir(alias); path=authored_member(base, "objects.json"); payload=_read(path)
     if not isinstance(payload,dict): return {}
     payload, changed=_classify_terrain_payload(payload)
     if changed:
-        write_catalog_dataset(path.parent, "objects", payload)
+        write_catalog_dataset(base, "objects", payload)
         root=editable_dir(alias)
-        if root and root != path.parent:
+        if root and root != base:
             write_catalog_dataset(root, "objects", payload)
     return payload
 

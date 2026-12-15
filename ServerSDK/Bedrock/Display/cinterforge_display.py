@@ -7,8 +7,8 @@ import time
 import uuid
 from pathlib import Path
 from endstone import Player
-from endstone.event import event_handler, ScriptMessageEvent, PlayerQuitEvent
-from endstone.form import ActionForm, ModalForm, TextInput
+from endstone.event import event_handler, ScriptMessageEvent, PlayerQuitEvent, PlayerChatEvent
+from endstone.form import ActionForm
 from endstone.plugin import Plugin
 from endstone_mediaplayer import mediaplayer
 from PIL import Image, ImageDraw, ImageFont
@@ -16,7 +16,6 @@ from terminal_mount import SLOTS, blank, filled_panel, panel_geometry, tile_labe
 
 GREETING = 'Welcome to CinterForge. SHALL WE PLAY A GAME?'
 PROMPT = GREETING+'\nClick screen to enter a command.\n> '
-FORM_TITLE = 'CinterForge Terminal — Command'
 FOCUS_SECONDS = 120
 NAME = re.compile(r'cinter_[0-9a-f]{32}\Z')
 
@@ -86,6 +85,7 @@ class CinterForgeDisplay(Plugin):
         self.map_refresh = {}
         self.map_clicks = {}
         self.focus = {}
+        self.arcades = {}
         self.mounts = {}
         self.mount_ready = False
         self.mount_probe_count = 0
@@ -123,7 +123,7 @@ class CinterForgeDisplay(Plugin):
 
     @event_handler
     def script(self,event: ScriptMessageEvent):
-        if event.message_id not in ('cinter:terminal_place_provider','cinter:terminal_open_provider','cinter:terminal_restore_provider','cinter:terminal_recover_provider','cinter:terminal_mount_ack_provider','cinter:terminal_mount_probe_ack_provider','cinter:terminal_close_provider','cinter:terminal_relabel_provider','cinter:terminal_remove_provider','cinter:terminal_map_click_provider'):
+        if event.message_id not in ('cinter:terminal_place_provider','cinter:terminal_open_provider','cinter:terminal_restore_provider','cinter:terminal_recover_provider','cinter:terminal_mount_ack_provider','cinter:terminal_mount_probe_ack_provider','cinter:terminal_close_provider','cinter:terminal_relabel_provider','cinter:terminal_remove_provider','cinter:terminal_map_click_provider','cinter:terminal_arcade_frame_provider','cinter:terminal_arcade_release_provider'):
             return
         # Only the server-side behavior pack emits these events. A player can
         # never use a /scriptevent payload as another player's host command.
@@ -145,8 +145,14 @@ class CinterForgeDisplay(Plugin):
                 return
             player=self.server.get_player(q['player'])
             if player is None: raise ValueError('player left the world')
+            if event.message_id=='cinter:terminal_arcade_frame_provider':
+                self.arcade_frame(player,q);return
+            if event.message_id=='cinter:terminal_arcade_release_provider':
+                self.release_arcade(player,q['screen'],notify=False);return
             if event.message_id=='cinter:terminal_close_provider':
-                if self.focus.pop(str(player.unique_id),None) is not None:
+                if self.release_arcade(player,q['screen']):return
+                state=self.focus.pop(str(player.unique_id),None)
+                if state is not None and not self.is_chat_focus(state):
                     player.close_form()
                 return
             if event.message_id=='cinter:terminal_map_click_provider':
@@ -154,7 +160,9 @@ class CinterForgeDisplay(Plugin):
                     self.map_request(q['screen'],'click',q.get('point'),player)
                 return
             if event.message_id=='cinter:terminal_open_provider':
-                self.open_form(player,q['screen']); return
+                if 'arcade' in q:self.open_arcade(player,q['screen'],q['arcade'])
+                else:self.open_form(player,q['screen'])
+                return
             if event.message_id=='cinter:terminal_relabel_provider':
                 self.relabel(player,q); return
             if event.message_id=='cinter:terminal_remove_provider':
@@ -197,7 +205,7 @@ class CinterForgeDisplay(Plugin):
                 self.render(screen,PROMPT)
                 player.perform_command('mpv materialize '+q['screen'])
                 if screen.info().backend==logical:
-                    raise RuntimeError('MediaPlayer did not create the managed screen')
+                    raise RuntimeError(f'MediaPlayer did not materialize the requested {w}x{h} screen at {q["origin"]} facing ({q["dx"]},{q["dz"]}); see MediaPlayer command output for discovered wall geometry')
             except Exception:
                 if screen.info().backend==logical: screen.delete()
                 raise
@@ -347,7 +355,7 @@ class CinterForgeDisplay(Plugin):
 
     def show_mode_form(self,player,name):
         if name in self.dialog_maps:self.show_map_form(player,name)
-        else:self.show_command_form(player,name)
+        else:self.show_chat_input(player,name)
 
     def switch_forms(self,name):
         # A consumed or closed native form can still send a late close event.
@@ -358,7 +366,8 @@ class CinterForgeDisplay(Plugin):
             if player is None:self.focus.pop(key,None);continue
             token=uuid.uuid4().hex
             self.focus[key]=(name,player.name,time.monotonic()+FOCUS_SECONDS,token)
-            try:player.close_form()
+            try:
+                if not self.is_chat_focus(state):player.close_form()
             except Exception as exc:self.logger.warning('CINTERFORGE_DISPLAY_FORM_CLOSE '+str(exc))
             def reopen(key=key,token=token):
                 current=self.focus.get(key)
@@ -409,82 +418,118 @@ class CinterForgeDisplay(Plugin):
         except Exception:
             close(player);raise
 
-    def show_command_form(self,player,name):
-        # A Bedrock ModalForm response consumes the native form. Keep the
-        # camera session, and issue a fresh blank form after native teardown.
+    @staticmethod
+    def is_chat_focus(state):
+        # Existing focus entries also represent Atlas forms and pending resume.
+        # Only an explicitly activated chat lease may consume ordinary chat.
+        return state is not None and state[3].startswith('chat:')
+
+    def show_chat_input(self,player,name):
+        """The physical screen remains visible; native chat is the input field."""
         key=str(player.unique_id)
-        token=uuid.uuid4().hex
-        self.focus[key]=(name,player.name,time.monotonic()+FOCUS_SECONDS,token)
-        def active():
-            state=self.focus.get(key)
-            return state is not None and state[3]==token
-        def close(p):
-            if not active():return
-            self.focus.pop(key,None)
-            self.end_focus(p)
-        def submit(p,values):
-            if not active():return
-            # Invalidate this response immediately; a late close or duplicate
-            # submit from the consumed form cannot terminate the next form.
-            next_token=uuid.uuid4().hex
-            self.focus[key]=(name,p.name,time.monotonic()+FOCUS_SECONDS,next_token)
-            try:
-                if isinstance(values,str):values=json.loads(values)
-                if not isinstance(values,list) or len(values)!=1 or not isinstance(values[0],str):
-                    raise ValueError('Invalid Terminal form response')
-                command=values[0].strip()
-                if name in self.dialog_maps:raise RuntimeError('Use the Atlas navigation dialog.')
-                if command.casefold()=='exit' and name not in self.story_modes:
-                    self.focus.pop(key,None)
-                    self.end_focus(p)
-                    return
-                if command or name in self.story_modes:
-                    if any(v[0]==name for v in self.pending.values()):
-                        raise RuntimeError('Wait for the current Terminal command to finish.')
-                    if len(command)>180 or any(ord(c)<32 for c in command):
-                        raise ValueError('Invalid Terminal command')
-                    if command and name not in self.story_modes and command.split(maxsplit=1)[0].casefold() in ('play','craftmaster') and not p.is_op:
-                        raise PermissionError('This command requires a server operator.')
-                    request=uuid.uuid4().hex
-                    info=self.mp.screen(name).info()
-                    write_json(self.io/(request+'.request.json'),{'screen':name,'player':p.name,'command':command,'operator':bool(p.is_op),'width':info.pixel_width,'height':info.pixel_height})
-                    self.pending[request]=(name,command,time.monotonic())
-                    if name not in self.story_modes:
-                        self.store_transcript(name,self.saved_transcript(name).rstrip()+' '+command+'\n')
-                        self.render(self.mp.screen(name),self.transcripts[name])
-                    self.logger.info('CINTERFORGE_TERMINAL_COMMAND_SUBMITTED '+name)
-            except Exception as exc:
-                self.logger.error('CINTERFORGE_TERMINAL_COMMAND_FAILED: '+str(exc))
-                p.send_message(str(exc))
-            def reopen():
-                state=self.focus.get(key)
-                if state is None or state[3]!=next_token:return
-                current=self.server.get_player(state[1])
-                if current is None or str(current.unique_id)!=key:
-                    self.focus.pop(key,None)
-                    return
-                try:
-                    self.show_mode_form(current,name)
-                except Exception as exc:
-                    self.focus.pop(key,None);self.end_focus(current)
-                    self.logger.error('CINTERFORGE_TERMINAL_FORM_FAILED: '+str(exc))
-                    current.send_message(str(exc))
-            # Do not wait for the host command: poll() renders its output while
-            # the player is already typing the next command.
-            try:
-                self.emit_mount('focus_keepalive',{'player':p.name,'screen':name})
-                self.server.scheduler.run_task(self,reopen,delay=3)
-            except Exception:
-                self.focus.pop(key,None)
-                self.end_focus(p)
-                raise
+        self.focus[key]=(name,player.name,time.monotonic()+FOCUS_SECONDS,'chat:'+uuid.uuid4().hex)
         try:
-            player.send_form(ModalForm(title=FORM_TITLE,controls=[TextInput('',placeholder='Enter command')],on_submit=submit,on_close=close))
             self.emit_mount('focus_keepalive',{'player':player.name,'screen':name})
-            self.logger.info('CINTERFORGE_TERMINAL_FORM_OPEN '+name)
+            player.send_message('Terminal: open chat, type a command, and send. Type :exit to leave.')
+            self.logger.info('CINTERFORGE_TERMINAL_CHAT_OPEN '+name)
         except Exception:
-            close(player)
+            self.focus.pop(key,None)
+            self.end_focus(player)
             raise
+
+    def arcade_event(self,player,name,kind,**extra):
+        self.server.dispatch_command(self.server.command_sender,'scriptevent cinter:npc_ui_arcade_native '+json.dumps(
+            {'player':player.name,'screen':name,'object':self.arcades[name],'kind':kind,**extra},separators=(',',':'),ensure_ascii=True))
+
+    def open_arcade(self,player,name,object_id):
+        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}',object_id):raise ValueError('Invalid Arcade identity')
+        key=str(player.unique_id)
+        if key in self.focus or any(state[0]==name for state in self.focus.values()):raise ValueError('Arcade already in use')
+        self.mp.screen(name)
+        if name in self.arcades and self.arcades[name]!=object_id:raise ValueError('Arcade screen binding changed')
+        self.arcades[name]=object_id
+        self.show_chat_input(player,name)
+        try:self.arcade_event(player,name,'arcade_open')
+        except Exception:
+            self.release_arcade(player,name,notify=False);raise
+
+    def release_arcade(self,player,name,notify=True):
+        key=str(player.unique_id);state=self.focus.get(key)
+        if name not in getattr(self,'arcades',{}) or state is None or state[0]!=name:return False
+        self.focus.pop(key,None)
+        if notify:self.arcade_event(player,name,'arcade_close')
+        self.end_focus(player)
+        return True
+
+    def arcade_frame(self,player,q):
+        error=''
+        try:
+            name=q['screen'];token=q['frame'];state=self.focus.get(str(player.unique_id))
+            if not self.is_chat_focus(state) or state[0]!=name or self.arcades.get(name)!=q['object']:raise ValueError('Arcade frame has no active display lease')
+            if not re.fullmatch(r'[a-f0-9]{32}',token):raise ValueError('Invalid Arcade frame token')
+            path=self.io/(token+'.arcade.png')
+            if path.is_symlink() or path.stat().st_size>4*1024*1024:raise ValueError('Invalid Arcade frame file')
+            with Image.open(path) as source:
+                if source.size!=(1024,1024) or source.format!='PNG':raise ValueError('Invalid Arcade bitmap dimensions')
+                screen=self.mp.screen(name);info=screen.info()
+                frame=source.convert('RGBA').resize((info.pixel_width,info.pixel_height),Image.Resampling.NEAREST)
+                screen.update_region(0,0,frame.width,frame.height,frame.tobytes(),format='rgba8888')
+        except Exception as exc:
+            error=str(exc);self.logger.error('CINTERFORGE_ARCADE_FRAME_FAILED: '+error)
+        self.server.dispatch_command(self.server.command_sender,'scriptevent cinter:npc_ui_arcade_frame_ack '+json.dumps(
+            {'player':player.name,'nonce':q['nonce'],'_receipt':q['_receipt'],'error':error[:200]},ensure_ascii=True,separators=(',',':')))
+
+    @event_handler
+    def chat_input(self,event: PlayerChatEvent):
+        player=event.player
+        key=str(player.unique_id)
+        state=self.focus.get(key)
+        if not self.is_chat_focus(state):return
+        if state[2]<=time.monotonic():
+            # Never route an expired lease to the interpreter. This first
+            # message is still private; subsequent chat is normal.
+            event.cancel()
+            if not self.release_arcade(player,state[0]):
+                self.focus.pop(key,None);self.end_focus(player)
+            player.send_message('Terminal session expired. Open the screen again.')
+            return
+        # Never broadcast focused input, even when validation or execution
+        # fails. No player-supplied name, screen ID or command prefix is trusted.
+        if event.is_cancelled:return
+        event.cancel()
+        name=state[0]
+        try:
+            command=event.message.strip()
+            if command.casefold()==':exit' or (command.casefold()=='exit' and name not in self.story_modes):
+                if not self.release_arcade(player,name):
+                    self.focus.pop(key,None);self.end_focus(player)
+                return
+            if not command or len(command)>180 or any(ord(c)<32 for c in command):
+                raise ValueError('Invalid Terminal command')
+            if name in getattr(self,'arcades',{}):
+                self.arcade_event(player,name,'arcade_chat',command=command)
+                self.emit_mount('focus_keepalive',{'player':player.name,'screen':name})
+                self.focus[key]=(name,player.name,time.monotonic()+FOCUS_SECONDS,state[3])
+                return
+            if name in self.map_modes:raise RuntimeError('Use the Atlas navigation controls.')
+            if any(v[0]==name for v in self.pending.values()):
+                raise RuntimeError('Wait for the current Terminal command to finish.')
+            if name not in self.story_modes and command.split(maxsplit=1)[0].casefold() in ('play','craftmaster') and not player.is_op:
+                raise PermissionError('This command requires a server operator.')
+            # Keep the existing host command transport and application state.
+            self.emit_mount('focus_keepalive',{'player':player.name,'screen':name})
+            self.focus[key]=(name,player.name,time.monotonic()+FOCUS_SECONDS,state[3])
+            request=uuid.uuid4().hex
+            info=self.mp.screen(name).info()
+            write_json(self.io/(request+'.request.json'),{'screen':name,'player':player.name,'command':command,'operator':bool(player.is_op),'width':info.pixel_width,'height':info.pixel_height})
+            self.pending[request]=(name,command,time.monotonic())
+            if name not in self.story_modes:
+                self.store_transcript(name,self.saved_transcript(name).rstrip()+' '+command+'\n')
+                self.render(self.mp.screen(name),self.transcripts[name])
+            self.logger.info('CINTERFORGE_TERMINAL_COMMAND_SUBMITTED '+name)
+        except Exception as exc:
+            self.logger.error('CINTERFORGE_TERMINAL_COMMAND_FAILED: '+str(exc))
+            player.send_message(str(exc))
 
     def restore_screen(self,name):
         screen=self.mp.screen(name)
@@ -593,14 +638,15 @@ class CinterForgeDisplay(Plugin):
                 self.logger.info('CINTERFORGE_DISPLAY_MAP_READY '+name)
             return
         if entering:
-            # Release the native command form and camera, so the player can aim
-            # at the actual map controls. Do not change the normal/IF form path.
+            # Release the input focus and camera so the player can aim at
+            # the actual map controls.
             for key,state in list(self.focus.items()):
                 if state[0]!=name:continue
                 self.focus.pop(key,None)
                 player=self.server.get_player(state[1])
                 if player is not None:
-                    try:player.close_form()
+                    try:
+                        if not self.is_chat_focus(state):player.close_form()
                     except Exception as exc:self.logger.warning('CINTERFORGE_DISPLAY_MAP_FORM_CLOSE '+str(exc))
                     finally:self.end_focus(player)
             self.emit_mount('map_mode',{'screen':name,'active':True})
@@ -611,13 +657,18 @@ class CinterForgeDisplay(Plugin):
         self.focus.pop(str(event.player.unique_id),None)
 
     def poll(self):
-        for key,(_,name,deadline,_) in list(self.focus.items()):
+        for key,state in list(self.focus.items()):
+            _,name,deadline,_=state
             if time.monotonic()>=deadline:
-                self.focus.pop(key,None)
                 player=self.server.get_player(name)
+                if player is not None and self.release_arcade(player,state[0]):
+                    player.send_message('Terminal session expired. Normal chat restored.');continue
+                self.focus.pop(key,None)
                 if player is not None:
-                    try: player.close_form()
+                    try:
+                        if not self.is_chat_focus(state):player.close_form()
                     finally: self.end_focus(player)
+                    if self.is_chat_focus(state):player.send_message('Terminal session expired. Normal chat restored.')
         if not self.mount_ready and self.mount_probe_token and self.mount_probe_count<20:
             self.mount_probe_count+=1
             self.emit_mount('mount_probe',{'token':self.mount_probe_token})
@@ -644,7 +695,10 @@ class CinterForgeDisplay(Plugin):
                         if p is not None:p.send_message(result.get('output','Terminal command failed.'))
                         if resume or name in self.story_modes:
                             self.focus.pop(key,None)
-                            if p is not None:p.close_form();self.end_focus(p)
+                            if p is not None:
+                                try:
+                                    if not self.is_chat_focus(state):p.close_form()
+                                finally:self.end_focus(p)
                     if name in self.dialog_maps and command!='refresh':self.switch_forms(name)
                     elif not resume and name not in self.story_modes and name not in self.map_modes:
                         self.store_transcript(name,self.saved_transcript(name)+result.get('output','')+'\n> ')
@@ -684,7 +738,8 @@ class CinterForgeDisplay(Plugin):
                     self.focus.pop(key,None)
                     p=self.server.get_player(state[1])
                     if p is not None:
-                        try:p.close_form()
+                        try:
+                            if not self.is_chat_focus(state):p.close_form()
                         finally:self.end_focus(p)
 
             finally:

@@ -15,6 +15,7 @@ Architecture notes:
 """
 
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member, organized_source
 from cf.ifserver.data.project_paths import authored_root
 
 from .process_launch import run_process
@@ -3992,7 +3993,7 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
             raise PermissionError('Website input escapes authored Data')
         return path.read_bytes()
 
-    config_path = data / 'website.json'
+    config_path = authored_member(data, 'website.json')
     config = json.loads(read(config_path)) if config_path.is_file() else {}
     if not isinstance(config, dict):
         raise ValueError('website.json must be an object')
@@ -4018,7 +4019,7 @@ def source_story_website_preview(project: Path, semantic: dict[str, Any], profil
 
     sections = {}
     for name, category, old_name in [('people','person','characters'), ('places','room','rooms'), ('things','thing','objects')]:
-        files = [p for p in (data / f'{name}.json', data / f'{old_name}.json') if p.is_file()]
+        files = [p for p in (authored_member(data, f'{name}.json'), authored_member(data, f'{old_name}.json')) if p.is_file()]
         if len(files) > 1:
             raise ValueError(f'Ambiguous website catalog: {name}')
         catalog = json.loads(read(files[0])) if files else []
@@ -4089,7 +4090,7 @@ window.addEventListener('hashchange',display);display();})();</script>"""
             '<p class="eyebrow">Private authoring preview · not a published website</p>'
             f'<section class="cf-site-section" id="home"><h1>{text(home.get("heading") or title)}</h1><p class="lead">{text(home.get("description") or semantic["metadata"].get("description") or "")}</p>{site_link}</section>'
             f'{content}</main><footer>Source {text(semantic["source_sha256"])} · Experimental semantic candidate</footer>{navigation_script}</body></html>')
-    theme_paths = [data / 'WebsiteTheme/style.css', data / 'craftu/style.css']
+    theme_paths = [authored_member(data, 'WebsiteTheme/style.css'), data / 'craftu/style.css']
     theme = next((p for p in theme_paths if p.is_file()), None)
     css = read(theme) if theme else b'body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#243640;background:#f7f8f7}header{background:#243640;color:white;padding:1rem}header a{color:white;margin-right:1rem}main,footer,.masthead,.topnav{max-width:70rem;margin:auto;padding:1rem}section{margin:2rem 0}.schoolgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1rem}.school-card{background:white;border:1px solid #d5d9dc;padding:1rem}small{display:block}'
     css += b'\n[hidden]{display:none!important}pre{white-space:pre-wrap;overflow-wrap:anywhere}footer{overflow-wrap:anywhere}.topnav a[aria-current=page]{font-weight:bold;text-decoration:underline}.school-card summary{cursor:pointer}.cf-site-section input{font:inherit;max-width:100%;margin-bottom:1rem}\n'
@@ -4117,7 +4118,7 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
         raise ValueError('Missing or unsafe authored Data directory')
     if semantic['source_sha256'] != profile['source_sha256']:
         raise ValueError('Website semantic/native source mismatch')
-    config_path = data / 'website.json'
+    config_path = authored_member(data, 'website.json')
     if config_path.is_file() and not config_path.resolve().is_relative_to(data.resolve()):
         raise PermissionError('Website configuration escapes authored Data')
     config = json.loads(config_path.read_text('utf-8')) if config_path.is_file() else {}
@@ -4223,7 +4224,7 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
         artwork = json.loads(registry.read_text('utf-8')).get('records', {}) if registry else {}
         rows: dict[str, list[dict[str, Any]]] = {}
         for group, category, legacy in [('people', 'person', 'characters'), ('places', 'room', 'rooms'), ('things', 'thing', 'objects')]:
-            catalogs = [data / name for name in (group + '.json', legacy + '.json') if (data / name).is_file()]
+            catalogs = [authored_member(data, name) for name in (group + '.json', legacy + '.json') if authored_member(data, name).is_file()]
             if len(catalogs) > 1:
                 raise ValueError(f'Ambiguous website catalog: {group}')
             if catalogs and not safe_file(catalogs[0], data):
@@ -4397,7 +4398,7 @@ def build_source_story_site(project: Path, semantic: dict[str, Any], profile: di
 
         # Preserve authored theme resources and relative paths. Format only
         # the generated CSS copy; never modify the original theme.
-        theme = data / 'WebsiteTheme'
+        theme = authored_member(data, 'WebsiteTheme')
         if theme.is_dir():
             for src in sorted(theme.rglob('*')):
                 if safe_file(src, theme) and src.suffix.lower() in {'.css', '.js', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.otf'}:
@@ -4733,7 +4734,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
                       '  </main>', '  <footer>', f'    <p>{html(title)}</p>', '  </footer>', '</body>', '</html>']
             write(name, '\n'.join(lines))
 
-        audio_ref = config.get('audio', 'Sounds/Atlas.mp3')
+        audio_ref = config.get('audio', 'Media/Sounds/Welcome.mp3' if organized_source(data) else 'Sounds/Atlas.mp3')
         audio = ''
         if audio_ref:
             if not isinstance(audio_ref, str):
@@ -4755,7 +4756,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
         if cards_enabled and config['cards'].get('completion_reward'):
             landing += ['    <h2>Story Card</h2>', '    <p>Unlocked by winning the story.</p>',
                         entity_card('story', title, logo, 0, completion=True)]
-        world_path = data / 'world.json'
+        world_path = authored_member(data, 'world.json')
         if world_path.is_file():
             if not safe_file(world_path, data):
                 raise PermissionError('Unsafe world.json')
@@ -4844,7 +4845,7 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
         # layout anchors directly for the logical view without a duplicate map.
         # Never use object numbers or infer a missing location from its name.
         def authored_json(name):
-            path = data / name
+            path = authored_member(data, name)
             if not path.exists():
                 return {}
             if not safe_file(path, data):
@@ -4860,8 +4861,8 @@ for (const panel of document.querySelectorAll("[data-talk-character]")) {
 
         logical = authored_json('map.json')
         layout = authored_json('layout.json')
-        if not (data / 'map.json').exists():
-            if (data / 'map/map.json').is_file():
+        if not (authored_member(data, 'map.json')).exists():
+            if (authored_member(data, 'map/map.json')).is_file():
                 logical = authored_json('map/map.json')
             else:
                 from cf.ifserver.data.project_source import layout_map_overlay

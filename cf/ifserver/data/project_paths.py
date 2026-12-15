@@ -1,20 +1,21 @@
 """Authoritative Interactive Fiction project topology.
 
-Each project owns authored Data and Source. Source-backed builds generate Source/Intermediates, Game and Site.
+Organized projects own Source and generate Intermediates, Game and Site. Flat Source and Data remain readable.
 Legacy compiled-only projects retain their existing Story/Play layout. Shared Assets remain outside the project.
 """
 from __future__ import annotations
 from pathlib import Path
 import os
 import re
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_root, authored_member, organized_source, semantic_directory
 
 
 
 
 def project_semantic_root(project: Path, *, source_backed: bool = False) -> Path:
     project = Path(project)
-    canonical = project / "Source" / "Intermediates"
-    return canonical if source_backed or (canonical / "candidate.json").is_file() else project / "Story"
+    canonical = semantic_directory(project)
+    return canonical if source_backed or organized_source(project / "Source") or (canonical / "candidate.json").is_file() else project / "Story"
 
 
 def project_game_root(project: Path, *, source_backed: bool = False) -> Path:
@@ -25,8 +26,8 @@ def project_game_root(project: Path, *, source_backed: bool = False) -> Path:
 
 def project_validation_root(project: Path, *, source_backed: bool = False) -> Path:
     project = Path(project)
-    canonical = project / "Source" / "Intermediates" / "Validation"
-    return canonical if source_backed or canonical.exists() or (canonical.parent / "candidate.json").is_file() else project / "Validation"
+    canonical = semantic_directory(project) / "Validation"
+    return canonical if source_backed or organized_source(project / "Source") or canonical.exists() or (canonical.parent / "candidate.json").is_file() else project / "Validation"
 
 
 def repo_root() -> Path:
@@ -87,7 +88,7 @@ def configured_build_project() -> Path | None:
         raise ValueError(f"Selected Story lacks authored Source: {path}")
     # Never publish generated outputs through a symbolic link outside the
     # selected project. The editable source/data remain in the chosen folder.
-    for relative in ("Source/Intermediates", "Game", "Site", "Story", "Play", "Validation"):
+    for relative in ("Source/Intermediates", "Intermediates", "Cards", "Game", "Site", "Story", "Play", "Validation"):
         if (path / relative).is_symlink():
             raise PermissionError(f"Unsafe selected Story output: {path / relative}")
     return path
@@ -464,11 +465,6 @@ def project_root(alias: str) -> Path:
     if len(matches) == 1:
         return matches[0]
     raise KeyError(f"No unique IF project for alias {alias!r}")
-
-
-def authored_root(project):
-    project = Path(project)
-    return project/'Source' if (project/'Source/world.json').is_file() else project/'Data'
 
 
 def data_dir(alias: str) -> Path:

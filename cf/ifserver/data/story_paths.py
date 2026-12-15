@@ -1,4 +1,5 @@
 """Read-only authored command path replay; never contact a running game or world."""
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 import json
 import math
 from pathlib import Path
@@ -23,12 +24,12 @@ def story_path_preview(project, source, kind):
             return {'steps': [], 'note': 'No authored validation path.'}
         commands = contract['commands']
     else:
-        commands = load(data / 'walkthrough.json')
+        commands = load(authored_member(data, 'walkthrough.json'))
     if not isinstance(commands, list) or any(not isinstance(c, str) or not c.strip() for c in commands):
         raise ValueError('Expected an authored command sequence')
     if not commands:
         return {'steps': [], 'note': 'No authored walkthrough steps.'}
-    layout = load(data / 'layout.json')
+    layout = load(authored_member(data, 'layout.json'))
     anchors = {}
     for group in ('places', 'people', 'things'):
         for key, row in layout.get(group, {}).items():

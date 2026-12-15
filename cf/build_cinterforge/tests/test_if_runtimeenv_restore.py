@@ -855,6 +855,26 @@ def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monke
     assert published == ([('mac', 'beta')] if command[0]=='publish' else [('mac','beta'),('linux','beta'),('win','beta')])
 
 
+@pytest.mark.parametrize('authored_relative', ['Data', 'Source/Story'])
+def test_product_stage_copies_authored_map_shell(tmp_path, authored_relative):
+    from cf.build_cinterforge.interactiveFiction import stage_if_story_products
+    from cf.ifserver.data.project_paths import authored_root
+
+    project = tmp_path / 'STORY-Map-Shell'
+    authored = project / authored_relative
+    authored.mkdir(parents=True)
+    staged = tmp_path / 'StagedStory'
+    staged.mkdir()
+    source = authored / 'map_shell.json'
+    source.write_text('{"saved_layout": true}\n', encoding='utf-8')
+    destination = staged / 'map_shell.json'
+    destination.write_text('{"stale_layout": true}\n', encoding='utf-8')
+
+    stage_if_story_products._stage_map_shell(authored_root(project), staged)
+
+    assert destination.read_bytes() == source.read_bytes()
+
+
 def test_standalone_play_generated_entrypoints_and_resource_closure(tmp_path):
     from cf.build_cinterforge.interactiveFiction import stage_if_story_products as stage, build_if_packs as packs
     root=tmp_path/'Play'
@@ -1798,19 +1818,21 @@ Carry out completing:
     monkeypatch.setattr(u, '_installed_agatha_projects_root', lambda: projects)
     calls = []
     def translate(command, **kwargs):
+        import subprocess
         calls.append(command)
         if command[0] == str(backend):
             assert '-G' in command
             assert Path(command[-2]) == Path(calls[-2][calls[-2].index('-project')+1]) / 'Build/auto.inf'
             assert Path(command[-2]).read_text() == 'fixture generated source'
             Path(command[-1]).write_bytes(glulx)
-            return
+            return subprocess.CompletedProcess(command, 0, stdout="")
         target = Path(command[command.index('-project')+1])
         assert (target/'Source/story.ni').read_bytes() == source.read_bytes()
         (target/'Build/auto.inf').write_text('fixture generated source')
         (target/'Index').mkdir()
         (target/'Index/World.html').write_text('''<p class="tightin1">room &gt; <b>Lobby</b></p>
 <p class="hangingin1">location-key: <span class="indexdullblue">"lobby"</span></p>''')
+        return subprocess.CompletedProcess(command, 0, stdout="")
     monkeypatch.setattr(u, 'run_process', translate)
     real_native_game = native_game.NativeGame
     monkeypatch.setattr(native_game, 'NativeGame', lambda *a, **k: pytest.fail('No gameplay execution in Build'))
@@ -1947,15 +1969,17 @@ Carry out completing:
     assert verify_source_story_product(incomplete, identity=incomplete.name, project=project) == incomplete_receipt
     retained = set(root.iterdir())
     def bad_backend(command, **kwargs):
+        import subprocess
         if command[0] == str(backend):
             Path(command[-1]).write_bytes(b'bad')
-        else:
-            translate(command, **kwargs)
+            return subprocess.CompletedProcess(command, 0, stdout='')
+        return translate(command, **kwargs)
     monkeypatch.setattr(u, 'run_process', bad_backend)
     with pytest.raises(RuntimeError, match='Glulx validation failed'):
         u.prepare_inform7_build_candidate(tmp_path,project)
     assert set(root.iterdir()) == retained
-    monkeypatch.setattr(u, 'run_process', lambda *a, **k: None)
+    import subprocess
+    monkeypatch.setattr(u, 'run_process', lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout=''))
     with pytest.raises(RuntimeError, match='no Build/auto.inf'):
         u.prepare_inform7_build_candidate(tmp_path,project)
     assert old.read_bytes() == before[old]
@@ -2692,7 +2716,8 @@ def test_games_only_arcade_uses_existing_catalog_and_interpreters(tmp_path, monk
     arcade.close();ref.close.assert_called_once()
 
 
-def test_portable_story_entity_catalog(tmp_path):
+@pytest.mark.parametrize("organized", [False, True])
+def test_portable_story_entity_catalog(tmp_path, organized):
     import json
     from ServerSDK.Common.InteractiveFiction.StoryEntities import resolve_catalog
     from cf.ifserver.engine.source_topology import inform7_source_outline
@@ -2703,25 +2728,28 @@ def test_portable_story_entity_catalog(tmp_path):
     from cf.ifserver.engine.story_bindings import inspect_story_bindings
     project = tmp_path/'STORY-Portable'
     data = project/'Source'
-    entity = data/'People/guide'
+    catalog_root = data/'Story' if organized else data
+    catalog_root.mkdir(parents=True)
+    prefix = 'Media/People/guide/' if organized else 'People/guide/'
+    entity = data/prefix
     entity.mkdir(parents=True)
-    (data/'world.json').write_text('{}')
+    (catalog_root/'world.json').write_text('{}')
     (entity/'Portrait.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>')
     (entity/'Guide.rive').write_text('! version = 2.0\n+ hello\n- Hello.\n')
     record = {'id':'guide','name':'Portable Guide','description':'Entity-local biography.',
               'portrait':'Portrait.svg','dialogue':'Guide.rive'}
     metadata = entity/'entity.json'
     metadata.write_text(json.dumps(record))
-    rows = [{'id':'guide','entity':'People/guide/entity.json','initial_location_id':'hall'}]
-    catalog = data/'people.json'
+    rows = [{'id':'guide','entity':prefix+'entity.json','initial_location_id':'hall'}]
+    catalog = catalog_root/'people.json'
     catalog.write_text(json.dumps(rows))
-    (data/'places.json').write_text(json.dumps([{'id':'hall','name':'Hall'}]))
-    (data/'things.json').write_text('[]')
+    (catalog_root/'places.json').write_text(json.dumps([{'id':'hall','name':'Hall'}]))
+    (catalog_root/'things.json').write_text('[]')
     source = '"Portable" by CinterForge\n\nA room has a text called location-key.\nA person has a text called character-key.\nThe Hall is a room.\nThe location-key of the Hall is "hall".\nThe Guide is a person in the Hall.\nThe character-key of the Guide is "guide".\nThe player is in the Hall.\n'
     semantic = inform7_source_outline(source)
     profile = compile_native_profile(source, outline=semantic)
     assert not profile['diagnostics'], profile['diagnostics']
-    expected = {**record,'portrait':'People/guide/Portrait.svg','dialogue':'People/guide/Guide.rive','initial_location_id':'hall'}
+    expected = {**record,'portrait':prefix+'Portrait.svg','dialogue':prefix+'Guide.rive','initial_location_id':'hall'}
     assert resolve_catalog(data,'people',rows) == [expected]
     assert _canonical_catalog_dataset(data,'characters')['records']['guide'] == expected
     assert story_dialogue_context(project,semantic,profile)['people']['guide']['dialogue'] == expected['dialogue']

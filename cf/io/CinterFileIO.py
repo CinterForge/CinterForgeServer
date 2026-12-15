@@ -2070,7 +2070,9 @@ async def initializeServer(cinter):
     separator = "\\"
     
   # models_src_path = os.path.realpath(resource_path("../../Models/"))
-  source_checkout_root = _cinterforgeSourceCheckoutRootPath(os.path.dirname(os.path.realpath(__file__)), cinterforgeAppRootPath(), os.getcwd())
+  native_desktop = bool(os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip())
+  source_checkout_root = "" if native_desktop else _cinterforgeSourceCheckoutRootPath(
+    os.path.dirname(os.path.realpath(__file__)), cinterforgeAppRootPath(), os.getcwd())
   production_packaged_build = not bool(source_checkout_root)
   if _cinterforgeIsDebugStorageMode():
     psd_src_path = cinterforgeTemplateSourcePath() + separator
@@ -2124,7 +2126,7 @@ async def initializeServer(cinter):
     parsed_data["workspace_buttons"] = False
     parsed_data["status_bar"] = True
     parsed_data["help_button"] = False
-  elif try_import("cintermsg"):
+  elif try_import("cintermsg") and app_host != "Desktop":
     parsed_data["app_mode"] = "Internal"
     parsed_data["default_workspace"] = "Collection"
     parsed_data["workspace_buttons"] = True
@@ -2138,7 +2140,9 @@ async def initializeServer(cinter):
     parsed_data["help_button"] = False
   elif app_host == "Desktop":
     parsed_data["app_mode"] = "Desktop"
-    parsed_data["default_workspace"] = "Collection"
+    parsed_data["default_workspace"] = "Terminal"
+    # No paid capability is exposed until the hosted account authority supplies grants.
+    parsed_data["entitlements"] = []
     parsed_data["workspace_buttons"] = True
     parsed_data["status_bar"] = True
     parsed_data["help_button"] = False
@@ -2147,68 +2151,90 @@ async def initializeServer(cinter):
   parsed_data["machine_name"] = strip_dot_local_machine_name(socket.gethostname())
   print(f"cinter.machineName: {parsed_data['machine_name']}")
   cinter.machineName = parsed_data["machine_name"]
-  try:
-    (persona_name, steam_id_64, steam_id_short, stead_id_hashed) = get_current_steam_id()
-    print(f"Steam User: {persona_name}")
-    parsed_data["steam_user"] = persona_name
-    parsed_data["steam_display_name"] = persona_name
-    parsed_data["steam_name"] = persona_name
-    parsed_data["steam_id_64"] = steam_id_64
-    parsed_data["steam_id"] = steam_id_short
-    parsed_data["steam_id_hashed"] = stead_id_hashed
-  except Exception as e:
-    parsed_data["steam_user"] = socket.gethostname()
-    parsed_data["steam_display_name"] = parsed_data["steam_user"]
-    parsed_data["steam_name"] = parsed_data["steam_user"]
-    parsed_data["steam_id_64"] = 0
-    parsed_data["steam_id"] = 0
-    parsed_data["steam_id_hashed"] = ensure_six_characters(parsed_data["machine_name"])
-    print(f"Steam Error: {e}")
-  cinter.steam_user = parsed_data.get("steam_user", "")
-  cinter.steamUser = parsed_data.get("steam_user", "")
-  cinter.steam_user_name = parsed_data.get("steam_user", "")
-  cinter.steam_display_name = parsed_data.get("steam_display_name", parsed_data.get("steam_user", ""))
-  cinter.steamDisplayName = parsed_data.get("steam_display_name", parsed_data.get("steam_user", ""))
-  cinter.steam_name = parsed_data.get("steam_name", parsed_data.get("steam_display_name", parsed_data.get("steam_user", "")))
-  cinter.steamName = parsed_data.get("steam_name", parsed_data.get("steam_display_name", parsed_data.get("steam_user", "")))
-  cinter.steam_id_hashed = parsed_data["steam_id_hashed"]
-  cinter.steamIdHashed = parsed_data["steam_id_hashed"]
-  cinter.steam_id_hash = parsed_data["steam_id_hashed"]
-  cinter.gMachineNameHashed = parsed_data["steam_id_hashed"]
-  cinterforge_set_session_publisher_id(parsed_data["steam_id_hashed"])
-  cinterforge_set_session_publisher_display_name(parsed_data.get("steam_display_name") or parsed_data.get("steam_name") or parsed_data.get("steam_user") or parsed_data.get("machine_name") or "User")
-
-
-  try:
-    print(f"save_cinter: {cinterforgeDocumentsPath()}")
-    save_cinter(cinter, cinterforgeDocumentsPath())
-
+  if native_desktop:
+    # No hosted account authority is connected yet. A local browsing session
+    # must not invent a publisher or depend on a Steam login. Existing Cards
+    # remain readable; generating a UCI requires a real publisher grant.
+    global _cinterforge_session_publisher_id, _cinterforge_session_publisher_display_name
+    _cinterforge_session_publisher_id = ""
+    _cinterforge_session_publisher_display_name = ""
+    parsed_data.update({
+      "steam_user": "Signed out", "steam_display_name": "Signed out",
+      "steam_name": "Signed out", "steam_id_64": 0, "steam_id": 0,
+      "steam_id_hashed": "", "current_number": 0, "next_number": 0,
+      "next_control_card_uci": "", "account_authenticated": False,
+    })
+    for name in ("steam_id_hashed", "steamIdHashed", "steam_id_hash", "gMachineNameHashed"):
+      setattr(cinter, name, "")
+    for name in ("steam_user", "steamUser", "steam_user_name", "steam_display_name",
+                 "steamDisplayName", "steam_name", "steamName"):
+      setattr(cinter, name, "Signed out")
     last_uci = get_last_loaded_card()
-    parsed_data['last_loaded_card'] = last_uci
-    # Compatibility during the browser transition; both fields carry the same type-agnostic UCI.
-    parsed_data['last_control_card'] = last_uci
-    print(f"last_loaded_card: {parsed_data['last_loaded_card']}")
-
-
-    now = datetime.now()
-    folder_name = now.strftime("%Y%m%d")
-    todays_folder_path = os.path.join(cinterforgeControlCardsPath(),folder_name)
-    todays_folder_exists = os.path.exists(todays_folder_path)
-    next_control_card = peek_next_control_card_uci(cinter, now)
-
-    print(f"todays_folder_exists : {todays_folder_exists}")
-
-    parsed_data["current_number"] = next_control_card["current_number"]
-    parsed_data["next_number"] = next_control_card["next_number"]
-    parsed_data["next_control_card_uci"] = next_control_card["uci"]
-    print(f"current_number : {parsed_data['current_number']}")
+    parsed_data["last_loaded_card"] = last_uci
+    parsed_data["last_control_card"] = last_uci
+  else:
     try:
-      save_cinter(cinter, cinterforgeDocumentsPath())
-    except Exception as save_error:
-      print_log(f"save_cinter after UCI allocation failed: {save_error}")
+      (persona_name, steam_id_64, steam_id_short, stead_id_hashed) = get_current_steam_id()
+      print(f"Steam User: {persona_name}")
+      parsed_data["steam_user"] = persona_name
+      parsed_data["steam_display_name"] = persona_name
+      parsed_data["steam_name"] = persona_name
+      parsed_data["steam_id_64"] = steam_id_64
+      parsed_data["steam_id"] = steam_id_short
+      parsed_data["steam_id_hashed"] = stead_id_hashed
+    except Exception as e:
+      parsed_data["steam_user"] = socket.gethostname()
+      parsed_data["steam_display_name"] = parsed_data["steam_user"]
+      parsed_data["steam_name"] = parsed_data["steam_user"]
+      parsed_data["steam_id_64"] = 0
+      parsed_data["steam_id"] = 0
+      parsed_data["steam_id_hashed"] = ensure_six_characters(parsed_data["machine_name"])
+      print(f"Steam Error: {e}")
+    cinter.steam_user = parsed_data.get("steam_user", "")
+    cinter.steamUser = parsed_data.get("steam_user", "")
+    cinter.steam_user_name = parsed_data.get("steam_user", "")
+    cinter.steam_display_name = parsed_data.get("steam_display_name", parsed_data.get("steam_user", ""))
+    cinter.steamDisplayName = parsed_data.get("steam_display_name", parsed_data.get("steam_user", ""))
+    cinter.steam_name = parsed_data.get("steam_name", parsed_data.get("steam_display_name", parsed_data.get("steam_user", "")))
+    cinter.steamName = parsed_data.get("steam_name", parsed_data.get("steam_display_name", parsed_data.get("steam_user", "")))
+    cinter.steam_id_hashed = parsed_data["steam_id_hashed"]
+    cinter.steamIdHashed = parsed_data["steam_id_hashed"]
+    cinter.steam_id_hash = parsed_data["steam_id_hashed"]
+    cinter.gMachineNameHashed = parsed_data["steam_id_hashed"]
+    cinterforge_set_session_publisher_id(parsed_data["steam_id_hashed"])
+    cinterforge_set_session_publisher_display_name(parsed_data.get("steam_display_name") or parsed_data.get("steam_name") or parsed_data.get("steam_user") or parsed_data.get("machine_name") or "User")
 
-  except Exception as e:
-    print_log(f"Error with card folder scale {e}")
+
+    try:
+      print(f"save_cinter: {cinterforgeDocumentsPath()}")
+      save_cinter(cinter, cinterforgeDocumentsPath())
+
+      last_uci = get_last_loaded_card()
+      parsed_data['last_loaded_card'] = last_uci
+      # Compatibility during the browser transition; both fields carry the same type-agnostic UCI.
+      parsed_data['last_control_card'] = last_uci
+      print(f"last_loaded_card: {parsed_data['last_loaded_card']}")
+
+
+      now = datetime.now()
+      folder_name = now.strftime("%Y%m%d")
+      todays_folder_path = os.path.join(cinterforgeControlCardsPath(),folder_name)
+      todays_folder_exists = os.path.exists(todays_folder_path)
+      next_control_card = peek_next_control_card_uci(cinter, now)
+
+      print(f"todays_folder_exists : {todays_folder_exists}")
+
+      parsed_data["current_number"] = next_control_card["current_number"]
+      parsed_data["next_number"] = next_control_card["next_number"]
+      parsed_data["next_control_card_uci"] = next_control_card["uci"]
+      print(f"current_number : {parsed_data['current_number']}")
+      try:
+        save_cinter(cinter, cinterforgeDocumentsPath())
+      except Exception as save_error:
+        print_log(f"save_cinter after UCI allocation failed: {save_error}")
+
+    except Exception as e:
+      print_log(f"Error with card folder scale {e}")
     
   if platform.system() == "Darwin":
     (mac_ver, mac_build, mac_name) = platform.mac_ver()
@@ -2279,7 +2305,7 @@ async def initializeServer(cinter):
   if hasattr(cinter,"httpRequest") and cinter.httpRequest is not None:
     print(f"Server Responding via http: templates={template_count}")
     cinter.httpRequest.send_response(200)
-    cinter.httpRequest.send_header("Content-type", "text/json")
+    cinter.httpRequest.send_header("Content-type", "application/json")
     cinter.httpRequest.end_headers()
     cinter.httpRequest.wfile.write(bytes(json_string, "utf-8"))
 
@@ -2340,6 +2366,11 @@ def cinterforgeWebsiteRootPath():
   Debug serves Hugo's live output in the sibling Builds directory. Release
   serves only the copy packaged inside the application resources.
   """
+  desktop_site = _cinterforge_env_path("CINTERFORGE_DESKTOP_SITE_ROOT")
+  if desktop_site:
+    if not (Path(desktop_site) / "index.html").is_file():
+      raise RuntimeError("Missing installed Desktop WebApp: " + desktop_site)
+    return desktop_site
   if _cinterforgeBuildMode() == "Debug":
     builds_root = _cinterforge_env_path("CINTERFORGE_STORAGE_ROOT", "CINTERFORGE_INSTALL_STORAGE_ROOT")
     if not builds_root:
@@ -2352,6 +2383,9 @@ def cinterforgeWebsiteRootPath():
 def cinterforgeAppRootPath():
   """Locate immutable application resources, never Steam mutable storage."""
   folder_path = os.path.dirname(os.path.realpath(__file__))
+  desktop_root = _cinterforge_env_path("CINTERFORGE_DESKTOP_APP_ROOT")
+  if desktop_root:
+    return desktop_root
 
   if _cinterforgeBuildMode() == "Debug":
     builds_root = _cinterforge_env_path("CINTERFORGE_STORAGE_ROOT", "CINTERFORGE_INSTALL_STORAGE_ROOT")
@@ -2919,6 +2953,7 @@ def _cinterforge_pack_metadata_from_blobs(source_path, blobs):
           return str(value).strip()
     return ""
 
+  metadata["content_id"] = first_value("content_id")
   metadata["steam_app_id"] = first_value("steam_app_id", "app_id", "appid", "steamAppId", "AppID")
   metadata["app_id"] = metadata["steam_app_id"]
   metadata["appid"] = metadata["steam_app_id"]
@@ -2933,7 +2968,7 @@ def _cinterforge_pack_metadata_from_blobs(source_path, blobs):
     rel = Path(source_path).relative_to(Path(cinterforgeDLCInstallPath()))
     if rel.parts:
       folder_name = rel.parts[0]
-      if not metadata["steam_app_name"]:
+      if not metadata["steam_app_name"] and not metadata["content_id"]:
         metadata["steam_app_name"] = folder_name
       if not metadata["pack_models_folder"]:
         metadata["pack_models_folder"] = folder_name
@@ -3255,6 +3290,30 @@ def _cinterforge_refresh_persistent_plugin_catalog(storage_root, plugins_root, c
 
   cache_path, cache_payload = _cinterforge_load_catalog_metadata_cache(catalog_root)
   metadata_entries = cache_payload.setdefault("entries", {})
+
+  if os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip():
+    configured = os.environ.get("CINTERFORGE_DESKTOP_CATALOG_ROOT", "").strip()
+    if not configured or not Path(configured).is_absolute():
+      raise RuntimeError("Desktop requires an explicit staged Card catalog root")
+    packaged = Path(configured).resolve()
+    app_root = Path(cinterforgeAppRootPath()).resolve()
+    if not packaged.is_relative_to(app_root):
+      raise RuntimeError(f"Desktop Card catalog is outside application resources: {packaged}")
+    for folder, destination in (("Packs", catalog_packs), ("Templates", catalog_templates)):
+      source = packaged / folder
+      cards = {card.name for card in source.glob("*.jpg") if card.is_file() and not card.name.startswith(".")}
+      if not cards:
+        raise RuntimeError(f"Missing staged Desktop {folder} Cards: {source}")
+      _cinterforge_copy_catalog_cards(source, destination, folder, metadata_entries, "desktop-" + folder)
+      # Catalog is a generated mirror only; user Cards and installed Models
+      # live elsewhere. Remove retired catalog faces instead of seeding from
+      # the old Steam-era PlugIns output.
+      for stale in destination.iterdir():
+        if stale.is_file() and stale.suffix.lower() in (".jpg", ".jpeg") and stale.name not in cards:
+          stale.unlink()
+    cache_payload["updated_ns"] = time.time_ns()
+    _cinterforge_save_catalog_metadata_cache(cache_path, cache_payload)
+    return catalog_packs, catalog_templates
 
   # Bootstrap the durable catalog from the current live tree only when the
   # corresponding catalog surface is empty.  The live PlugIns tree is generated
@@ -3915,7 +3974,8 @@ def cinterforgePersistentUserDataPath(category):
     allowed = {"Cards", "CraftMaster", "InteractiveFiction", "Models"}
     if category not in allowed:
         raise ValueError(f"Unsupported persistent user-data category: {category!r}")
-    root = Path(cinterforgeSteamAppInstallRootPath()).resolve()
+    desktop_user_root = _cinterforge_env_path("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+    root = Path(desktop_user_root or cinterforgeSteamAppInstallRootPath()).resolve()
     path = root / category
     if path.is_symlink():
         raise RuntimeError(f"Persistent user-data directory cannot be a symlink: {path}")

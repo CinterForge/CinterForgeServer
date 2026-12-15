@@ -69,7 +69,7 @@ world.beforeEvents.playerInteractWithBlock.subscribe(event=>{
   system.run(()=>{
     if(busy.has(player.id)) {nativeError(player,'arcade open',new Error('A Story form is already open'));return;}
     if(!nearArcade(player,row.id)){nativeError(player,'arcade open',new Error('Move closer to the Arcade'));return;}
-    request(player,{kind:'arcade_open',object:row.id});
+    player.dimension.runCommand('scriptevent cinter:terminal_arcade_open '+JSON.stringify({player:player.name,row}));
   });
 });
 function report(value) { console.warn('CINTERFORGE_NPC_REQUEST:'+JSON.stringify({...value,nonce:configuration.nonce})); }
@@ -183,7 +183,7 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
   if(event.id==='cinter:npc_ui_arcades') {
     if(!configuration||payload.nonce!==configuration.nonce||!Array.isArray(payload.arcades))throw new Error('Invalid Story Arcades');
     for(const row of payload.arcades) {
-      if(!validID(row.id)||!Array.isArray(row.position)||row.position.length!==3||!row.position.every(Number.isSafeInteger)||configuration.arcades.some(old=>old.id===row.id))throw new Error('Invalid Story Arcade binding');
+      if(!validID(row.id)||!Array.isArray(row.position)||row.position.length!==3||!row.position.every(Number.isSafeInteger)||!['north','south','east','west'].includes(row.facing)||configuration.arcades.some(old=>old.id===row.id))throw new Error('Invalid Story Arcade binding');
       configuration.arcades.push(row);
     }
     complete();return;
@@ -207,6 +207,15 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
   const player=world.getAllPlayers().find(p=>p.name===payload.player);
   if (!player) throw new Error('NPC player is not online');
   if (!configuration||payload.nonce!==configuration.nonce) throw new Error('Live NPC host is not configured');
+  if(event.id==='cinter:npc_ui_arcade_frame_ack') {
+    commandReceipt(payload,'cinter:npc_ui_arcade_frame',payload.error?new Error(payload.error):null);return;
+  }
+  if(event.id==='cinter:npc_ui_arcade_frame'||event.id==='cinter:npc_ui_arcade_release') {
+    if(!validID(payload.object)||!/^cinter_[a-f0-9]{32}$/.test(payload.screen))throw new Error('Invalid Arcade display request');
+    system.run(()=>{try {player.dimension.runCommand('scriptevent cinter:terminal_'+(event.id.endsWith('_frame')?'arcade_frame':'arcade_release')+'_provider '+JSON.stringify(payload));}
+      catch(error){console.error('CINTERFORGE_ARCADE_PROVIDER_FAILED:'+String(error));complete(error);}});
+    return;
+  }
   if(event.id==='cinter:npc_ui_room_status') {
     if(typeof payload.name!=='string'||payload.name.length>256||/[\x00-\x1f\x7f]/.test(payload.name))throw new Error('Invalid room status');
     if(payload.name)roomStatus.set(player.id,payload.name);else roomStatus.delete(player.id);
@@ -268,20 +277,6 @@ export function liveNpcEvent(event, payload=JSON.parse(event.message)) {
         request(player,{kind:'action',person,ticket:payload.ticket,action:selection});
       });
     });
-  } else if(event.id==='cinter:npc_ui_arcade_show') {
-    if(!validID(payload.object)||!nearArcade(player,payload.object)||!/^[a-f0-9]{32}$/.test(payload.ticket))throw new Error('Invalid live Arcade dialog');
-    if(busy.has(player.id))throw new Error('A Story form is already open for '+player.name);
-    busy.add(player.id);
-    system.run(async()=>{
-      let result;
-      try {result=await showActionForm(player,payload.view);}
-      catch(error){nativeError(player,'Arcade form',error);}
-      finally{busy.delete(player.id);}
-      if(result && result.index===0 && result.value)system.run(()=>{
-        if(!nearArcade(player,payload.object)){nativeError(player,'Arcade command',new Error('Move closer to the Arcade'));return;}
-        request(player,{kind:'arcade_action',object:payload.object,ticket:payload.ticket,command:result.value});
-      });
-    });
   } else if(event.id==='cinter:npc_ui_inventory') {
     const token=payload.token;
     if(!/^[a-f0-9]{32}$/.test(token)||!Array.isArray(payload.changes)||payload.changes.length>16) throw new Error('Invalid inventory request');
@@ -311,6 +306,17 @@ export function dispatchNpcEvent(event) {
   if(event.id==='cinter:event') {
     try {customStoryEvent(event);} catch(error) {console.warn('Story custom event rejected: '+String(error));}
     return true; // Never treat authored custom event data as a host shell command.
+  }
+  if(event.id==='cinter:npc_ui_arcade_native') {
+    if(event.sourceType===ScriptEventSource.Server && configuration?.ready) {
+      try {
+        const r=JSON.parse(event.message),player=world.getAllPlayers().find(p=>p.name===r.player);
+        if(!player||!validID(r.object)||!/^cinter_[a-f0-9]{32}$/.test(r.screen)||!['arcade_open','arcade_chat','arcade_close'].includes(r.kind))return true;
+        if(r.kind!=='arcade_close'&&!nearArcade(player,r.object))throw new Error('Move closer to the Arcade');
+        request(player,{kind:r.kind,object:r.object,screen:r.screen,...(r.kind==='arcade_chat'?{command:r.command}:{})});
+      } catch(error){console.error('CINTERFORGE_ARCADE_NATIVE_FAILED:'+String(error));}
+    }
+    return true;
   }
   if (event.id.startsWith('cinter:npc_ui_')) {
     if (event.id === 'cinter:npc_ui_preview' && event.sourceType === ScriptEventSource.Server) {

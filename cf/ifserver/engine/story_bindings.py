@@ -4,6 +4,7 @@ Inform remains authoritative. No physical overlay is rewritten and no compiler
 or game is executed by the live inspector. Build projections use the exact
 native profile, not an independently maintained rule language.
 """
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 from cf.ifserver.data.project_paths import authored_root
 from collections import Counter
 import hashlib
@@ -112,7 +113,7 @@ def _person_representation_links(record, placement, project, assets, filename, k
         return {'Portrait': image, 'Java': _link('not-required'), 'Bedrock': _link('not-required')}
     java = _link('declared' if _xyz(p.get('anchor')) else 'missing',
                  'Authored Java placement; entity spawn not verified' if _xyz(p.get('anchor')) else 'No authored physical character placement',
-                 authored_root(project).name+'/layout.json' if project and (authored_root(project)/'layout.json').is_file() else None, key)
+                 authored_member(authored_root(project), 'layout.json').relative_to(project).as_posix() if project and authored_member(authored_root(project), 'layout.json').is_file() else None, key)
     ref = next((r.get(k) for k in ('character-asset','asset3d_uci','asset_ref','asset3d') if isinstance(r.get(k),str) and r.get(k)), None)
     if not ref:
         ref = next((x.get('uci') for x in r.get('assets',[]) if isinstance(x,dict) and x.get('uci')), None) if isinstance(r.get('assets'),list) else None
@@ -172,7 +173,7 @@ def inspect_story_bindings(project, outline, profile, *, buffers=None, assets=No
     tabs = {name: [] for name in ('People', 'Places', 'Things', 'Actions', 'Rules', 'Scenes', 'Scoring', 'Walkthrough', 'World')}
     result = {'tabs': tabs, 'source_sha256': outline['source_sha256'], 'diagnostics': profile.get('diagnostics', []),
               'build': 'No verified matching Build', 'overlay_errors': []}
-    prefix = authored_root(project).name + "/" if project else "Data/"
+    prefix = authored_member(authored_root(project), 'world.json').parent.relative_to(project).as_posix() + '/' if project else 'Data/'
     data = {}
     for name in OVERLAYS:
         rel = prefix+name+'.json'

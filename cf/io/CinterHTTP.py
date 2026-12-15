@@ -5,7 +5,7 @@ Key changes vs. old code:
 - No asyncio.run() inside request handlers.
 - Handlers are async and can `await gCinter.HandleCinterCommand(...)` directly.
 - Multipart form parsing uses aiohttp's multipart reader.
-- CORS + no-cache headers applied via middleware.
+- Loopback Host/Origin policy and no-cache headers applied via middleware.
 
 Usage:
 - If you already have an asyncio loop:
@@ -23,12 +23,10 @@ from __future__ import annotations
 
 import asyncio
 import os
-import threading
 import json
 import hashlib
 import shutil
 import tempfile
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -69,6 +67,14 @@ from cf.io.CinterFileIO import (
     remember_last_loaded_card
 )
 from cf.io.CinterLog import print_log
+from cf.io.CinterLocalHTTP import (
+    LOOPBACK_HOST,
+    LocalHTTPHandle,
+    LocalHTTPThread,
+    local_http_middleware,
+    configure_native_authorization,
+    start_local_listener,
+)
 
 
 
@@ -171,7 +177,7 @@ def _try_serve_any_static_like_legacy(cinter, request: web.Request) -> Optional[
 
     # Let Cinter handle real API commands.  API commands intentionally use the
     # query string; static files intentionally do not.
-    if raw.startswith(API_PREFIXES):
+    if raw.startswith(API_PREFIXES) or (path == "Code/Workspaces/app_mode.json" and "mode" in request.query):
         return None
 
     full_path = resource_path(static_raw)
@@ -411,37 +417,6 @@ class _WFile:
     def flush(self):
         return
 
-
-
-# -----------------------------------------------------------------------------
-# Middleware for CORS + no-cache
-# -----------------------------------------------------------------------------
-@web.middleware
-async def cors_and_nocache_mw(request: web.Request, handler):
-    if request.method == "OPTIONS":
-        resp = web.Response(text="OK", content_type="text/plain")
-    else:
-        resp = await handler(request)
-
-    if request.path in ("/", "/index.html"):
-        print_log(
-            f"[UI-HTTP] {request.method} {request.path_qs} "
-            f"status={resp.status} content_type={resp.content_type} "
-            f"content_length={resp.content_length}"
-        )
-        if resp.status != 200 or resp.content_type != "text/html":
-            print_log("[UI-HTTP][ERROR] UI entrypoint did not return successful HTML")
-
-    # CORS
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, OPTIONS, HEAD"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, filename"
-
-    # No-cache
-    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-    resp.headers["Pragma"] = "no-cache"
-    resp.headers["Expires"] = "0"
-    return resp
 
 
 # -----------------------------------------------------------------------------
@@ -739,7 +714,18 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
     adapter = CinterHttpRequestAdapter(request)
     cinter.httpRequest = adapter
 
-    await cinter.HandleCinterCommand(cinter)
+    try:
+        await cinter.HandleCinterCommand(cinter)
+    except Exception as error:
+        # Only the authenticated native initialization request receives the
+        # exception text. Preserve the real traceback in the service log.
+        if (os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip()
+                and request.path == "/Code/Workspaces/app_mode.json"
+                and request.query.get("mode") == "Desktop"):
+            import traceback
+            print_log("[Desktop initialization] " + traceback.format_exc())
+            return web.json_response({"ok": False, "error": f"{type(error).__name__}: {error}"}, status=500)
+        raise
 
     # if legacy code wrote to cinter.httpRequest.wfile, return it
     return adapter.to_aiohttp_response()
@@ -748,7 +734,6 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
 
 async def handle_put(request: web.Request) -> web.StreamResponse:
     global gCinter
-    print_log(request.headers)
 
     filename = request.headers.get("filename", "")
     if not filename:
@@ -1741,18 +1726,6 @@ async def handle_post(request: web.Request) -> web.StreamResponse:
 # -----------------------------------------------------------------------------
 # App / server startup
 # -----------------------------------------------------------------------------
-@dataclass
-class _ServerHandle:
-    runner: web.AppRunner
-    site: web.TCPSite
-    host: str
-    port: int
-
-    async def stop(self):
-        await self.site.stop()
-        await self.runner.cleanup()
-
-
 def _validate_cinter_startup() -> None:
     """Import and inspect the real Cinter backend during server startup.
 
@@ -1818,17 +1791,32 @@ async def handle_ifplayer_projects(request: web.Request) -> web.Response:
     return web.json_response({"projects": projects})
 
 
-def _make_app() -> web.Application:
-    app = web.Application(middlewares=[cors_and_nocache_mw])
-    from cf.io.CreativeSuiteRoutes import handle as creative_suite_handle
-    app.router.add_get("/ifplayer/api/projects", handle_ifplayer_projects)
-    from cf.ifserver.engine.embedded_http import handle as handle_embedded_ifplayer
-    for prefix in ("/ifplayer/host", "/Code/IFPlayer", "/host", "/code", "/codeoss", "/assets", "/rpg"):
-        app.router.add_route("*", prefix + "/{tail:.*}", handle_embedded_ifplayer)
-    # IFPlayer embeds its authoring host on this same HTTP origin. Its runtime
-    # identity probe is root-relative, so it must reach the active IFPlayer
-    # handler instead of falling through to CinterForge static-file routing.
-    app.router.add_get("/runtime-identity", handle_embedded_ifplayer)
+async def creative_suite_handle(request: web.Request) -> web.Response:
+    """Load the existing optional Suite owner only for an actual Suite request."""
+    from cf.io.CreativeSuiteRoutes import handle
+
+    return await handle(request)
+
+
+def _make_app(native_token: str | None = None) -> web.Application:
+    app = web.Application(middlewares=[local_http_middleware])
+    configure_native_authorization(app, native_token)
+    # The native Terminal owns IF execution, project selection and authoring
+    # routes on its own HTTP origin. Its private CinterCore child is the Card
+    # service, not a second IFPlayer host. Importing embedded_http here would
+    # execute the maintainer's project migration and load source-only Series
+    # metadata before a packaged Card service can even bind its listener.
+    desktop_card_service = bool(os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip())
+    if desktop_card_service:
+        if native_token is None:
+            raise RuntimeError("Desktop Card service requires a native session credential")
+    else:
+        # Preserve the standalone IFPlayer service for its existing callers.
+        app.router.add_get("/ifplayer/api/projects", handle_ifplayer_projects)
+        from cf.ifserver.engine.embedded_http import handle as handle_embedded_ifplayer
+        for prefix in ("/ifplayer/host", "/Code/IFPlayer", "/host", "/code", "/codeoss", "/assets", "/rpg"):
+            app.router.add_route("*", prefix + "/{tail:.*}", handle_embedded_ifplayer)
+        app.router.add_get("/runtime-identity", handle_embedded_ifplayer)
     app.router.add_route("GET", "/creative-suite/{tail:.*}", creative_suite_handle)
     app.router.add_route("POST", "/creative-suite/{tail:.*}", creative_suite_handle)
     app.router.add_route("GET", "/{tail:.*}", handle_get)
@@ -1839,67 +1827,49 @@ def _make_app() -> web.Application:
     return app
 
 
-async def _start_one(cinter, host: str, port: int) -> _ServerHandle:
+async def _start_one(cinter, host: str, port: int, *, native_token: str | None = None) -> LocalHTTPHandle:
+    if host != LOOPBACK_HOST:
+        raise ValueError("Desktop CinterHTTP requires an IPv4 loopback listener")
     global gCinter
     gCinter = cinter
 
     _validate_cinter_startup()
-    app = _make_app()
-    runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, host, port, reuse_address=True)
-    await site.start()
-
-    print_log(f"Server started http://{host}:{port}")
-    return _ServerHandle(runner=runner, site=site, host=host, port=port)
+    app = _make_app(native_token)
+    return await start_local_listener(app, host, port)
 
 
 
-async def start_http(cinter) -> _ServerHandle:
-    return await _start_one(cinter, "0.0.0.0", cinter.serverPort)
+async def start_http(cinter, *, native_token: str | None = None) -> LocalHTTPHandle:
+    return await _start_one(cinter, LOOPBACK_HOST, cinter.serverPort, native_token=native_token)
 
 
-async def start_http_progress(cinter) -> _ServerHandle:
-    return await _start_one(cinter, "0.0.0.0", cinter.progressPort)
+async def start_http_progress(cinter, *, native_token: str | None = None) -> LocalHTTPHandle:
+    return await _start_one(cinter, LOOPBACK_HOST, cinter.progressPort, native_token=native_token)
 
 
-async def start_http_files(cinter) -> _ServerHandle:
-    return await _start_one(cinter, "0.0.0.0", cinter.fileBrowserPort)
+async def start_http_files(cinter, *, native_token: str | None = None) -> LocalHTTPHandle:
+    return await _start_one(cinter, LOOPBACK_HOST, cinter.fileBrowserPort, native_token=native_token)
 
 
 # -----------------------------------------------------------------------------
 # "Start in background from sync code" helpers
 # -----------------------------------------------------------------------------
-def _run_app_in_thread(name: str, host: str, port: int, cinter) -> threading.Thread:
-    """
-    One loop per server thread, run_forever so it doesn't die.
-    """
-    def _thread_main():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-        async def _start():
-            await _start_one(cinter, host, port)
-
-        loop.run_until_complete(_start())
-        loop.run_forever()
-
-    t = threading.Thread(target=_thread_main, name=name, daemon=True)
-    t.start()
-    return t
+def _run_app_in_thread(name: str, port: int, cinter, *, native_token: str | None = None) -> LocalHTTPThread:
+    return LocalHTTPThread(
+        name, lambda: _start_one(cinter, LOOPBACK_HOST, port, native_token=native_token)
+    ).start_and_wait()
 
 
-def start_http_in_thread(cinter) -> threading.Thread:
-    return _run_app_in_thread("CinterHTTP", "0.0.0.0", cinter.serverPort, cinter)
+def start_http_in_thread(cinter, *, native_token: str | None = None) -> LocalHTTPThread:
+    return _run_app_in_thread("CinterHTTP", cinter.serverPort, cinter, native_token=native_token)
 
 
+def start_http_progress_in_thread(cinter, *, native_token: str | None = None) -> LocalHTTPThread:
+    return _run_app_in_thread("CinterHTTPProgress", cinter.progressPort, cinter, native_token=native_token)
 
-def start_http_progress_in_thread(cinter) -> threading.Thread:
-    return _run_app_in_thread("CinterHTTPProgress", "0.0.0.0", cinter.progressPort, cinter)
 
-
-def start_http_files_in_thread(cinter) -> threading.Thread:
-    return _run_app_in_thread("CinterHTTPFiles", "0.0.0.0", cinter.fileBrowserPort, cinter)
+def start_http_files_in_thread(cinter, *, native_token: str | None = None) -> LocalHTTPThread:
+    return _run_app_in_thread("CinterHTTPFiles", cinter.fileBrowserPort, cinter, native_token=native_token)
 
 
 # -----------------------------------------------------------------------------

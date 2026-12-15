@@ -282,7 +282,7 @@ def test_hugo_sources_define_the_published_root_and_keep_api_private():
     assert staging["publishDir"].endswith("Builds/websites/dev")
     assert default["publishDir"] == production["publishDir"] == staging["publishDir"]
     assert params["webApiURL"] == "/api"
-    assert params["localApiPort"] == 20380
+    assert params["localApiPort"] == 20383
     assert params["cloudApiURL"] == "https://cinterforge.com/api"
     assert default["relativeURLs"] is True
     resource_mounts = {(mount["source"], mount["target"]) for mount in default["module"]["mounts"]}
@@ -675,12 +675,13 @@ def test_hugo_api_routes_local_by_default_and_hosted_via_relative_api():
         const window = {{
           location: new URL(href),
           CINTERFORGE_WEB_API_URL: '/api',
-          CINTERFORGE_LOCAL_API_PORT: 20380,
+          CINTERFORGE_LOCAL_API_PORT: 20383,
           CINTERFORGE_CLOUD_API_URL: 'https://cinterforge.com/api'
         }};
         const Cinter = {{}};
         vm.runInNewContext(source, {{window, Cinter, URL, URLSearchParams}});
         return {{
+          enabled: Cinter.Web.enabled,
           initialize: Cinter.Web.endpoint('/api/initialize'),
           cards: Cinter.Web.resolveAssetURLs({{
             item: {{image_url:'/_builds-assets/Models/Pack/Cards/Card.jpg'}},
@@ -691,21 +692,25 @@ def test_hugo_api_routes_local_by_default_and_hosted_via_relative_api():
       console.log(JSON.stringify([
         preview('http://localhost:1313/websites/dev/'),
         preview('http://localhost:1313/websites/dev/?cinterApi=local'),
-        preview('http://127.0.0.1:20380/websites/dev/'),
+        preview('http://127.0.0.1:20383/websites/dev/'),
         preview('http://localhost:1313/websites/dev/?cinterApi=cloudflare'),
-        preview('https://cinterforge.ucreg.io/websites/dev/')
+        preview('https://cinterforge.ucreg.io/websites/dev/'),
+        preview('http://127.0.0.1:20380/index.html')
       ]));
     """
     result = json.loads(subprocess.check_output(["node", "-e", js], text=True))
     assert [entry["initialize"] for entry in result] == [
-        "http://localhost:20380/api?resource=initialize",
-        "http://localhost:20380/api?resource=initialize",
+        "http://localhost:20383/api?resource=initialize",
+        "http://127.0.0.1:20383/api?resource=initialize",
         "/api?resource=initialize",
         "https://cinterforge.com/api?resource=initialize",
         "/api?resource=initialize",
+        "http://127.0.0.1:20383/api?resource=initialize",
     ]
-    assert result[0]["cards"]["item"]["image_url"] == "http://localhost:20380/_builds-assets/Models/Pack/Cards/Card.jpg"
-    assert result[2]["cards"]["item"]["image_url"] == "http://127.0.0.1:20380/_builds-assets/Models/Pack/Cards/Card.jpg"
+    assert result[2]["enabled"] is True
+    assert result[5]["enabled"] is False
+    assert result[0]["cards"]["item"]["image_url"] == "http://localhost:20383/_builds-assets/Models/Pack/Cards/Card.jpg"
+    assert result[2]["cards"]["item"]["image_url"] == "http://127.0.0.1:20383/_builds-assets/Models/Pack/Cards/Card.jpg"
     assert result[0]["cards"]["published"] == "https://cinterforge.ucreg.io/Models/Pack/Cards/Card.jpg"
 
 
@@ -1060,7 +1065,7 @@ def test_vscode_workspace_launch_stops_both_local_web_servers():
     assert 'cinter_stop_local_web()' in lifecycle
     assert 'Port {port} is already in use' in lifecycle
     assert 'cinter_web_pid_matches' in lifecycle
-    assert '20380' in lifecycle and '1313' in lifecycle
+    assert '20383' in lifecycle and '1313' in lifecycle
 
     # Developer-only IDE configuration is owned by the sibling Hope checkout.
     # Public CinterForge builds must remain testable without that checkout.
@@ -1087,7 +1092,7 @@ def test_vscode_workspace_launch_stops_both_local_web_servers():
 
 
 def test_local_web_serve_and_stop_release_both_ports(tmp_path):
-    """Run the real lifecycle with synthetic servers; Stop must free Desktop's port.
+    """Run the real lifecycle with synthetic servers; Stop must release the preview port.
 
     No genuine Hugo, browser, Cloudflare, or installed Desktop is required.
     """
@@ -1108,8 +1113,8 @@ def test_local_web_serve_and_stop_release_both_ports(tmp_path):
             except OSError:
                 return False
 
-    if not all(bindable(port) for port in (20380, 1313)):
-        pytest.skip('A local web or Desktop session is already using 20380 or 1313')
+    if not all(bindable(port) for port in (20383, 1313)):
+        pytest.skip('A local preview or Hugo session is already using 20383 or 1313')
     repo = Path(__file__).resolve().parents[4]
     checkout = tmp_path / 'CinterForge'
     for relative in (
@@ -1186,7 +1191,7 @@ else:
                 if process.poll() is not None:
                     break
                 try:
-                    with urllib.request.urlopen('http://127.0.0.1:20380/api?resource=health', timeout=0.3) as r:
+                    with urllib.request.urlopen('http://127.0.0.1:20383/api?resource=health', timeout=0.3) as r:
                         api_ok = r.status == 200
                     with urllib.request.urlopen('http://127.0.0.1:1313/products/cinterforge-desktop/', timeout=0.3) as r:
                         web_ok = r.status == 200
@@ -1203,9 +1208,9 @@ else:
             assert stopped.returncode == 0, stopped.stdout + stopped.stderr
             process.wait(timeout=8)
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not all(bindable(p) for p in (20380, 1313)):
+            while time.monotonic() < deadline and not all(bindable(p) for p in (20383, 1313)):
                 time.sleep(0.1)
-            assert all(bindable(p) for p in (20380, 1313)), stdout.read_text()
+            assert all(bindable(p) for p in (20383, 1313)), stdout.read_text()
             assert not (builds / 'Logs/Cinter/local-web.pids').exists()
         finally:
             if process.poll() is None:

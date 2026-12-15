@@ -1,4 +1,5 @@
 """Read-only semantic workspace index for Code; no new Story format."""
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 import json
 from pathlib import Path
 from cf.ifserver.data.project_paths import authored_root
@@ -22,11 +23,15 @@ def workspace_index(project):
 
     result = {'name': project.name[6:].replace('-', ' '), 'files': {}, 'groups': {}, 'site': (project / 'Site').is_dir(), 'site_home': (project / 'Site/index.html').is_file()}
     for name in ('world', 'layout', 'walkthrough', 'validation', 'website'):
-        path = data / (name + '.json')
+        path = authored_member(data, name + '.json')
         if path.is_file():
             result['files'][name] = relative(path)
+    for name, path in (('hud', authored_member(data, 'JavaScript/HUD.html')), ('character_panel', authored_member(data, 'Dialogs/Character.html'))):
+        if path.is_file():
+            result['files'][name] = relative(path)
+            result['files'][name + '_style'] = relative(path.with_suffix('.css')) if path.with_suffix('.css').is_file() else None
     for group, legacy in [('people', 'characters'), ('places', 'rooms'), ('things', 'objects')]:
-        paths = [data / (name + '.json') for name in (group, legacy) if (data / (name + '.json')).is_file()]
+        paths = [authored_member(data, name + '.json') for name in (group, legacy) if (authored_member(data, name + '.json')).is_file()]
         if len(paths) > 1:
             raise ValueError('Ambiguous Story catalog: ' + group)
         if not paths:

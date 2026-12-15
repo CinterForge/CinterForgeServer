@@ -8,6 +8,7 @@ pipeline. They must not be passed to legacy binary analysis or replace an
 accepted Story/Play product before the downstream consumers support them.
 """
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 from cf.ifserver.data.project_paths import authored_root
 
 from ..engine.process_launch import run_process
@@ -1609,9 +1610,9 @@ def prepare_inform7_build_candidate(repo: Path, project: Path) -> Path:
     # independent parse or a stale compiled object's identity.
     from cf.ifserver.engine.story_bindings import generated_semantics
     products = {"semantic.json": model, "native_game.json": profile, **generated_semantics(profile)}
-    maps = [p for p in (authored_root(project)/'map.json', authored_root(project)/'map/map.json') if p.is_file()]
+    maps = [p for p in (authored_member(authored_root(project), 'map.json'), authored_member(authored_root(project), 'map/map.json')) if p.is_file()]
     from cf.ifserver.data.project_source import layout_map_overlay
-    layout_path = authored_root(project)/'layout.json'
+    layout_path = authored_member(authored_root(project), 'layout.json')
     native_layout = (not maps and layout_path.is_file() and layout_map_overlay(json.loads(layout_path.read_text('utf-8'))))
     if maps or native_layout:
         products["reconciliation.json"] = inspect_inform7_map(project, outline=model)
@@ -2462,7 +2463,7 @@ def build(repo: Path, workbook: Path, force: bool = False, *,
 def authored_walkthrough(project: Path) -> dict[str, Any] | None:
     """Read the optional authored validation contract, without running the VM."""
     project = Path(project).resolve()
-    manifest = authored_root(project)/'validation.json'
+    manifest = authored_member(authored_root(project), 'validation.json')
     if not manifest.is_file():
         return None
     raw = manifest.read_bytes()

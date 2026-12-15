@@ -6,6 +6,7 @@ merges those generated defaults with persistent authored spatial overrides.
 """
 from __future__ import annotations
 
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -31,7 +32,7 @@ STORY_MAP_SCHEMA = "cinterforge.ifplayer.story-map-overrides.v1"
 
 
 def _story_override_path(alias: str) -> Path:
-    return data_dir(alias) / "map.json"
+    return authored_member(data_dir(alias), 'map.json')
 
 
 def _legacy_frobozz_override() -> dict[str, Any] | None:

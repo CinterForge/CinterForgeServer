@@ -5,6 +5,7 @@ Setup prepares native and web tools. Build runs the update-data producer, soluti
 replay and the original product/Pack producers. Stage/Test/Publish validate complete project archives.
 """
 from __future__ import annotations
+from cf.ifserver.data.project_paths import project_semantic_root, project_validation_root
 import hashlib
 import json
 import os
@@ -742,7 +743,7 @@ def _validate_source_backed_release_readiness(*, require_test=False):
         identity=pack.get('source_candidate')
         if pack.get('interpreter')!='glulxe' or not identity:
             raise RuntimeError(f'{project.name}: Inform 7 source requires Glulx/Glulxe Story/Play; refusing stale legacy Pack')
-        receipt=verify_source_story_product(project/'Source/Intermediates',identity=identity,project=project)
+        receipt=verify_source_story_product(project_semantic_root(project, source_backed=True),identity=identity,project=project)
         verify_source_story_product(project/'Game/Story',identity=identity,project=project)
         validate_terminal(project/'Game',project.name)
         archive=project_bundle()/f'{project.name}.tar.gz'
@@ -750,7 +751,7 @@ def _validate_source_backed_release_readiness(*, require_test=False):
             raise RuntimeError(f'{project.name}: current source-backed distribution archive missing')
         with tarfile.open(archive,'r:gz') as tf:
             members=['Game/manifest.json','Game/index.html','Site/index.html','Site/site-manifest.json']
-            members.extend(f'{base}/{name}' for base in ('Source/Intermediates','Game/Story')
+            members.extend(f'{base}/{name}' for base in (project_semantic_root(project, source_backed=True).relative_to(project).as_posix(),'Game/Story')
                            for name in ('candidate.json',*receipt['files']))
             members.extend(f'Game/Runtime/Libs/Glulxe/{name}' for name in RUNTIME_SHA256)
             for rel in members:
@@ -761,7 +762,7 @@ def _validate_source_backed_release_readiness(*, require_test=False):
                 if member is None or hashlib.sha256(member.read()).hexdigest()!=digest(project/rel):
                     raise RuntimeError(f'{project.name}: stale source-backed archive member {rel}')
         if require_test:
-            evidence=project/'Source/Intermediates/Validation'/identity/'replay.json'
+            evidence=project_validation_root(project, source_backed=True)/identity/'replay.json'
             if not evidence.is_file():
                 raise RuntimeError(f'{project.name}: current source-backed Test receipt missing')
             report=json.loads(evidence.read_bytes())
@@ -778,7 +779,7 @@ def publish(python, channel, report):
     build_if_story_pack_bundle.validate_bundle(project_bundle())
     if channel=='dryrun': return
     # Share the explicit release-owner decision with RuntimeEnv publication.
-    if any((p/'Source/Intermediates/candidate.json').is_file() for p in ((configured_projects_root() or root()/'Projects')).glob('STORY-*')):
+    if any((project_semantic_root(p)/'candidate.json').is_file() for p in ((configured_projects_root() or root()/'Projects')).glob('STORY-*')):
         from cf.ifserver.maintenance.install.glulxe_wasm_install import require_redistribution_review
         require_redistribution_review(report=report)
     if channel not in ('internal','beta','release'):

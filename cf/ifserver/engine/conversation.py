@@ -5,6 +5,7 @@ bindings are exposed. Each character gets a separate bot; player IDs partition
 its conversational state. Use existing authored fields, not a new schema.
 """
 from __future__ import annotations
+from ServerSDK.Common.InteractiveFiction.StoryEntities import authored_member
 from cf.ifserver.data.project_paths import authored_root
 import hashlib
 import json
@@ -106,7 +107,7 @@ def story_dialogue_context(project, semantic, profile):
         raise ValueError('Story Data directory missing or unsafe')
 
     def read(relative, default):
-        path = data / relative
+        path = authored_member(data, relative)
         if not path.resolve().is_relative_to(data.resolve()) or path.is_symlink():
             raise ValueError('Unsafe story dialogue input: ' + relative)
         if not path.exists():
@@ -129,7 +130,7 @@ def story_dialogue_context(project, semantic, profile):
               'knowledge': read('Dialogue/knowledge.json', {})}
     for group, category, legacy in (('people','person','characters'),
                                      ('places','room','rooms'), ('things','thing','objects')):
-        names = [name for name in (group, legacy) if (data / (name + '.json')).exists()]
+        names = [name for name in (group, legacy) if (authored_member(data, name + '.json')).exists()]
         if len(names) > 1:
             raise ValueError('Ambiguous dialogue catalog: ' + group)
         raw = read(names[0] + '.json', []) if names else []
@@ -188,7 +189,7 @@ class StoryConversation:
             if value is not None:
                 self.person.setdefault('name' if key == 'printed name' else key, value)
         data = authored_root(Path(project).resolve())
-        root = data / 'Dialogue'
+        root = authored_member(data, 'Dialogue')
         if root.is_symlink():
             raise ValueError('Unsafe dialogue directory')
         scripts = []
