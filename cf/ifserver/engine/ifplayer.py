@@ -33,7 +33,7 @@ import os
 import signal
 import re
 from pathlib import Path
-from ..data.project_paths import project_semantic_root, project_game_root, data_dir, frobozz_data_dir, frobozz_project_root, migrate_legacy_projects, project_root, project_root_for_story_id
+from ..data.project_paths import project_semantic_root, project_game_root, data_dir, frobozz_data_dir, frobozz_project_root, project_root, project_root_for_story_id
 import shutil
 import subprocess
 import sys
@@ -52,13 +52,6 @@ from ..maintenance.install.blockbench_install import ensure_blockbench_for_runti
 from ..data.story_registry import BY_ALIAS as STORY_BY_ALIAS, story_specs
 from ..data.metaproject import constituent_aliases, constituent_specs
 from ..settings import SETTINGS_PATH, runtime_settings, runtime_value, zmachine_suffixes
-
-# Project migration must happen before any module-level metadata is read.
-# In particular, Frobozz composition metadata now lives under
-# Builds/InteractiveFiction/Projects/STORY-Frobozz, so loading its aliases before
-# moving legacy projects would make a normal first launch fail before main().
-for _legacy_project, _project in migrate_legacy_projects():
-    print(f"[ifplayer] migrated Project: {_legacy_project} -> {_project}", flush=True)
 
 os.environ["CINTERFORGE_IF_CODE_SIGNATURE"] = STARTUP_CODE_SIGNATURE
 
@@ -2569,7 +2562,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
     # Resolve Project identity before constructing the workspace path.  Keep this
     # import ahead of the first project_root() call: importing project_root later
     # in this function makes it a Python local for the entire function body.
-    from cf.ifserver.data.project_paths import project_root, project_root_for_story_id
+    from cf.ifserver.data.project_paths import project_root, project_root_for_story_id, story_root as projects_story_root
 
     workspace = (project_root(alias) / "Runtime" / "CodeWorkspace").resolve()
     if workspace.exists():
@@ -2580,7 +2573,7 @@ def _prepare_code_story_workspace(publication_root: Path, runtime: Path, *, alia
     repo = _repo_root()
     from cf.ifserver.data.story_registry import BY_ALIAS
     spec = BY_ALIAS.get(str(alias or "").casefold())
-    registered_source_archive = (repo / spec.maintainer_source_archive).resolve() if spec is not None and spec.maintainer_source_archive else None
+    registered_source_archive = (projects_story_root() / Path(spec.maintainer_source_archive).relative_to("Projects")).resolve() if spec is not None and spec.maintainer_source_archive else None
     registered_product_root = ((_interactive_fiction_root(repo) / "Intermediates" / "ProductStaging" /
                                 "Interactive Fiction Starter Pack" / "Products" / spec.story_id).resolve() if spec is not None else None)
     try:
@@ -4484,7 +4477,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--solutions",
         action="store_true",
-        help="Seed runtime-session solutions.json from Builds/InteractiveFiction/Projects/<STORY-id>/Data/solutions.json for the solved execution test",
+        help="Seed runtime-session solutions.json from Projects/<STORY-id>/Data/solutions.json for the solved execution test",
     )
     args = parser.parse_args(effective_argv)
     repo = _repo_root()

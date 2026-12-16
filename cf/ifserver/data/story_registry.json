@@ -55,8 +55,8 @@
         0.0,
         0.0
       ],
-      "maintainer_source_archive": "Builds/InteractiveFiction/Projects/STORY-Dracula/Source/dracula.inform",
-      "maintainer_runtime": "Builds/InteractiveFiction/Projects/STORY-Dracula/Source/Release/Castle Dracula.zblorb",
+      "maintainer_source_archive": "Projects/STORY-Dracula/Source/dracula.inform",
+      "maintainer_runtime": "Projects/STORY-Dracula/Source/Release/Castle Dracula.zblorb",
       "maintainer_source_file": "Source/story.ni",
       "author": "CinterForge",
       "genre": "Gothic horror"

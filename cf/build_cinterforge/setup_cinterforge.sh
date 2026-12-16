@@ -1198,7 +1198,7 @@ stage_cinterforge_plugin_layout
   fi
 
   if [[ "$GENERATE_BUILD_ASSETS" == "1" ]]; then
-    echo "[setup] Published Pack/MOD card sync skipped because build asset generation is enabled; using freshly staged local Pack archives and DLC/Models payload cards."
+    echo "[setup] Published Pack/MOD card sync skipped because build asset generation is enabled; using freshly staged local Pack archives and Models payload cards."
   else
     echo "[setup] Published Pack/MOD card sync enabled because build asset generation is off."
     cloudflare_sync_packs "download-sync"
@@ -1213,7 +1213,7 @@ stage_cinterforge_plugin_layout
 echo ""
 if [[ "$TEMPLATE_ASSETS_ADDED" -gt 0 || "$TEMPLATE_ASSETS_UPDATED" -gt 0 ]]; then
   echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-  echo "[setup] WARNING: setup rebuilt the installable Pack baseline in Builds/SteamPipe."
+  echo "[setup] WARNING: setup rebuilt the installable Pack baseline in Builds/Steam/SteamPipe."
   echo "[setup] WARNING: launch should unpack Templates from staged Pack payload cards."
   echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
   echo ""

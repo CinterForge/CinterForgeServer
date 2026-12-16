@@ -160,7 +160,7 @@ def _essentials_sdk(data, builds=None, server_sdk=None):
         return data/'ServerSDK'
     if builds is None:
         builds = os.environ.get('CINTER_BUILDS_ROOT') or data.parent.parent/'Builds'
-    return Path(builds)/'CinterForgeServer/ServerSDK/Stage/ServerSDK'
+    return Path(builds)/'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK'
 
 
 def authored_essentials_roots(data: Path, builds: Path | None = None, *, server_sdk=None) -> dict[str, Path]:
@@ -1244,7 +1244,7 @@ def mac_bedrock_run_command(builds: Path, run_root: Path) -> tuple[list[str], di
     The producer and staged dependency path are unchanged. Callers own process
     supervision, EULA, world selection and provider preparation.
     """
-    guest = builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+    guest = builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
     launcher = guest / 'run-mac-bds.sh'
     for name in ('run-mac-bds.sh', 'CinterBDSVM', 'cinter-bds-kernel',
                  'cinter-bds-initrd.img', 'cinter-bds-cmdline',

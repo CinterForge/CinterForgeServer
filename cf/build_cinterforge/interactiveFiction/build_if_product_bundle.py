@@ -59,7 +59,8 @@ def _stage_verified_replays(root: Path) -> None:
     verified replay as runtime input; no legacy top-level SolutionValidation
     tree is an authority.
     """
-    projects_root = root.parent / "Projects"
+    from cf.ifserver.data.project_paths import story_root
+    projects_root = story_root()
     if not projects_root.is_dir():
         return
     destination_root = root / "SolutionValidation"

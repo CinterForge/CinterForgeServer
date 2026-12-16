@@ -63,7 +63,7 @@ MODEL_CATALOGS = (
 )
 DLC_INSTALL_RECORDS = (
     "Manifests/pack_dlc_manifest.json",
-    "PlugIns/.cinterforge_installed_plugins.json",
+    "PlugIns/cinterforge_installed_plugins.json",
 )
 MODEL_METADATA_NAMES = {"metadata.json", "license.json", ".cinterforge_source.json"}
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
@@ -96,7 +96,7 @@ def redact_json(value):
 
 def model_installation_evidence(runtime: Path) -> tuple[dict, dict]:
     """Read only allowlisted JSON records; separately inventory ALL model paths."""
-    model_root = runtime / "DLC" / "Models"
+    model_root = runtime / "Models"
     evidence = {
         "source": str(model_root),
         "catalogs": {},
@@ -182,7 +182,7 @@ def model_migration_assessment(evidence: dict, inventory: dict) -> dict:
     paths = [item for item in inventory.get("entries", []) if item.get("kind") == "file"]
     generated_catalog = evidence.get("catalogs", {}).get("cinterforge_dlcs.json", {})
     installed_plugins = evidence.get("dlc_install_records", {}).get(
-        "PlugIns/.cinterforge_installed_plugins.json", {}
+        "PlugIns/cinterforge_installed_plugins.json", {}
     )
     build_catalog = generated_catalog.get("data", {}) if generated_catalog.get("status") == "ok" else {}
     plugin_data = installed_plugins.get("data", {}) if installed_plugins.get("status") == "ok" else {}
@@ -200,7 +200,7 @@ def model_migration_assessment(evidence: dict, inventory: dict) -> dict:
         "decision": "BLOCKED: no verified per-model UI-install ownership records in the collected evidence",
         "reason": (
             "cinterforge_dlcs.json is a generated build/bake catalog; "
-            ".cinterforge_installed_plugins.json records installed Pack plugins, "
+            "cinterforge_installed_plugins.json records installed Pack plugins, "
             "not independently verified user-installed model weights. "
             "Neither proves which model files are user-owned."
         ),

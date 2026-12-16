@@ -126,8 +126,9 @@ def test_collaboration_smoke_launches_health_and_gracefully_stops(tmp_path):
     assert m.smoke_test(exe,timeout=5)['ok'] is True
 
 def test_inform_toolchain_stages_configured_compiler(tmp_path, monkeypatch):
-    m=load('build_if_inform_toolchain'); compiler=tmp_path/'inform6'; compiler.write_text('#!/bin/sh\necho Inform 6.41\n'); compiler.chmod(0o755)
+    m=load('build_if_inform_toolchain'); compiler=tmp_path/'inform6'; compiler.write_text('#!/bin/sh\necho Inform 6.44\n'); compiler.chmod(0o755)
     monkeypatch.setenv('CINTERFORGE_INFORM6',str(compiler)); monkeypatch.setattr(m.platform,'system',lambda:'Linux')
+    monkeypatch.setattr(m, 'cinterforgeBuildsRootPath', lambda _: tmp_path / 'Builds')
     root=m.build(tmp_path); manifest=__import__('json').loads((root/'inform.json').read_text())
     assert manifest['tools'][0]['kind']=='inform6' and manifest['tools'][0]['sha256']
     assert (root/'linux-x64/inform6').is_file()

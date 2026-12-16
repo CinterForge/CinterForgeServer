@@ -52,7 +52,8 @@ def find_repo(start:Path)->Path:
 def snapshot(repo:Path, story:str)->dict:
     sid=story if story.startswith('STORY-') else ('STORY-Dracula' if story.casefold()=='dracula' else 'STORY-'+story)
     builds = cinterforgeBuildsRootPath(repo) / 'InteractiveFiction'
-    ifroot=repo/'CinterForgeWebApp/static/Code/IFPlayer'; project=builds/'Projects'/sid
+    from cf.ifserver.data.project_paths import story_root
+    ifroot=repo/'CinterForgeWebApp/static/Code/IFPlayer'; project=story_root()/sid
     if not project.is_dir(): raise RuntimeError(f'Project not found: {project}')
     critical=[
       repo/'CinterForgeServer/cinter/ifserver/engine/ifplayer.py', ifroot/'Runtime/Engine/Play/CIFRuntime.js',

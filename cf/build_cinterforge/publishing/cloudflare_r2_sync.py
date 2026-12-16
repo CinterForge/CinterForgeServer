@@ -133,7 +133,7 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-_HASH_CACHE_NAME = ".cinterforge_sync_hashes.json"
+_HASH_CACHE_NAME = "cinterforge_sync_hashes.json"
 
 def _load_hash_cache(folder: Path) -> dict[str, dict]:
     path = folder / _HASH_CACHE_NAME

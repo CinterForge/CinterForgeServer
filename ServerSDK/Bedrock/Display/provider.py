@@ -15,6 +15,7 @@ ENDSTONE = '0.11.17.dev128'
 ENDSTONE_RUN = 46714598618
 ENDSTONE_COMMIT = '9f42a73'
 ENDSTONE_OBJECT_PREFIX = 'CinterForgeCraftMaster/Endstone'
+ENDSTONE_LOCAL_DIRECTORY = 'Applications/CinterForgeCraftMaster/Endstone'
 ENDSTONE_BASE = 'https://cinterforge.ucreg.io/' + ENDSTONE_OBJECT_PREFIX + '/'
 ENDWEAVE = '0.7.0'
 # Official PyPI CPython 3.11 wheel hashes, published 2026-12-08.
@@ -76,7 +77,7 @@ def extract_member(archive, name, output):
 
 def endstone_inputs(builds: Path, *, pull: bool = False):
     """The two raw pinned wheels in the shared producer/consumer directory."""
-    root = builds / ENDSTONE_OBJECT_PREFIX
+    root = builds / ENDSTONE_LOCAL_DIRECTORY
     if pull:
         root.mkdir(parents=True, exist_ok=True)
     inputs = []
@@ -108,7 +109,7 @@ def provision(builds: Path, runtimes: dict[str, Path]):
     import runpy
     access = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'CinterForgeBedrockAccess.py'))
     ignored = access['display_generated_member']
-    root = builds / 'CinterForgeServer/Dependencies/BedrockDisplay'
+    root = builds / 'Applications/CinterForgeServer/Dependencies/BedrockDisplay'
     downloads = builds / 'Intermediates/CinterForgeServer/BedrockDisplayDownloads'
     downloads.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
@@ -144,7 +145,7 @@ def provision(builds: Path, runtimes: dict[str, Path]):
             if target == 'linux':
                 for p in ('manylinux_2_28_x86_64','manylinux_2_27_x86_64','manylinux_2_24_x86_64','manylinux_2_17_x86_64','manylinux2014_x86_64','manylinux2010_x86_64','manylinux1_x86_64'):
                     flags += ['--platform',p]
-            wheel_sha = acquire_endstone(builds / ENDSTONE_OBJECT_PREFIX, target, wheels)
+            wheel_sha = acquire_endstone(builds / ENDSTONE_LOCAL_DIRECTORY, target, wheels)
             endstone_wheel = wheels / f'endstone-{ENDSTONE}-cp311-cp311-{platform}.whl'
             receipt['wheel_sha256'] = wheel_sha
             requirements = [str(endstone_wheel), f'endstone-endweave=={ENDWEAVE}', 'Pillow==11.3.0', 'colorama==0.4.6']

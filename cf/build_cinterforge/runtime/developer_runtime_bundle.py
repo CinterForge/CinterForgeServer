@@ -18,7 +18,7 @@ if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
 _SERVER_ROOT = _BUILD_CINTERFORGE_ROOT.parents[1]
 if str(_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_SERVER_ROOT))
-from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeServerBuildsRootPath
+from cf.io.CinterIO import application_root, cinterforgeBuildsRootPath, cinterforgeServerBuildsRootPath
 
 
 def _builds(repo: Path) -> Path:
@@ -436,12 +436,20 @@ def _runtime_copy_file(source, destination):
 def _runtime_candidate_inputs(root, package, deploy, *, materialize=False):
     """Shared exact input closure for Build and read-only dependency checks."""
     inputs = {"producer": _runtime_digest(Path(__file__))}
-    def add(source, destination):
+    def record(source, key):
         if not source.is_file() or source.is_symlink():
-            raise RuntimeError('Missing or linked authored input: ' + str(source))
+            raise RuntimeError('Missing or linked runtime input: ' + str(source))
+        inputs[key] = _runtime_digest(source)
+
+    def authored_key(source):
+        # Source and generated Builds are separate roots. Keep the manifest
+        # independent of the checkout and Builds locations.
+        return 'ServerSource/' + source.relative_to(_SERVER_ROOT).as_posix()
+
+    def add(source, destination, *, key=None):
+        record(source, key if key is not None else authored_key(source))
         if materialize:
             _runtime_copy_file(source, destination)
-        inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else source.name] = _runtime_digest(source)
     for name in ('cinterforge_runtime.py', 'pyproject.toml'):
         add(RUNTIME_SOURCE / name, package / name)
     for name in ('cinterforge_display.py', 'terminal_mount.py'):
@@ -459,8 +467,8 @@ def _runtime_candidate_inputs(root, package, deploy, *, materialize=False):
     if materialize:
         (host / 'zmachine.js').write_text(script, encoding='utf-8')
     for source in sources:
-        inputs[source.relative_to(root.parent.parent).as_posix() if source.is_relative_to(root.parent.parent) else str(source)] = _runtime_digest(source)
-    add(zmachine / 'LICENSE', host / 'ZMachine-LICENSE')
+        record(source, 'ZMachine/' + source.relative_to(zmachine).as_posix())
+    add(zmachine / 'LICENSE', host / 'ZMachine-LICENSE', key='ZMachine/LICENSE')
     add(RUNTIME_SOURCE / 'prepare.py', deploy / 'prepare.py')
     add(_SERVER_ROOT / 'ServerSDK/Bedrock/Display/terminal_mount.py', deploy / 'terminal_mount.py')
     bds_source = _SERVER_ROOT / 'ServerSDK/Bedrock/CinterForgeBedrockAccess.py'
@@ -480,8 +488,7 @@ def _runtime_candidate_inputs(root, package, deploy, *, materialize=False):
     # Validate the exact copied pack set before candidate reuse or sealing.
     if materialize:
         bds['validate_essentials_dependencies'](deploy)
-    for source in (provider_source, bds_source):
-        inputs[source.relative_to(root.parent.parent).as_posix()] = _runtime_digest(source)
+    record(provider_source, authored_key(provider_source))
     return inputs, provider, bds
 
 
@@ -904,6 +911,12 @@ def _linux_cairo_receipt(root):
     return data
 
 
+def _environment_diagnostic(system, name):
+    folder = application_root() / 'Logs/CinterForgeServer/Environments' / system
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / name
+
+
 def _provision_linux_cairo(work, log, cross=None):
     import inspect
     destination = work / 'native-cairo'
@@ -919,7 +932,7 @@ def _provision_linux_cairo(work, log, cross=None):
                 code = collector + '\nimport sys\n_collect_linux_cairo(sys.argv[1], sys.argv[2])'
                 result = cross.execute(['python3', '-B', '-I', '-c', code, cross.path(candidate), collector_sha256],
                                        cwd=work, timeout=300, network=False, stream_output=True,
-                                       diagnostic_log=work / 'native-cairo-acquisition.log')
+                                       diagnostic_log=_environment_diagnostic('linux', 'native-cairo-acquisition.log'))
                 if result.returncode:
                     raise RuntimeError('Linux Cairo acquisition failed: ' + result.stdout[-2000:])
             else:
@@ -1000,7 +1013,7 @@ def _provision_windows_cairo(work, log, cross=None):
             with _environment_scratch(work, print, prefix='win-cairo-', label='Windows Cairo acquisition') as temporary:
                 # First use an already retained official UCRT64 catalog only if
                 # all of its required exact package archives are locally present.
-                shared = builds / 'Toolchains/Windows/Downloads/UCRT64'
+                shared = application_root() / 'Toolchains/Windows/Downloads/UCRT64'
                 database = shared / 'ucrt64.db.tar.zst'
                 def catalog(path):
                     if cross:
@@ -1291,9 +1304,73 @@ def _recover_mac_leptonica_notice(keg, destination):
     return target
 
 
-def _collect_mac_cairo(destination, *, ocr=False):
+def _acquire_mac_glib_source_notices(keg, destination):
+    """Collect GLib's SPDX notices from the exact installed formula release.
+
+    Modern GLib's COPYING is a symlink into LICENSES. Read regular archive
+    members directly, never extract symlinks or substitute a generic license.
+    """
     import re
-    label = 'Mac OCR' if ocr else 'Mac Cairo'
+    version = re.fullmatch(r'(\d+\.\d+)\.(\d+)(?:_\d+)?', keg.name)
+    recipe = keg / '.brew/glib.rb'
+    if not version or recipe.is_symlink() or not recipe.is_file():
+        raise RuntimeError('Missing exact installed GLib formula provenance: ' + str(recipe))
+    series = version.group(1)
+    release = series + '.' + version.group(2)
+    expected_url = ('https://download.gnome.org/sources/glib/' + series +
+                    '/glib-' + release + '.tar.xz')
+    match = re.search(r'^\s*url "([^"\n]+)"\s*\n\s*sha256 "([0-9a-f]{64})"',
+                      recipe.read_text(encoding='utf-8'), re.MULTILINE)
+    if not match or match.group(1) != expected_url:
+        raise RuntimeError('Installed GLib formula release URL/SHA-256 mismatch: ' + str(recipe))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    contents = {}
+    archive_root = 'glib-' + release
+    required = 'LICENSES/LGPL-2.1-or-later.txt'
+    with tempfile.TemporaryDirectory(prefix='glib-notices-', dir=destination.parent) as scratch:
+        source = Path(scratch) / 'release.tar.xz'
+        print('[Cinter setup] Acquiring GLib notices from verified release ' + release, flush=True)
+        urllib.request.urlretrieve(expected_url, source)
+        if _runtime_digest(source) != match.group(2):
+            raise RuntimeError('GLib source archive SHA-256 mismatch')
+        with tarfile.open(source, 'r:xz') as archive:
+            for member in archive:
+                parts = PurePosixPath(member.name).parts
+                if (len(parts) != 3 or parts[:2] != (archive_root, 'LICENSES') or
+                        not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+\-]*\.txt', parts[2])):
+                    continue
+                relative = '/'.join(parts[1:])
+                if (relative in contents or not member.isfile() or
+                        not 0 < member.size <= 1024 * 1024):
+                    raise RuntimeError('Duplicate, missing or unsafe GLib notice: ' + member.name)
+                with archive.extractfile(member) as notice:
+                    content = notice.read()
+                if not content.strip():
+                    raise RuntimeError('Empty GLib source notice: ' + member.name)
+                contents[relative] = content
+        if required not in contents:
+            raise RuntimeError('Missing GLib release license: ' + archive_root + '/' + required)
+        targets = []
+        for relative, content in sorted(contents.items()):
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            targets.append(target)
+        (destination / 'source.json').write_text(json.dumps({
+            'url': expected_url, 'sha256': match.group(2),
+            'installed_formula_sha256': _runtime_digest(recipe),
+            'members': {archive_root + '/' + name: hashlib.sha256(content).hexdigest()
+                        for name, content in sorted(contents.items())},
+        }, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    return targets
+
+
+def _collect_mac_cairo(destination, *, ocr=False, graphviz=False):
+    """Collect the existing Homebrew-native dependency closure for a Server tool."""
+    import re
+    if ocr and graphviz:
+        raise ValueError('Select exactly one native dependency closure')
+    label = 'Mac Graphviz' if graphviz else 'Mac OCR' if ocr else 'Mac Cairo'
     if (platform.system(), platform.machine()) != ('Darwin', 'arm64'):
         raise RuntimeError(label + ' acquisition requires native macOS ARM64')
     brew = shutil.which('brew') or '/opt/homebrew/bin/brew'
@@ -1302,8 +1379,8 @@ def _collect_mac_cairo(destination, *, ocr=False):
     def run(*args):
         return subprocess.check_output(args, text=True).strip()
     cellar = Path(run(brew, '--cellar')).resolve()
-    formula_name = 'tesseract' if ocr else 'cairo'
-    source_name = 'bin/tesseract' if ocr else 'lib/libcairo.2.dylib'
+    formula_name = 'graphviz' if graphviz else 'tesseract' if ocr else 'cairo'
+    source_name = 'bin/dot' if graphviz else 'bin/tesseract' if ocr else 'lib/libcairo.2.dylib'
     prefix = Path(run(brew, '--prefix', formula_name))
     source = prefix / source_name
     if not source.is_file():
@@ -1314,12 +1391,14 @@ def _collect_mac_cairo(destination, *, ocr=False):
         source = prefix / source_name
     lib = destination / 'lib'; lib.mkdir(parents=True)
     licenses = destination / 'licenses'; licenses.mkdir()
-    copied = {}; packages = {}; edges = {}; notices = {}
-    executable_dir = source.resolve(strict=True).parent if ocr else None
-    def acquire(path, name, inherited_runpaths=(), *, executable=False, language=False):
+    copied = {}; packages = {}; edges = {}; notices = {}; destinations = {}; executables = set()
+    executable_dir = source.resolve(strict=True).parent if ocr or graphviz else None
+    def acquire(path, name, inherited_runpaths=(), *, executable=False, language=False, plugin=False):
         if not (executable or language) and not re.fullmatch(r'lib[A-Za-z0-9_.+\-]+\.dylib', name):
             raise RuntimeError('Unexpected ' + label + ' library name: ' + name)
         real = path.resolve(strict=True)
+        if graphviz and not executable and real.parent.name == 'graphviz':
+            plugin = True
         if not real.is_relative_to(cellar) or not real.is_file():
             raise RuntimeError(label + ' dependency outside Homebrew Cellar: ' + str(real))
         if name in copied:
@@ -1338,27 +1417,42 @@ def _collect_mac_cairo(destination, *, ocr=False):
             for item in sorted(keg.rglob('*')):
                 if (item.is_file() and not item.is_symlink() and
                     (item.name.upper().startswith(('LICENSE', 'LICENCE', 'COPYING', 'COPYRIGHT', 'NOTICE')) or
-                     item.name.casefold() == 'leptonica-license.txt' and formula == 'leptonica')):
+                     item.name.casefold() == 'leptonica-license.txt' and formula == 'leptonica' or
+                     graphviz and formula == 'glib' and item.parent.name == 'LICENSES' and
+                     re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+\-]*\.txt', item.name))):
                     relative = item.relative_to(keg)
                     target = notice_dir / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, target)
                     found.append(target.relative_to(destination).as_posix())
+            if graphviz and formula == 'glib':
+                # A stray copyright notice is not the GLib license. Modern
+                # kegs may omit the entire LICENSES directory (COPYING is a
+                # symlink upstream). Acquire the exact source notices then.
+                primary = {'COPYING', 'LGPL-2.1-or-later.txt'}
+                if not any(Path(name).name in primary and
+                           (destination / name).read_bytes().strip() for name in found):
+                    targets = _acquire_mac_glib_source_notices(keg, notice_dir)
+                    found.extend(target.relative_to(destination).as_posix() for target in targets)
             if not found and ocr and formula == 'leptonica':
                 target = _recover_mac_leptonica_notice(keg, notice_dir)
                 found.append(target.relative_to(destination).as_posix())
             if not found:
                 raise RuntimeError('Missing redistribution notices for ' + label + ' formula: ' + formula + ' (keg: ' + str(keg) + ')')
             notices[formula, version] = found
-        target = (destination / 'libexec' / name if executable else
-                  destination / 'tessdata' / name if language else lib / name)
+        target = (destination / ('bin' if graphviz else 'libexec') / name if executable else
+                  destination / 'tessdata' / name if language else
+                  lib / 'graphviz' / name if plugin else lib / name)
+        destinations[name] = target
+        if executable:
+            executables.add(name)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(real, target)
         target.chmod(0o644 if language else 0o755)
         if language:
             return
         edges[name] = []
-        own_runpaths = _mac_cairo_runpaths(real, executable_dir) if ocr else _mac_cairo_runpaths(real)
+        own_runpaths = _mac_cairo_runpaths(real, executable_dir) if ocr or graphviz else _mac_cairo_runpaths(real)
         runpaths = tuple(dict.fromkeys((*own_runpaths, *inherited_runpaths)))
         dependencies = _mac_cairo_dependencies(real, executable=True) if executable else _mac_cairo_dependencies(real)
         for dep in dependencies:
@@ -1367,7 +1461,15 @@ def _collect_mac_cairo(destination, *, ocr=False):
             dep_path = _resolve_mac_cairo_dependency(dep, real, runpaths, executable_dir)
             acquire(dep_path, dep_path.name, runpaths)
             edges[name].append((dep, dep_path.name))
-    if ocr:
+    if graphviz:
+        for name in ('dot', 'neato'):
+            acquire(prefix / 'bin' / name, name, executable=True)
+        plugins = sorted((prefix / 'lib/graphviz').glob('libgvplugin*.dylib'))
+        if not plugins:
+            raise RuntimeError('Missing native Graphviz plugins: ' + str(prefix / 'lib/graphviz'))
+        for plugin in plugins:
+            acquire(plugin, plugin.name, plugin=True)
+    elif ocr:
         acquire(source, 'tesseract', executable=True)
         for name in ('eng.traineddata', 'osd.traineddata', 'configs/tsv'):
             acquire(prefix / 'share/tessdata' / name, name, language=True)
@@ -1378,27 +1480,59 @@ def _collect_mac_cairo(destination, *, ocr=False):
     else:
         acquire(source, 'libcairo.2.dylib')
     for name, dependencies in edges.items():
-        executable = ocr and name == 'tesseract'
-        target = destination / 'libexec' / name if executable else lib / name
-        relative_prefix = '@loader_path/../lib/' if executable else '@loader_path/'
+        executable = name in executables
+        target = destinations[name]
         command = ['/usr/bin/install_name_tool']
         if not executable:
-            command += ['-id', '@loader_path/' + name]
+            command += ['-id', '@loader_path/' + target.name]
         for old, new in dependencies:
-            command += ['-change', old, relative_prefix + new]
-        subprocess.run(command + [str(target)], check=True, capture_output=True, text=True)
+            relative = os.path.relpath(destinations[new], target.parent)
+            command += ['-change', old, '@loader_path/' + relative]
+        if graphviz:
+            # All non-system edges have been resolved to copied files. Remove
+            # the original Homebrew search paths as well as rewriting loads.
+            runpaths = [value for value in _mac_macho_load_commands(target)['rpaths']
+                        if value.startswith('/') and not value.startswith(('/usr/lib/', '/System/Library/'))]
+            if runpaths:
+                _mac_macho_load_commands(target, remove_rpaths=runpaths)
+        if len(command) > 1:
+            subprocess.run(command + [str(target)], check=True, capture_output=True, text=True)
         subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', str(target)], check=True, capture_output=True, text=True)
         subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(target)], check=True, capture_output=True, text=True)
         relocated = _mac_cairo_dependencies(target, executable=True) if executable else _mac_cairo_dependencies(target)
         for dep in relocated:
             if dep.startswith(('/usr/lib/', '/System/Library/')):
                 continue
-            if not dep.startswith(relative_prefix) or dep[len(relative_prefix):] not in copied or not (lib / dep[len(relative_prefix):]).is_file():
+            if not dep.startswith('@loader_path/'):
                 raise RuntimeError('Mac native dependency escaped bundle: ' + dep)
-    data = {'schema': 'cinterforge.mac-ocr.v1' if ocr else 'cinterforge.mac-cairo.v1', 'platform': 'mac', 'arch': 'arm64',
+            resolved = (target.parent / dep.removeprefix('@loader_path/')).resolve()
+            if resolved not in {path.resolve() for path in destinations.values()} or not resolved.is_file():
+                raise RuntimeError('Mac native dependency escaped bundle: ' + dep)
+    if graphviz:
+        env = dict(os.environ, GVBINDIR=str(lib / 'graphviz'))
+        for key in ('DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
+            env.pop(key, None)
+        subprocess.run([str(destination / 'bin/dot'), '-c'], env=env, check=True)
+        _probe_mac_graphviz(destination)
+    data = {'schema': 'cinterforge.mac-graphviz.v1' if graphviz else 'cinterforge.mac-ocr.v1' if ocr else 'cinterforge.mac-cairo.v1', 'platform': 'mac', 'arch': 'arm64',
             'packages': packages, 'files': {p.relative_to(destination).as_posix(): _runtime_digest(p)
                                           for p in sorted(destination.rglob('*')) if p.is_file()}}
     (destination / 'receipt.json').write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+
+def _probe_mac_graphviz(root):
+    """Exercise the actual relocated native graph/layout/render engines."""
+    root = Path(root)
+    env = dict(os.environ, GVBINDIR=str(root / 'lib/graphviz'))
+    for key in ('DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
+        env.pop(key, None)
+    graph = b'digraph { a -> b }\n'
+    for tool, fmt, marker in (('dot', 'svg', b'<svg'), ('dot', 'plain', b'graph '),
+                              ('dot', 'png', b'\x89PNG\r\n\x1a\n'), ('neato', 'svg', b'<svg')):
+        result = subprocess.run([str(root / 'bin' / tool), '-T' + fmt], input=graph,
+                                env=env, capture_output=True)
+        if result.returncode or marker not in result.stdout:
+            raise RuntimeError(f'Mac Graphviz {tool} -T{fmt} failed ({result.returncode}): {result.stderr!r}')
 
 
 def _mac_cairo_receipt(root, *, ocr=False):
@@ -1555,9 +1689,21 @@ def _remove_environment_tree(path):
 
 
 @contextmanager
-def _environment_scratch(work, report, *, prefix, label):
-    """Dispose of producer work on success and failure; preserve the primary error."""
-    scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=work))
+def _environment_scratch(work, report, *, prefix, label, fixed_name=False):
+    """Dispose of producer work on success and failure; preserve the primary error.
+
+    Acceptance uses one fixed workspace per target/profile. A directory left
+    by a forcibly interrupted run is an explicit error, not another copy.
+    """
+    if fixed_name:
+        scratch = work / prefix
+        try:
+            scratch.mkdir()
+        except FileExistsError as exc:
+            raise RuntimeError(f'{label}: workspace already exists: {scratch}; '
+                               'stop any active Test and remove the abandoned workspace before rerunning') from exc
+    else:
+        scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=work))
     try:
         yield scratch
     finally:
@@ -1852,7 +1998,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                 if cross:
                     result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=14400,
                                            network=network, stream_output=True,
-                                           diagnostic_log=work / (args[0] + '-resolution.log'))
+                                           diagnostic_log=_environment_diagnostic(system, args[0] + '-resolution.log'))
                     if result.returncode:
                         raise RuntimeError(f'{system} dependency acquisition failed ({result.returncode}): {result.stdout[-2000:]}')
                 else:
@@ -1869,7 +2015,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
                     compiler_probe = cross.execute(
                         ['sh', '-ec', 'command -v gcc && command -v g++'],
                         cwd=scratch, timeout=180, network=False, stream_output=True,
-                        diagnostic_log=work / 'linux-compilers.log')
+                        diagnostic_log=_environment_diagnostic(system, 'linux-compilers.log'))
                     if compiler_probe.returncode:
                         raise RuntimeError('Linux GCC/G++ missing from the existing managed toolchain')
                 elif not all(shutil.which(tool) for tool in ('gcc', 'g++')):
@@ -2657,7 +2803,15 @@ def _verify_environment_archive(path, data, profile):
         # standalone pack dependency validation, not the environment recipe.
         # The two immediately preceding IF lifecycle producers used the
         # same Python assembly recipe; retain full byte/receipt verification.
+        # Acceptance storage changed without changing the environment recipe.
+        # Drop 44 changes orchestration and preflight only, not Python assembly.
+        # The exact incoming source remains compatible subject to all existing
+        # input, native closure and member checks below.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                '086754acabc523dec2623c0684e9cf8eda437a49df5858e38c4da2fee9428895',  # Drop 48: unchanged Python assembly
+                                '5939acbdc7e92f6aaf635b404d21c5f976ab3f2afda0caa52d5118d86146808c',  # Drop 47: identical Python assembly recipe
+                                '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d',
+                                'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1',
                                 '1794dde1b8be8bc8f29e3a330c8eeea2a6e5517253df36eb7e0c85a272f4884c',
                                 '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',
                                 '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
@@ -2967,7 +3121,7 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
         command = ['python3', '-B', '-u', cross.path(script), cross.path(config), 'wine' if system == 'win' else 'linux']
         report(f'[Cinter build] {system}/{profile}: installing and sealing on the guest-native filesystem')
         result = cross.execute(command, cwd=scratch, timeout=14400, network=False, native_workspace=True,
-                               stream_output=True, diagnostic_log=work / (profile + '-install.log'))
+                               stream_output=True, diagnostic_log=_environment_diagnostic(system, profile + '-install.log'))
         if result.returncode:
             raise RuntimeError(f'{profile} guest assembly failed ({result.returncode}): {result.stdout[-2000:]}')
         try:
@@ -3322,7 +3476,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data, *, requi
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d', 'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
                                 '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):
@@ -3396,6 +3550,72 @@ def _publish_endstone_wheels(r2, cfg, inputs, report, *, public):
             r2.purge_bucket_cache(cfg)
             _verify_public_environment(key, size, digest, report)
         report('[Cinter publish] Verified Endstone wheel: ' + key)
+
+
+def _publish_sdk_archive(r2, cfg, sdk_archive, prefix, channel, report):
+    """Use the same SDK object keys and verification as environment publication."""
+    target_prefix = prefix + '/ServerSDK'
+    digest = _runtime_digest(sdk_archive)
+    size = sdk_archive.stat().st_size
+    key = f'{target_prefix}/{digest}/{sdk_archive.name}'
+    existing = r2._list_remote(cfg, target_prefix)
+    if existing.get(f'{digest}/{sdk_archive.name}', {}).get('size') != size:
+        r2._put_file(cfg, key, sdk_archive)
+    with tempfile.TemporaryDirectory(prefix='verify-', dir=sdk_archive.parent) as scratch:
+        checked = Path(scratch)/sdk_archive.name
+        r2._get_file(cfg, key, checked, expected_size=size)
+        if _runtime_digest(checked) != digest:
+            raise RuntimeError('R2 ServerSDK SHA-256 mismatch: ' + key)
+    manifest = sdk_archive.parent/'manifest.json'
+    _write_environment_json(manifest, {'schema': 'cinterforge.server-sdk.distribution.v1',
+        'channel': channel, 'version': RUNTIME_VERSION,
+        'artifact': {'key': key, 'bytes': size, 'sha256': digest}})
+    manifest_key = target_prefix + '/manifest.json'
+    if channel == 'beta':
+        r2.purge_bucket_cache(cfg)
+        _verify_public_environment(key, size, digest, report)
+    if ('manifest.json' not in existing or
+            r2._request(cfg, 'GET', key=manifest_key)[2] != manifest.read_bytes()):
+        r2._put_file(cfg, manifest_key, manifest)
+    _, _, payload = r2._request(cfg, 'GET', key=manifest_key)
+    if hashlib.sha256(payload).hexdigest() != _runtime_digest(manifest):
+        raise RuntimeError('R2 ServerSDK manifest mismatch: ' + manifest_key)
+    r2.purge_bucket_cache(cfg)
+    if channel == 'beta':
+        _verify_public_environment(manifest_key, manifest.stat().st_size, _runtime_digest(manifest), report)
+    report(f'[Cinter publish] PASS {channel} ServerSDK: {manifest_key}')
+
+
+def publish_sdk(channel, report=print):
+    """Independent publication of the current platform-neutral ServerSDK."""
+    if channel not in ('internal', 'beta', 'release', 'interserver'):
+        raise ValueError('SDK channel must be internal, beta, release or interserver')
+    if os.environ.get('CINTERFORGE_SETUP_DISABLE_UPLOADS') == '1':
+        raise RuntimeError('Publishing disabled on Setup/test machine')
+    root = cinterforgeServerBuildsRootPath()
+    _require_current_server_sdk(root, staged=True)
+    from cf.build_cinterforge.runtime import server_sdk
+    archive = server_sdk.publication_archive(root/'ServerSDK',
+        root/'Distribution'/channel/'ServerSDK/ServerSDK.zip')
+    if channel == 'interserver':
+        # The configured SSH deployment is owned by CraftMaster. Reuse its
+        # existing authenticated controller transfer, not a second SSH stack.
+        craftmaster = cinterforgeSiblingRepoPath('cinterforge-craftmaster')
+        subprocess.run([str(craftmaster/'Cinter'), 'deploy-serversdk', 'interserver', str(archive)], check=True)
+        return
+    terminal = cinterforgeSiblingRepoPath('CinterForgeTerminal')
+    sys.path.insert(0, str(terminal))
+    try:
+        from host.publishing import cloudflare_r2_sync as r2
+        config = Path(os.environ.get('CINTERFORGE_CLOUDFLARE_CONFIG') or
+                      os.environ.get('CINTER_CLOUDFLARE_CONFIG') or
+                      str(Path.home() / 'cfdev/config.json')).expanduser()
+        cfg = r2._load_config(config, 'auto', required_bucket='cdn-assets-dev' if channel == 'internal' else 'cinterforge')
+        r2._cache_purge_settings(cfg)
+        prefix = 'CinterForgeServer/Distribution' + ('/beta' if channel == 'beta' else '')
+        _publish_sdk_archive(r2, cfg, archive, prefix, channel, report)
+    finally:
+        sys.path.remove(str(terminal))
 
 
 def _publish_environments(root, selection, channel, report, *, runtime_only=False):
@@ -3498,38 +3718,7 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
                 if channel == 'beta':
                     _verify_public_environment(key, manifest.stat().st_size, _runtime_digest(manifest), report)
                 report(f'[Cinter publish] PASS {channel} {system}/{arch}: {key}')
-        # One shared, platform-neutral artifact in the same channel. Do not
-        # alter platform environment manifests or require a separate command.
-        target_prefix = prefix + '/ServerSDK'
-        digest = _runtime_digest(sdk_archive)
-        size = sdk_archive.stat().st_size
-        key = f'{target_prefix}/{digest}/{sdk_archive.name}'
-        existing = r2._list_remote(cfg, target_prefix)
-        if existing.get(f'{digest}/{sdk_archive.name}', {}).get('size') != size:
-            r2._put_file(cfg, key, sdk_archive)
-        with tempfile.TemporaryDirectory(prefix='verify-', dir=sdk_archive.parent) as scratch:
-            checked = Path(scratch)/sdk_archive.name
-            r2._get_file(cfg, key, checked, expected_size=size)
-            if _runtime_digest(checked) != digest:
-                raise RuntimeError('R2 ServerSDK SHA-256 mismatch: ' + key)
-        manifest = sdk_archive.parent/'manifest.json'
-        _write_environment_json(manifest, {'schema': 'cinterforge.server-sdk.distribution.v1',
-            'channel': channel, 'version': RUNTIME_VERSION,
-            'artifact': {'key': key, 'bytes': size, 'sha256': digest}})
-        manifest_key = target_prefix + '/manifest.json'
-        if channel == 'beta':
-            r2.purge_bucket_cache(cfg)
-            _verify_public_environment(key, size, digest, report)
-        if ('manifest.json' not in existing or
-                r2._request(cfg, 'GET', key=manifest_key)[2] != manifest.read_bytes()):
-            r2._put_file(cfg, manifest_key, manifest)
-        _, _, payload = r2._request(cfg, 'GET', key=manifest_key)
-        if hashlib.sha256(payload).hexdigest() != _runtime_digest(manifest):
-            raise RuntimeError('R2 ServerSDK manifest mismatch: ' + manifest_key)
-        r2.purge_bucket_cache(cfg)
-        if channel == 'beta':
-            _verify_public_environment(manifest_key, manifest.stat().st_size, _runtime_digest(manifest), report)
-        report(f'[Cinter publish] PASS {channel} ServerSDK: {manifest_key}')
+        _publish_sdk_archive(r2, cfg, sdk_archive, prefix, channel, report)
     finally:
         sys.path.remove(str(terminal))
 
@@ -3597,7 +3786,7 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
     if _runtime_digest(built) != _runtime_digest(staged):
         raise RuntimeError('Server deployment Build and Stage differ')
     target = 'win' if system == 'win' else 'linux'
-    provider = builds / 'CinterForgeServer/Dependencies/BedrockDisplay' / target
+    provider = builds / 'Applications/CinterForgeServer/Dependencies/BedrockDisplay' / target
     receipt = provider / 'receipt.json'
     if not receipt.is_file() or any(part.is_symlink() for part in (receipt, *receipt.parents)):
         raise RuntimeError('Missing or linked Server display provider receipt: ' + str(receipt))
@@ -3619,7 +3808,7 @@ def _assemble_hosting_bundle(root, system, arch, local, report):
     if system == 'mac':
         from ServerSDK.Bedrock.Hosting.LinuxKit.lifecycle import verify_guest
         guest = verify_guest()
-        if guest.resolve() != (builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64').resolve():
+        if guest.resolve() != (builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64').resolve():
             raise RuntimeError('Unexpected Server LinuxKit owner path')
         for path in sorted(guest.rglob('*')):
             relative = path.relative_to(guest)
@@ -3701,12 +3890,13 @@ def _publish_hosting_candidates(root, selection, channel, report):
     finally:
         sys.path.remove(str(terminal))
 
-_CRAFTU_SMOKE_PROBE = 'CraftU Glulx release compile and Glulxe north command'
+_CRAFTU_SMOKE_PROBE = 'Standalone Inform 6.44 compile; CraftU Glulx release compile and Glulxe north command'
 _DIALOGUE_SMOKE_PROBE = 'RiveScript Standard Brain offline conversation and player isolation'
 
 
 def _craftu_source(builds):
-    return (builds / 'InteractiveFiction/Projects/STORY-CraftMaster-University/Source'
+    from cf.ifserver.data.project_paths import story_root
+    return (story_root() / 'STORY-CraftMaster-University/Source'
             / 'CraftMaster University.inform/Source/story.ni')
 
 
@@ -3728,7 +3918,25 @@ def _foreign_if_smoke(python_root):
                       CINTERFORGE_INFORM_HOME=str(bundle / 'Tools/Inform7'),
                       CINTERFORGE_IF_BROWSER_CODE_ROOT=str(server / 'cf/ifserver/resources/Code'))
     sys.path.insert(0, str(server))
-    from cf.ifserver.maintenance.update_data import compile_ni_glulx, validate_glulx
+    from cf.ifserver.maintenance.update_data import compile_inform6, compile_ni_glulx, validate_glulx
+    from cf.build_cinterforge.interactiveFiction.build_if_inform_toolchain import require_standalone_inform6
+    system = {'darwin': 'mac', 'win32': 'win', 'linux': 'linux'}[sys.platform]
+    os.environ['CINTERFORGE_INFORM6'] = str(require_standalone_inform6(bundle / 'Tools', system))
+    # Compile directly against the separately shipped standard library, not
+    # against Inform 7's generated auto.inf. The compiler version is embedded
+    # in the Z-machine header, so a silently selected 6.41 cannot pass Test.
+    standalone = work / 'standalone.inf'
+    standalone.write_text('Constant Story "Standalone Inform acceptance";\n'
+                          'Constant Headline "^Acceptance^";\n'
+                          'Include "Parser";\nInclude "VerbLib";\n'
+                          'Object TestRoom "Test Room" with description "Ready." has light;\n'
+                          '[ Initialise; location = TestRoom; ];\nInclude "Grammar";\n',
+                          encoding='ascii')
+    zcode = work / 'standalone.z8'
+    compile_inform6(standalone, zcode)
+    if zcode.read_bytes()[60:64] != b'6.44':
+        raise RuntimeError('Standalone Inform acceptance did not use Inform 6.44')
+    print('Standalone Inform 6.44 and standard library compile PASS', flush=True)
     compile_ni_glulx(work, source, output, release=True)
     validate_glulx(output)
     host = runpy.run_path(str(server / 'cf/runtime/if_runtime.py'))
@@ -3809,6 +4017,20 @@ def _linux_acceptance_script():
             '\n_linux_acceptance_native(json.loads(Path(sys.argv[1]).read_text()))\n')
 
 
+def _extract_environment_for_acceptance(staged, scratch, manifest, system):
+    """Extract exactly once into the disposable workspace and verify every member."""
+    _safe_extract(staged, scratch)
+    python = scratch / 'python'
+    expected = {name.removeprefix('python/'): entry
+                for name, entry in manifest['files'].items()}
+    actual = _retained_inventory(python, ignore_finder_metadata=not any(
+        PurePosixPath(name).name == '.DS_Store' for name in expected))
+    difference = _retained_difference(actual, expected, windows_paths=system == 'win')
+    if difference:
+        raise RuntimeError('Extracted acceptance bytes differ from verified archive manifest: ' + difference)
+    return python
+
+
 def _test_environments(root, selection, log, *, runtime_only=False):
     """Run the real staged interpreters from a relocated extraction.
 
@@ -3871,8 +4093,13 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                     raise RuntimeError('Staged environment differs from Build')
                 status = None
                 craftu_sha256 = None
-                with _environment_scratch(scratch_root, say, prefix=f'{system}-{profile}-',
-                                          label=f'[Cinter test] {system}/{arch} {profile}') as scratch:
+                with _environment_scratch(scratch_root, say, prefix=f'{system}-{arch}-{profile}',
+                                          label=f'[Cinter test] {system}/{arch} {profile}',
+                                          fixed_name=True) as scratch:
+                    diagnostics = application_root() / 'Logs/CinterForgeServer/EnvironmentAcceptance' / system / arch / profile
+                    diagnostics.mkdir(parents=True, exist_ok=True)
+                    for filename in ('last-command.log', 'native-audit.json', 'IFAcceptance.tar.gz'):
+                        (diagnostics / filename).unlink(missing_ok=True)
                     # Linux ZIPs legitimately contain distinct case-sensitive
                     # terminfo entries. The macOS bind mount cannot materialize
                     # that inventory. Queue the same probes for one native run.
@@ -3883,15 +4110,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         expected = '__CINTER_LINUX_ACCEPTANCE_PYTHON__'
                         prefix = []
                     else:
-                        # Retain a pristine extracted copy, but execute in a distinct
-                        # relocated working tree so probe writes cannot pollute it.
-                        python = scratch / 'python'
-                        _retained_tree(scratch_root, f'{system}-{arch}-{profile}-extracted',
-                                       {'archive_sha256': digest}, python, say,
-                                       produce=lambda: _safe_extract(staged, scratch),
-                                       windows_paths=system == 'win',
-                                       expected_files={name.removeprefix('python/'): entry
-                                                       for name, entry in staged_manifest['files'].items()})
+                        python = _extract_environment_for_acceptance(staged, scratch, staged_manifest, system)
                         exe = (scratch / _LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
                                else api['_binary'](python, system))
                         if cross:
@@ -3911,7 +4130,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         if cross:
                             result = cross.execute(_target_scratch_command(command, cross, scratch, system), cwd=scratch, timeout=900,
                                                    network=False, stream_output=True,
-                                                   diagnostic_log=scratch_root / f'{system}-{profile}.log')
+                                                   diagnostic_log=diagnostics / 'last-command.log')
                             output = result.stdout or ''
                             log.write(output + '\n'); log.flush()
                         else:
@@ -3976,7 +4195,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                                'entrypoint': (_LINUX_ENV_ENTRYPOINT if data.get('native_cairo')
                                               else 'python/bin/python'),
                                'python_marker': expected, 'probes': probes,
-                               'diagnostics': cross.path(scratch)}
+                               'diagnostics': cross.path(diagnostics)}
                         if profile == 'RuntimeEnv':
                             source = scratch / 'IFAcceptance/story.ni'
                             job.update(craftu_source=cross.path(source), craftu_sha256=craftu_sha256)
@@ -3986,7 +4205,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         script.write_text(_linux_acceptance_script(), encoding='utf-8')
                         result = cross.execute(['python3', '-B', '-u', cross.path(script), cross.path(config)],
                                                cwd=scratch, timeout=3600, network=False, stream_output=True,
-                                               diagnostic_log=scratch_root / f'{system}-{profile}.log')
+                                               diagnostic_log=diagnostics / 'last-command.log')
                         output = result.stdout or ''
                         log.write(output + '\n'); log.flush()
                         if result.returncode:
@@ -3994,7 +4213,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                     if system == 'mac':
                         audit = _audit_mac_native_tree(python)
                         audit['archive_sha256'] = _runtime_digest(staged)
-                        audit_path = scratch_root / f'mac-{profile}-native-audit.json'
+                        audit_path = diagnostics / 'native-audit.json'
                         audit_path.write_text(json.dumps(audit, indent=2, sort_keys=True) + '\n', encoding='utf-8')
                         say(f'[Cinter test] Mac native inventory: {len(audit["images"])} images; '
                             f'maximum recorded minimum OS {audit["maximum_recorded_minimum_os"]}; '
@@ -4112,6 +4331,15 @@ def server_lifecycle(arguments):
     """Existing Server lifecycle; environments and Endstone have separate acceptance."""
     parser = argparse.ArgumentParser(prog='./Cinter', usage='%(prog)s <setup|build|stage|test|all|publish> [runtimeenv] <mac|win|linux|all> [publish <channel>]')
     arguments = list(arguments)
+    if len(arguments) >= 2 and arguments[:2] == ['publish', 'sdk']:
+        if len(arguments) != 3:
+            parser.error('publish sdk requires one explicit channel')
+        try:
+            publish_sdk(arguments[2])
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            print(f'[Cinter publish sdk] {exc}', flush=True)
+            return 1
+        return 0
     runtime_only = len(arguments) >= 2 and arguments[1] == 'runtimeenv'
     if runtime_only:
         del arguments[1]
@@ -4138,13 +4366,21 @@ def server_lifecycle(arguments):
             print(f'[Cinter publish] {exc}', flush=True)
             return 1
     if args.phase == 'all' and args.platform == 'all':
-        failed = []
-        for system, _ in _selected_environment_targets('all'):
-            if server_lifecycle(['all', *scope, system, *args.tail]):
-                failed.append(system)
-        if failed:
-            print('[Cinter] FAILED platform lifecycles: ' + ', '.join(failed), flush=True)
-            return 1
+        targets = [system for system, _ in _selected_environment_targets('all')]
+        # Shared IF inputs are produced by Mac. Never start a dependent target
+        # after a failed lifecycle, and do not publish any target until every
+        # requested target has passed Test.
+        for system in targets:
+            status = server_lifecycle(['all', *scope, system])
+            if status:
+                print(f'[Cinter] FAILED platform lifecycle: {system}; remaining targets and publish skipped', flush=True)
+                return status
+        if args.tail:
+            for system in targets:
+                status = server_lifecycle(['publish', *scope, system, args.tail[-1]])
+                if status:
+                    print(f'[Cinter] FAILED platform publish: {system}; remaining publications skipped', flush=True)
+                    return status
         return 0
     root = cinterforgeServerBuildsRootPath()
     root.mkdir(parents=True, exist_ok=True)
@@ -4157,19 +4393,19 @@ def server_lifecycle(arguments):
                       PYTHONDONTWRITEBYTECODE='1')
     tempfile.tempdir = str(temporary)
     output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
-    logs = root / 'Logs'
+    logs = application_root() / 'Logs/CinterForgeServer/Lifecycle'
     logs.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     # Shared IF production is macOS-owned. A direct <phase> all includes mac
     # once, while the aggregate all/all dispatcher invokes mac separately.
     include_if = args.platform in ('mac', 'all')
     phases = ['setup', 'build', 'stage', 'test'] if args.phase == 'all' else [args.phase]
     if args.phase == 'all' and args.tail:
         phases.append('publish')
-    with (logs / (args.phase + '-' + ('runtimeenv-' if runtime_only else '') + args.platform + '-' + stamp + '.log')).open('w', encoding='utf-8') as log:
+    with (logs / (args.phase + '-' + ('runtimeenv-' if runtime_only else '') + args.platform + '.log')).open('w', encoding='utf-8') as log:
         def report(message):
             print(message, flush=True)
             log.write(message + '\n'); log.flush()
+        report(f'[Cinter] Started UTC: {datetime.now(timezone.utc).isoformat()}')
         try:
             for phase in phases:
                 report(f'[Cinter {phase}] {"RuntimeEnv only / " if runtime_only else ""}{args.platform}')
@@ -4212,8 +4448,11 @@ def server_lifecycle(arguments):
                     report('[Cinter build] ServerSDK built')
                     if include_if:
                         _run_if_producer('build', 'mac', log, report)
-                    _build_environments(root, args.platform, log, **options)
                     from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+                    # Verify the shared browser closure before installing or
+                    # sealing any target Python environment.
+                    story_pipeline.require_browser_build_inputs()
+                    _build_environments(root, args.platform, log, **options)
                     for system, arch in _selected_environment_targets(args.platform):
                         _, _, _, data = _profile_inputs(system, arch, 'RuntimeEnv', True)
                         candidate = _environment_archive(root, system, arch, 'RuntimeEnv')

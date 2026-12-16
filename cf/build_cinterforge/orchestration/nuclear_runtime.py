@@ -61,11 +61,11 @@ def reset_runtime(root: Path, *, registry_only: bool, confirmed: bool, dry_run: 
     if not root.is_dir():
         raise RuntimeError(f"Runtime root is not a directory: {root}")
 
-    # DLC/Models mixes UI-installed weights with generated Pack payloads and
+    # Models mixes UI-installed weights with generated Pack payloads and
     # build reports. Until a manifest-driven, verified migration is available,
     # never destroy a nonempty model tree. This check precedes ALL deletion.
     if not registry_only:
-        legacy_models = root / "DLC" / "Models"
+        legacy_models = root / "Models"
         if legacy_models.is_symlink():
             raise RuntimeError(f"Refusing to inspect a symlinked model root: {legacy_models}")
         if legacy_models.is_dir() and any(legacy_models.iterdir()):
@@ -76,7 +76,7 @@ def reset_runtime(root: Path, *, registry_only: bool, confirmed: bool, dry_run: 
                 )
             else:
                 raise RuntimeError(
-                    "Refusing nuclear cleanup: DLC/Models contains data that has "
+                    "Refusing nuclear cleanup: Models contains data that has "
                     "not been migrated to persistent user Models storage. "
                     f"Source: {legacy_models}. Run --dryrun and send diagnostics."
                 )

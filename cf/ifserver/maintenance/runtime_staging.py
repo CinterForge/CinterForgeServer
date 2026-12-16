@@ -20,8 +20,8 @@ def if_root(repo: Path) -> Path:
     return cinterforgeBuildsRootPath(repo) / 'InteractiveFiction'
 
 def projects_root(repo: Path)->Path:
-    from cf.ifserver.data.project_paths import configured_projects_root
-    return configured_projects_root() or if_root(repo)/'Projects'
+    from cf.ifserver.data.project_paths import story_root
+    return story_root()
 def story_pack(repo: Path, story_id: str)->Path:
     from cf.ifserver.data.project_paths import project_game_root
     return project_game_root(projects_root(repo)/story_id)

@@ -40,7 +40,7 @@ fi
 case "${1:-}" in
   setup|build|stage|test|all|publish)
     case "${2:-}" in
-      mac|win|linux|all|runtimeenv)
+      mac|win|linux|all|runtimeenv|sdk)
         # Always execute this checkout's lifecycle, even when invoked from a
         # sibling repository or a directory containing another cf package.
         cd "$CINTER_SERVER_ROOT"
@@ -86,10 +86,7 @@ export CINTER_BUILDS_ROOT
 # Resolve the installed Steam product through the SAME Creative Suite resolver
 # used by Stage and Test. Works with registered external Steam libraries.
 cinter_product_root() {
-  local suite="$(dirname "$CINTER_SERVER_ROOT")/CinterForgeOS/build/creativeSuite"
-  local root
-  root="$(python3 "$suite/lifecycle.py" resolve-steamapps cfaudio mac)" || return $?
-  printf '%s/common/CinterForge\n' "$root"
+  PYTHONPATH="$CINTER_SERVER_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'from cf.io.CinterIO import application_root; print(application_root())'
 }
 
 # The only Ubuntu readiness owner is the sibling CFOS Linux Test receipt.
@@ -157,84 +154,31 @@ if [[ "${CINTER_HOPE_PROGRESS_ACTIVE:-0}" != "1" ]]; then
   operation="${1:-help}"
   application="${2:-}"
   platform="${3:-}"
+  log_directory="$(cinter_product_root)/Logs/Cinter"
+  log_name="$operation"
+  # Scope by known safe operation/target tokens, never by arbitrary user data.
+  if [[ ! "$operation" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    log_name="command"
+  fi
   if [[ "$operation" == "inspect" || ( "$operation" == "stage" && "${4:-}" == "Inspect" ) ]]; then
-    # Inspection transcripts are global diagnostic outputs, not versioned
-    # build logs; use the same stable name on each repeat invocation.
-    log_directory="$CINTER_BUILDS_ROOT/CreativeSuite/Logs"
+    log_directory+="/Inspection"
     log_name="inspection"
-    [[ "$operation" == "stage" ]] && log_name+="-${application}-${platform}"
-    [[ "$operation" == "inspect" && -n "$application" ]] && log_name+="-${application}"
-  else
-  case "$operation" in
-    build|stage|test|remove|publish|inspect)
-      if [[ -n "$application" && "$application" != -* && -n "$platform" ]]; then
-        case "$platform" in mac|win|linux|windows|macos)
-          # Keep every application operation log with its selected version.
-          # This is resolved before dispatch; Build may later select New.
-          product_root="$CINTER_BUILDS_ROOT/CreativeSuite/Built/${application}/${platform}"
-          version="2026"
-          if [[ -s "$product_root/CURRENT_VERSION" ]]; then
-            IFS= read -r version < "$product_root/CURRENT_VERSION"
-          fi
-          if [[ ! "$version" =~ ^[0-9]{4}(\.[0-9]{1,2}){0,2}(\.[0-9]+)*$ ]]; then
-            echo "ERROR: Invalid product version marker: $version" >&2
-            exit 2
-          fi
-          log_directory="$product_root/$version/Logs" ;;
-          *)
-            if [[ "$application" == "web" || "$application" == "assets" || "$application" == "builds" || "$operation" == "publish" ]]; then
-              log_directory="$CINTER_BUILDS_ROOT/Logs/Cinter"
-            else
-              log_directory="$CINTER_BUILDS_ROOT/CreativeSuite/Logs"
-            fi ;;
-        esac
-      elif [[ "$application" == "web" || "$application" == "assets" || "$application" == "builds" || "$operation" == "publish" ]]; then
-        # The website and static-asset publisher are not Creative Suite apps.
-        log_directory="$CINTER_BUILDS_ROOT/Logs/Cinter"
-      else
-        log_directory="$CINTER_BUILDS_ROOT/CreativeSuite/Logs"
-      fi
-      ;;
-    setup|update) log_directory="$CINTER_BUILDS_ROOT/Logs/UpdateData" ;;
-    steam-publish) log_directory="$CINTER_BUILDS_ROOT/Logs/SteamPipe" ;;
-    *) log_directory="$CINTER_BUILDS_ROOT/Logs/Cinter" ;;
-  esac
+  elif [[ "$operation" =~ ^(build|stage|test|remove|publish)$ && "$platform" =~ ^(mac|win|linux|windows|macos)$ && "$application" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    log_directory+="/Products/$application/$platform"
+    application=""
+    platform=""
+  elif [[ "$operation" == "setup" || "$operation" == "update" ]]; then
+    log_directory+="/Setup"
+  fi
+  if [[ "$application" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    log_name+="-$application"
+  fi
+  if [[ "$platform" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    log_name+="-$platform"
   fi
   mkdir -p "$log_directory"
-  if [[ "$log_directory" == */Built/*/*/Logs ]]; then
-    # One current log per operation and installed version. Never accumulate runs.
-    # Remove legacy timestamped logs from before this naming convention.
-    shopt -s nullglob
-    for old_log in "$log_directory/${operation}-"*.log; do
-      rm -f -- "$old_log"
-    done
-    shopt -u nullglob
-    log_file="$log_directory/${operation}-${version}.log"
-    exec > >(tee "$log_file") 2>&1
-  elif [[ "$operation" == "setup" ]]; then
-    # Setup diagnostics are replaced on each run rather than accumulating.
-    shopt -s nullglob
-    for old_log in "$log_directory/setup-"*.log; do
-      rm -f -- "$old_log"
-    done
-    shopt -u nullglob
-    log_file="$log_directory/setup.log"
-    exec > >(tee "$log_file") 2>&1
-  else
-    # A repeat of the same command replaces its log; no timestamp or PID files.
-    # Keep distinct scopes (e.g. build web, publish web dev) independently named.
-    log_name="${log_name:-$operation}"
-    if [[ "$log_name" == "$operation" && "$application" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
-      log_name+="-${application}"
-    fi
-    if [[ "$log_name" == "$operation" || "$log_name" == "${operation}-${application}" ]]; then
-      if [[ "$platform" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
-        log_name+="-${platform}"
-      fi
-    fi
-    log_file="$log_directory/${log_name}.log"
-    exec > >(tee "$log_file") 2>&1
-  fi
+  log_file="$log_directory/${log_name}.log"
+  exec > >(tee "$log_file") 2>&1
   printf '[Cinter progress] command:'
   printf ' %q' "$0" "$@"
   printf '\n[Cinter progress] log: %s\n' "$log_file"
@@ -243,7 +187,7 @@ fi
 # The local website and its Python API are a single supervised development
 # session. All paths are resolved from the repo/Builds roots above; no global
 # services, port forwarding, or standalone support scripts are installed.
-cinter_web_pid_file="$CINTER_BUILDS_ROOT/Logs/Cinter/local-web.pids"
+cinter_web_pid_file="$(cinter_product_root)/Settings/local-web.pids"
 
 cinter_web_pid_matches() {
   local pid="$1" expected="$2" description
@@ -1020,7 +964,7 @@ if [[ "$cmd" == "setup" ]]; then
 
   if [[ "$generate_assets_requested" == "1" ]]; then
     # The CinterForge setup pass has just generated authoritative local Pack
-    # payload cards under Builds/DLC/Models.  The Cinter post-setup Cloudflare
+    # payload cards under Builds/Packs/Built.  The Cinter post-setup Cloudflare
     # sync must not publish them and then download them back over the freshly
     # generated files during the same run.  Publishing reviewed cards is a
     # separate explicit step.
@@ -1087,7 +1031,7 @@ normalize_target() {
 }
 
 # Acquired/prepared application artifacts are generated development state.
-# Actual installed versions are resolved by lifecycle.steamapps() at Stage.
+# Actual installed versions are resolved by application_root() at Stage.
 export CINTER_APPLICATIONS_ROOT="${CINTER_APPLICATIONS_ROOT:-$CINTER_BUILDS_ROOT/CreativeSuite}"
 
 # Discover application adapters from the authored Creative Suite implementation.
@@ -1601,7 +1545,7 @@ if [[ "$cmd" == "stage" && "${3:-}" == "win" && "${4:-}" == "Inspect" ]]; then
   # create a separate source-inspection product or bypass the app inspector.
   if [[ "$2" == "cfaudio" ]]; then
     product_root="$(cinter_product_root)" || exit 1
-    inspection_root="$product_root/Applications/Logs/Inspections/CinterForge Audio/Windows"
+    inspection_root="$product_root/Logs/Inspections/CinterForge Audio/Windows"
     [[ -d "$inspection_root" ]] || {
       echo "[inspect] Missing installed inspection directory: $inspection_root" >&2
       echo '[inspect] Run the existing guest Cinter inspect installed Windows "CinterForge Audio" first.' >&2

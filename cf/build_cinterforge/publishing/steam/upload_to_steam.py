@@ -11,7 +11,7 @@ Important path rule:
 
 DLC mapping still comes from steam_publish_config.json because that file owns the
 Steam DLC AppID/DepotID registry.  The uploaded content is the already-finalized
-Builds/DLC/Models tree; this script never regenerates card/model assets.
+Builds/Packs/Built tree; this script never regenerates card/model assets.
 """
 
 from __future__ import annotations
@@ -314,7 +314,7 @@ def _vdf_root(cinter_root: Path, publish_config: dict[str, Any], config_env: dic
         path = _resolve_cinter_path(cinter_root, value)
         assert path is not None
         return path
-    generated = publish_config.get("generated_dir", "Builds/SteamPipe")
+    generated = publish_config.get("generated_dir", "Builds/Steam/SteamPipe")
     path = _resolve_cinter_path(cinter_root, str(generated))
     assert path is not None
     return path
@@ -538,7 +538,7 @@ def _generate_dlc_items(
         if not _has_uploadable_content(content_root):
             raise SystemExit(f"Steam DLC content root is empty for {name}: {content_root}")
 
-        depot_path = str(raw_info.get("depot_path") or f"CinterForge/DLC/Models/{name}")
+        depot_path = str(raw_info.get("depot_path") or f"CinterForge/Models/{name}")
         safe = _safe_name(name)
         depot_vdf = generated_dir / f"depot_{depot_id}_{safe}.vdf"
         _write_text(depot_vdf, _depot_vdf(depot_id, content_root, depot_path))

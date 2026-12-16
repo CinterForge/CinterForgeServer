@@ -6,6 +6,182 @@ from cf.build_cinterforge.interactiveFiction import lifecycle as i
 from cf.build_cinterforge.runtime import developer_runtime_bundle as d
 
 
+@pytest.mark.parametrize("source_present", [True, False])
+def test_agatha_thumbnail_discovery_is_bounded(tmp_path, monkeypatch, source_present, capsys):
+    import os
+    from cf.ifserver.data import project_catalog
+
+    workspace = tmp_path / "Source"
+    server = workspace / "CinterForgeServer"
+    (server / "cf/io").mkdir(parents=True)
+    (server / "cf/io/CinterIO.py").touch()
+    (server / "CinterCore.py").touch()
+    monkeypatch.delenv("CINTERFORGE_IF_TOOLCHAIN_ROOT", raising=False)
+    monkeypatch.setenv("CINTER_REPO_ROOT", str(server))
+    story_id = "STORY-Example"
+    project = tmp_path / "IFPlayer" / "Story" / story_id
+    project.mkdir(parents=True)
+    thumbnail = project / "thumbnail.png"
+    thumbnail.write_bytes(b"existing artwork")
+    os.utime(thumbnail, ns=(1_000_000_000, 1_000_000_000))
+
+    # Neither generated Builds nor an unrelated checkout in the home directory
+    # is an authored thumbnail authority, even if the suffix matches exactly.
+    for parent in (workspace / "Builds", tmp_path / "Unrelated"):
+        unrelated = parent / "nested/Agatha Assistant/Packs" / story_id
+        unrelated.mkdir(parents=True)
+        (unrelated / "thumbnail.jpg").write_bytes(b"wrong artwork")
+    packs = workspace / "CinterForgePlugins/Assistants/Agatha Assistant/Packs"
+    if source_present:
+        authored = packs / story_id / "thumbnail.png"
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"new authored artwork")
+
+    original_glob = Path.glob
+
+    def bounded_glob(path, pattern, *args, **kwargs):
+        assert "**" not in pattern, f"recursive discovery: {path}/{pattern}"
+        return original_glob(path, pattern, *args, **kwargs)
+
+    def reject_rglob(*args, **kwargs):
+        pytest.fail("recursive thumbnail discovery")
+
+    monkeypatch.setattr(Path, "glob", bounded_glob)
+    monkeypatch.setattr(Path, "rglob", reject_rglob)
+    expected = [packs] if source_present else []
+    assert project_catalog._agatha_pack_roots(workspace) == expected
+    assert project_catalog._agatha_pack_roots(server) == expected
+    written = project_catalog.sync_authored_thumbnails(ifplayer_root=project.parent.parent)
+    assert written == ([thumbnail] if source_present else [])
+    assert thumbnail.read_bytes() == (b"new authored artwork" if source_present else b"existing artwork")
+    assert not (project / "thumbnail.jpg").exists()
+    if not source_present:
+        assert "preserving Project thumbnails" in capsys.readouterr().out
+    # Unchanged artwork is not copied again.
+    assert project_catalog.sync_authored_thumbnails(ifplayer_root=project.parent.parent) == []
+
+
+@pytest.fixture
+def inform6_library_archive(tmp_path, monkeypatch):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    import urllib.request
+    from cf.ifserver.maintenance import update_data as u
+
+    archive = tmp_path / 'upstream-inform_library611.zip'
+    with zipfile.ZipFile(archive, 'w') as z:
+        for name in inform.INFORM6_LIBRARY_FILES:
+            z.writestr(name, 'fixture ' + name)
+    monkeypatch.setattr(inform, 'INFORM6_LIBRARY_SHA256', inform.sha(archive))
+    downloads = []
+    def open_archive(request, *, timeout):
+        assert request.full_url == (
+            "https://mirrors.ibiblio.org/pub/mirrors/interactive-fiction/"
+            "programming/inform6/library/old/inform_library611.zip"
+        )
+        assert request.get_header("User-agent") == u.USER_AGENT
+        assert timeout == 120
+        downloads.append(request.full_url)
+        return archive.open("rb")
+    monkeypatch.setattr(urllib.request, "urlopen", open_archive)
+    return archive, downloads
+
+
+def test_inform6_library_setup_and_standalone_compile(tmp_path, monkeypatch, inform6_library_archive):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    from cf.ifserver.maintenance import update_data as u
+    import subprocess
+
+    archive, downloads = inform6_library_archive
+    tools = tmp_path / 'Application Support' / 'Tools'
+    compiler = tools / 'Inform7/Compilers/inform6'
+    compiler.parent.mkdir(parents=True)
+    compiler.write_bytes(b'original compiler')
+    before = (compiler.stat().st_ino, inform.sha(compiler))
+    cache = tmp_path / 'cache'
+    library = inform.ensure_inform6_library(tools, cache, lambda _: None)
+    assert library == tools / inform.INFORM6_LIBRARY_PATH
+    assert (library / 'Parser.h').read_text() == 'fixture Parser.h'
+    assert len(downloads) == 1
+    assert inform.ensure_inform6_library(tools, cache, lambda _: None) == library
+    assert len(downloads) == 1
+    assert (compiler.stat().st_ino, inform.sha(compiler)) == before
+    monkeypatch.setenv('CINTERFORGE_IF_RUNTIME_ROOT', str(tools))
+    monkeypatch.delenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', raising=False)
+    monkeypatch.setattr(u, '_find_executable', lambda *a: str(compiler))
+    source = tmp_path / 'Project with spaces' / 'devours.inf'
+    source.parent.mkdir()
+    source.write_text('Include "Parser"; Include "VerbLib"; Include "Grammar";')
+    output = tmp_path / 'Compiled' / 'devours.z8'
+    calls = []
+    def compile_fixture(command, **kwargs):
+        calls.append(command)
+        assert kwargs == {'cwd': str(source.parent), 'check': True}
+        assert command[:2] == [str(compiler), '-v8']
+        assert command[-2:] == [str(source), str(output)]
+        output.write_bytes(b'compiled fixture')
+        return subprocess.CompletedProcess(command, 0)
+    monkeypatch.setattr(u, 'run_process', compile_fixture)
+    monkeypatch.setattr(u, 'validate_zmachine', lambda path: None)
+    u.compile_inform6(source, output)
+    assert calls[-1][2] == f'+include_path=.,{library}'
+    # Installed consumers must use their own library even when a developer
+    # runtime root also exists in the launching environment.
+    installed = tmp_path / 'Installed RuntimeEnv' / 'iftoolchain'
+    installed_library = inform.ensure_inform6_library(installed / 'Tools', cache, lambda _: None)
+    assert len(downloads) == 1
+    monkeypatch.setenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', str(installed))
+    u.compile_inform6(source, output)
+    assert calls[-1][2] == f'+include_path=.,{installed_library}'
+    (installed_library / 'Parser.h').write_text('damaged')
+    with pytest.raises(RuntimeError, match='library receipt mismatch'):
+        u.compile_inform6(source, output)
+    assert len(calls) == 2
+    # A project-owned PunyInform library remains authoritative.
+    puny = source.parent / 'lib'
+    puny.mkdir()
+    (puny / 'puny.h').write_text('fixture')
+    u.compile_inform6(source, output)
+    assert calls[-1][2] == f'+include_path={puny}'
+
+
+def test_inform6_library_rejects_corrupt_acquisition(tmp_path, monkeypatch, inform6_library_archive):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    archive, downloads = inform6_library_archive
+    archive.write_bytes(b'wrong upstream bytes')
+    cache = tmp_path / 'cache'
+    tools = tmp_path / 'Tools'
+    with pytest.raises(RuntimeError, match='archive SHA-256 mismatch'):
+        inform.ensure_inform6_library(tools, cache, lambda _: None)
+    assert not (tools / inform.INFORM6_LIBRARY_PATH).exists()
+    assert not (cache / 'inform_library611.zip').exists()
+    assert not list(cache.glob('inform6-library-*'))
+    assert len(downloads) == 1
+
+
+def test_inform6_library_http_failure_is_fatal_without_fallback(
+        tmp_path, monkeypatch, inform6_library_archive):
+    import urllib.request
+    from urllib.error import HTTPError
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+
+    archive, _ = inform6_library_archive
+    tools = tmp_path / 'Tools'
+    cache = tmp_path / 'cache'
+    requests = []
+
+    def forbidden(request, *, timeout):
+        requests.append(request.full_url)
+        raise HTTPError(request.full_url, 403, 'Forbidden', None, None)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', forbidden)
+    with pytest.raises(HTTPError, match='403'):
+        inform.ensure_inform6_library(tools, cache, lambda _: None)
+    assert requests == [inform.INFORM6_LIBRARY_URL]
+    assert not list(cache.iterdir())
+    assert not (tools / inform.INFORM6_LIBRARY_PATH).exists()
+
+
+
 def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
     data = {'inputs': {'platform':'mac','arch':'arm64'}, 'wheels': {'RuntimeEnv': []}}
     base = tmp_path/'python/bin/python'; base.parent.mkdir(parents=True); base.write_bytes(b'fixture'); base.chmod(0o755)
@@ -14,21 +190,24 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
     d._seal_environment_archive(tmp_path,archive,d._environment_candidate_manifest(data,'RuntimeEnv'))
     with pytest.raises(RuntimeError,match='no verified IF'):
         i.validate_environment(verify(archive),'mac','arm64')
-    names = ('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json','Tools/Inform7/inform7','ThirdPartyWebTools/browser.zip')
+    names = ('CinterForgeServer/cf/ifserver/maintenance/update_data.py','CinterForgeServer/cf/ifserver/maintenance/solution_validation.py','CinterForgeServer/cf/ifserver/maintenance/story_build.py','CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/ZMachine/dist/index.js','Tools/manifest.json','Tools/Inform/inform.json','Tools/Inform/macos-arm64/inform6','Tools/Inform7/inform7','ThirdPartyWebTools/browser.zip')
     files=[]
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
     import hashlib
-    names += ('CinterForgeServer/cf/runtime/if_runtime.py','CinterForgeServer/cf/runtime/if_titles.json','CinterForgeServer/ServerSDK/Common/InteractiveFiction/StoryEntities.py') + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
+    names += ('CinterForgeServer/cf/runtime/if_runtime.py','CinterForgeServer/cf/runtime/if_titles.json','CinterForgeServer/ServerSDK/Common/InteractiveFiction/StoryEntities.py','CinterForgeServer/cf/io/CinterMarkdownPDF.py','CinterForgeServer/cf/io/CinterChromium.py') + tuple('Tools/Glulxe/'+name for name in g.RUNTIME_SHA256)
     monkeypatch.setattr(g, 'RUNTIME_SHA256', {name:hashlib.sha256(('Tools/Glulxe/'+name).encode()).hexdigest() for name in g.RUNTIME_SHA256})
     names += ('CinterForgeServer/cf/ifserver/engine/conversation.py', 'CinterForgeServer/cf/ifserver/engine/story_session.py', 'CinterForgeServer/cf/ifserver/resources/Dialogue/smoke.rive', 'Tools/Dialogue/manifest.json', 'Tools/Dialogue/rivescript.min.js', 'Tools/Dialogue/RiveScript-LICENSE', 'Tools/Dialogue/StandardBrain-LICENSE', 'Tools/Dialogue/StandardBrain/begin.rive', 'Tools/Dialogue/StandardBrain/clients.rive', 'Tools/Dialogue/StandardBrain/admin.rive')
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    names += tuple('Tools/' + (inform.INFORM6_LIBRARY_PATH / name).as_posix()
+                   for name in (*inform.INFORM6_LIBRARY_FILES, 'library.json'))
     for n in (*names,*i._required_player_files()):
         p=tmp_path/'fixture'/n; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(n); files.append((i.IF_PREFIX+n,p))
     monkeypatch.setattr(i,'_payload',lambda *args: iter(files))
     i.seal(archive,'mac','arm64',verify,lambda _:None)
     i.validate_environment(verify(archive),'mac','arm64')
     # Installed consumers must read the sealed engine, not a second copy in
-    # writable TerminalState. Test verified fixture bytes from the actual ZIP.
-    storage = tmp_path/'TerminalState'
+    # writable CinterForge. Test verified fixture bytes from the actual ZIP.
+    storage = tmp_path/'CinterForge'
     bundle = tmp_path/'Installed/RuntimeEnv/python/iftoolchain'
     developer = g.runtime_root(storage)
     assert developer == storage/'InteractiveFiction/Glulxe/Runtime'/g.VERSION
@@ -61,11 +240,48 @@ def test_if_runtimeenv_seal_reuse_and_reject_incomplete(tmp_path, monkeypatch):
         verify(archive)
 
 
+def test_browser_build_preflight_before_environment_assembly(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(i, 'root', lambda: tmp_path / 'InteractiveFiction')
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path / 'Server')
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    browser = i.browser_root()
+    calls = []
+    from cf.build_cinterforge.runtime import server_sdk
+    monkeypatch.setattr(server_sdk, 'main', lambda *a, **kw: None)
+    monkeypatch.setattr(d, '_build_environments', lambda *a, **kw: calls.append('assemble'))
+    monkeypatch.setattr(d, '_profile_inputs', lambda *a: (None, None, None, {}))
+    monkeypatch.setattr(i, 'seal', lambda *a: calls.append('seal'))
+    command = ['build', 'runtimeenv', 'win']
+    assert d.server_lifecycle(command) == 1
+    assert f'IF required tree missing: {browser}' in capsys.readouterr().out
+    assert calls == []
+    browser.mkdir(parents=True)
+    assert d.server_lifecycle(command) == 1
+    assert 'Incomplete IF browser tree' in capsys.readouterr().out
+    assert calls == []
+    prefix = 'CinterForgeServer/cf/ifserver/resources/Code/'
+    required = [name.removeprefix(prefix) for name in i._required_player_files()
+                if name.startswith(prefix)]
+    required.append('IFPlayer/Runtime/Libs/ZMachine/dist/index.js')
+    for name in required:
+        path = browser / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture')
+    web = i.root() / 'Intermediates/Publish/ThirdPartyWebTools'
+    web.mkdir(parents=True)
+    assert d.server_lifecycle(command) == 1
+    assert 'Empty IF required tree' in capsys.readouterr().out
+    assert calls == []
+    (web / 'browser.zip').write_bytes(b'fixture')
+    assert d.server_lifecycle(command) == 0
+    assert calls == ['assemble', 'seal']
+
+
 def test_inform_setup_reuses_read_only_compilers_and_replaces_changed(tmp_path, monkeypatch):
     from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as tools
     compiler = tmp_path / 'upstream' / 'inform'
     compiler.parent.mkdir()
-    compiler.write_text('#!/bin/sh\necho Inform 6.41\n')
+    compiler.write_text('#!/bin/sh\necho Inform 6.44\n')
     compiler.chmod(0o555)
     monkeypatch.setattr(tools, 'cinterforgeBuildsRootPath', lambda _: tmp_path / 'Builds')
     monkeypatch.setattr(tools, 'find', lambda _: {'inform6': compiler})
@@ -76,7 +292,7 @@ def test_inform_setup_reuses_read_only_compilers_and_replaces_changed(tmp_path, 
     tools.build(tmp_path)
     assert destination.stat().st_ino == original_inode
     compiler.chmod(0o755)
-    compiler.write_text('#!/bin/sh\necho Inform 6.42\n')
+    compiler.write_text('#!/bin/sh\n# changed binary fixture, same supported version\necho Inform 6.44\n')
     compiler.chmod(0o555)
     tools.build(tmp_path)
     assert destination.read_bytes() == compiler.read_bytes()
@@ -188,7 +404,7 @@ def test_ifplayer_codeoss_refuses_foreign_checkout_without_mutating_it(tmp_path)
     assert subprocess.check_output([git, '-C', str(source), 'remote', 'get-url', 'origin'], text=True).strip().endswith('/CinterForgeCode.git')
 
 
-def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_path, monkeypatch):
+def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_path, monkeypatch, inform6_library_archive):
     import errno
     import json
     import shutil
@@ -212,6 +428,8 @@ def test_native_if_tools_restage_keeps_verified_target_on_cleanup_failure(tmp_pa
     monkeypatch.setattr(i, 'root', lambda: root)
     monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
     monkeypatch.setattr(tools, 'build', lambda *a, **k: None)
+    monkeypatch.setattr(tools, 'verify_mac_headless', lambda *a: None)
+    monkeypatch.setattr(d, '_probe_mac_graphviz', lambda *a: None)
     report = []
     i._native_tools(tmp_path, report.append)
     target = i.tools_target('mac', 'arm64')
@@ -451,7 +669,8 @@ def test_foreign_if_setup_restores_target_bundle_without_mutating_host(tmp_path,
         def execute(self, command, **kwargs):
             events.append(command)
             assert ('wine' in command) == (system == 'win')
-            return subprocess.CompletedProcess(command, 0, 'fixture compiler version')
+            assert command[-1] in ('-h1', '-version')
+            return subprocess.CompletedProcess(command, 0, 'Inform 6.44' if command[-1] == '-h1' else 'Inform 7 10.1.2')
     monkeypatch.setattr(windows_environment, 'WindowsCrossEnvironment', Cross)
     source = tmp_path/'fixture/Tools'
     (source/'Inform7/Internal').mkdir(parents=True)
@@ -465,6 +684,14 @@ def test_foreign_if_setup_restores_target_bundle_without_mutating_host(tmp_path,
     archive=cache/f'CinterForge-InteractiveFictionRuntime-v2-{key}.tar.gz'
     with tarfile.open(archive,'w:gz') as tar: tar.add(source,arcname='Tools')
     monkeypatch.setattr(d, '_download', lambda *a: pytest.fail('unexpected network acquisition'))
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    def standalone(tools, cache, target_system, report, **kwargs):
+        assert target_system == system
+        path = inform.standalone_inform6_path(tools, system)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('standalone 6.44'); path.chmod(0o755)
+        return path
+    monkeypatch.setattr(inform, 'acquire_standalone_inform6', standalone)
     target=i.tools_target(system,arch)
     assert not target.exists()
     i._acquire_foreign_tools(tmp_path,system,arch,lambda _:None)
@@ -473,6 +700,8 @@ def test_foreign_if_setup_restores_target_bundle_without_mutating_host(tmp_path,
     receipt=json.loads((target/'Inform/inform.json').read_text())
     assert receipt['platform']==('windows-x64' if system=='win' else 'linux-x64')
     assert len(receipt['tools'])==2
+    assert inform.require_standalone_inform6(target, system).read_text() == 'standalone 6.44'
+    assert (target/'Inform7'/('inform6'+suffix)).read_text() == key+'Inform7/inform6'
     assert events.count('guest')==1 and events.count('wine')==(system=='win')
     # Exact acquired target is reused without a second guest or network request.
     before=list(events)
@@ -499,6 +728,7 @@ def test_setup_acquires_missing_foreign_tools_before_running_producers(tmp_path,
     i.setup('python',lambda _:None,target=('linux','x64'))
     assert events[:2]==['native',('linux','x64')]
     assert ('cf.ifserver.maintenance.update_data','--prepare-only') in events[2:]
+    assert events.index(('cf.build_cinterforge.interactiveFiction.lifecycle','browser-inputs')) < events.index(('cf.build_cinterforge.runtime.external_frontend_libs','--runtime-subset'))
     assert not any(isinstance(event,tuple) and event[-1] in ('--produce-only','--acceptance-only') for event in events)
     events.clear()
     i.setup('python',lambda _:None,target=('mac','arm64'))
@@ -524,7 +754,74 @@ def test_if_setup_prepare_only_never_builds_or_executes_acceptance(tmp_path, mon
     monkeypatch.setattr(u,'if_intermediates_root',lambda *a:tmp_path)
     monkeypatch.setattr(u.sys,'path',u.sys.path[:])
     assert u.main(['--repo-root',str(tmp_path),'--prepare-only']) == 0
-    assert events==['ensure_blockbench','ensure_codeoss','ensure_graphviz_wasm','archives','node']
+    assert events==['ensure_blockbench','ensure_codeoss','ensure_graphviz_wasm','ensure_bocfel_wasm','archives','node']
+
+
+def test_bocfel_clean_setup_acquires_complete_package_and_reuses_it(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import bocfel_wasm_install as b
+    from cf.ifserver.maintenance import bocfel_stdio
+    from cf.build_cinterforge.runtime import third_party_web_tools as web
+
+    builds = tmp_path / 'Builds'
+    monkeypatch.setenv('CINTERFORGE_STORAGE_ROOT', str(builds))
+    monkeypatch.setattr(web, 'tool_root', lambda repo, name: builds / 'InteractiveFiction' / name)
+    calls = []
+    # Exercise the real staging and archive producer with the checked-in runtime
+    # and fixture notices, without contacting the upstream Git repository.
+    assets = i.SERVER / 'cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/Bocfel'
+
+    def checkout(source, *, refresh, ref):
+        import shutil
+        calls.append((refresh, ref))
+        (source / 'public').mkdir(parents=True)
+        for name in b._RUNTIME_FILES:
+            shutil.copy2(assets / name, source / 'public' / name)
+        for name in b._LICENSE_FILES:
+            (source / name).write_text('test notice ' + name)
+        return '1' * 40
+
+    monkeypatch.setattr(b, '_sync_checkout', checkout)
+    monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
+    monkeypatch.setattr(i.sys, 'argv', ['lifecycle', 'browser-inputs'])
+    with pytest.raises(RuntimeError, match='not installed'):
+        b.ensure_bocfel_wasm(tmp_path)
+    assert calls == []
+    assert i.main() == 0
+    expected = builds / 'InteractiveFiction/Bocfel/Web'
+    assert b.bocfel_wasm_web_root(tmp_path) == bocfel_stdio._web_root(tmp_path) == expected
+    for name in b._RUNTIME_FILES:
+        assert (expected / name).read_bytes() == (assets / name).read_bytes()
+    archive = tmp_path / 'Bocfel.zip'
+    web.prepare_tool_archive(tmp_path, 'Bocfel', archive)
+    with zipfile.ZipFile(archive) as packaged:
+        for name in (*b._RUNTIME_FILES, *b._LICENSE_FILES):
+            assert packaged.read('Bocfel/Web/' + name) == (expected / name).read_bytes()
+        assert 'Bocfel/bocfel_wasm.json' in packaged.namelist()
+    assert i.main() == 0
+    assert calls == [(False, b.BOCFEL_WASM_REF)]
+    (expected / 'NOTICE').unlink()
+    with pytest.raises(RuntimeError, match='Incomplete Bocfel runtime.*NOTICE'):
+        i.main()
+    assert len(calls) == 1
+
+
+def test_bocfel_setup_propagates_acquisition_failure(tmp_path, monkeypatch):
+    from cf.ifserver.maintenance.install import bocfel_wasm_install as b
+
+    monkeypatch.setenv('CINTERFORGE_STORAGE_ROOT', str(tmp_path / 'Builds'))
+    monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
+    monkeypatch.setattr(i.sys, 'argv', ['lifecycle', 'browser-inputs'])
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError('upstream acquisition failed')
+
+    monkeypatch.setattr(b, '_sync_checkout', fail)
+    with pytest.raises(RuntimeError, match='upstream acquisition failed'):
+        i.main()
+    assert calls == [1]
+    assert not b.bocfel_wasm_web_root(tmp_path).exists()
 
 
 def test_source_backed_stage_rejects_old_project_pack(tmp_path,monkeypatch):
@@ -626,10 +923,14 @@ def test_linux_upstream_package_layout_and_cross_package_graphviz_alias(tmp_path
     ('linux', 'inform7', [], True),
     ('linux', 'inform7', ['-no-census-update'], False),
     ('darwin', 'inform7', ['-release'], False),
-    ('win32', 'inform7.exe', ['-release'], False),
+    ('win32', 'inform7.exe', ['-release'], True),
+    ('win32', 'inform7.exe', [], True),
+    ('win32', 'Inform7.EXE', ['-release'], True),
+    ('win32', 'inform7.exe', ['-no-census-update'], False),
+    ('win32', 'inform6.exe', ['-release'], False),
     ('linux', 'inform6', ['-release'], False),
 ])
-def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, platform, executable, flags, append, format_flag):
+def test_headless_inform_census_launch_contract(tmp_path, monkeypatch, platform, executable, flags, append, format_flag):
     from cf.ifserver.engine import process_launch as launch
     command = [tmp_path / executable, '-internal', str(tmp_path / 'Internal'),
                '-project', str(tmp_path / 'Story.inform'), format_flag, *flags]
@@ -651,7 +952,7 @@ def test_headless_inform_linux_census_launch_contract(tmp_path, monkeypatch, pla
     assert calls == [([str(tmp_path / executable), '-v'], {'check': False})]
 
 
-def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_path, monkeypatch):
+def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_path, monkeypatch, inform6_library_archive):
     """Use the real payload collector and ZIP verifier on the reported app layout."""
     import json
     source = tmp_path / 'Server'
@@ -673,6 +974,9 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
         put(source / sub / '__init__.py')
     put(source / 'cf/__init__.py')
     put(source / 'cf/runtime/if_runtime.py')
+    put(source / 'cf/io/CinterMarkdownPDF.py')
+    put(source / 'cf/io/CinterChromium.py')
+    put(source / 'ServerSDK/Common/InteractiveFiction/StoryEntities.py')
     put(source/'ServerSDK/Common/InteractiveFiction/if_titles.json')
     from cf.ifserver.maintenance.install import glulxe_wasm_install as g
     import hashlib
@@ -696,11 +1000,16 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
         browser_prefix='cf/ifserver/resources/Code/'
         put(i.browser_root()/rel.removeprefix(browser_prefix) if rel.startswith(browser_prefix) else source/rel)
     put(ifroot / 'Intermediates/Publish/ThirdPartyWebTools/browser.zip')
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    library = inform.ensure_inform6_library(ifroot / 'Tools', ifroot / 'ToolBundles/Inform6Library', lambda _: None)
     native = i.tools_target('mac', 'arm64')
     put(native / 'manifest.json', json.dumps({'schema': 'cinterforge.if.runtime-tools.v1',
         'platform': 'macos-arm64', 'tools': {'dot': 'bin/dot'}}))
     put(native / 'bin/dot', executable=True)
-    put(native / 'Inform/inform.json')
+    standalone = put(inform.standalone_inform6_path(native, 'mac'), 'standalone 6.44', executable=True)
+    put(native / 'Inform/inform.json', json.dumps({'schema': inform.SCHEMA, 'platform': 'macos-arm64',
+        'tools': [{'kind': 'inform6', 'file': 'macos-arm64/inform6', 'sha256': inform.sha(standalone),
+                   'probe_returncode': 0, 'probe': 'Inform 6.44'}]}))
     app = native / 'Inform7/Contents'
     keep = [put(app / 'MacOS' / name, executable=True) for name in ('inform7', 'inform6', 'inblorb')]
     keep += [put(app / 'MacOS/libcompiler.dylib'), put(app / 'Resources/Internal/Extensions/fixture.i7x'),
@@ -729,6 +1038,8 @@ def test_mac_runtimeenv_reseal_excludes_gui_and_keeps_compiler_resources(tmp_pat
     with zipfile.ZipFile(archive) as z:
         assert z.read('python/bin/python') == python.read_bytes()
         assert all(z.read(name(p)) == p.read_bytes() for p in keep)
+        assert all(z.read(i.IF_PREFIX + 'Tools/' + (inform.INFORM6_LIBRARY_PATH / p.name).as_posix()) == p.read_bytes()
+                   for p in library.iterdir())
         assert all(name(p) not in z.namelist() for p in gui)
         assert all((z.getinfo(name(p)).external_attr >> 16) & 0o111 for p in keep[:3])
     assert i._inventory(native) == original_native
@@ -787,6 +1098,7 @@ Path(a.config).with_name('observed.json').write_text(json.dumps(dict(vars(a), cw
 ''')
     monkeypatch.setattr(i, 'SERVER', server)
     monkeypatch.setattr(i, 'WORKSPACE', tmp_path)
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
     monkeypatch.setattr(i, 'root', lambda: tmp_path/'Builds/InteractiveFiction')
     monkeypatch.setattr(i, 'project_bundle', lambda: tmp_path)
     monkeypatch.setattr(i.build_if_story_pack_bundle, 'validate_bundle', lambda *args: None)
@@ -825,6 +1137,7 @@ def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monke
     monkeypatch.setattr(i, 'build', lambda *a: None)
     monkeypatch.setattr(i, 'stage', lambda *a: None)
     monkeypatch.setattr(i, 'seal', lambda *a: None)
+    monkeypatch.setattr(i, 'require_browser_build_inputs', lambda: None)
     monkeypatch.setattr(i, 'setup_target_tools', lambda *a: None)
     monkeypatch.setattr(i, 'validate_environment', lambda *a: None)
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path / 'server-builds')
@@ -845,9 +1158,13 @@ def test_actual_server_dispatch_through_if_producer_to_publisher(tmp_path, monke
     monkeypatch.setattr(d, '_provision_python_wheels', lambda *a, **kw: [])
     for name in ('_build_environments', '_stage_environments', '_test_environments', '_build_runtime_candidate', '_publish_hosting_candidates'):
         monkeypatch.setattr(d, name, lambda *a, **kw: None)
-    def absent(*a):
-        raise RuntimeError('independent Endstone candidate absent')
-    monkeypatch.setattr(d, '_verify_runtime_candidate', absent)
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {'setup': lambda *a: None})
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
+    output = tmp_path / 'server-builds' / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')
+    output.parent.mkdir(exist_ok=True)
+    output.write_bytes(b'hosting fixture')
+    monkeypatch.setattr(d, '_require_current_runtime_candidate', lambda *a, **kw: output)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', lambda *a: {})
     published = []
     monkeypatch.setattr(d, '_publish_environments', lambda root, target, channel, report, **kw: published.append((target, channel)))
     assert d.server_lifecycle(command) == 0
@@ -2147,7 +2464,7 @@ Carry out completing:
         shutil.copytree(runtime, installed_bundle/'Tools/Glulxe')
         with monkeypatch.context() as installed:
             installed.setenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', str(installed_bundle))
-            installed.setattr(CinterIO, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'TerminalState')
+            installed.setattr(CinterIO, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'CinterForge')
             ifp = if_browser_code_root(tmp_path)/'IFPlayer'
             installed_shell = tmp_path/'installed-play-shell'
             selected_row = json.loads(catalog_path.read_bytes())['items'][0]
@@ -2155,7 +2472,7 @@ Carry out completing:
                                        selected/'Source/Intermediates', selected_row)
             assert (installed_shell/'index.html').is_file()
             assert (installed_shell/'Runtime/Libs/Glulxe/glulxe.wasm').read_bytes() == (runtime/'glulxe.wasm').read_bytes()
-            assert not (tmp_path/'TerminalState').exists()
+            assert not (tmp_path/'CinterForge').exists()
     # Explicit publication mirrors the generated Site, independent of native
     # gameplay acceptance, and cannot touch any legacy Game/WorldData prefix.
     from cf.build_cinterforge.interactiveFiction import publish_if_story_game as publisher
@@ -2644,12 +2961,17 @@ def test_editor_build_selected_project_root(tmp_path, monkeypatch):
     from cf.ifserver.engine import build_layout
     from cf.build_cinterforge.interactiveFiction import if_build_layout
     storage = tmp_path / 'Builds'
-    default = storage / 'InteractiveFiction/Projects'
+    native = tmp_path / 'CinterForge'
+    default = native / 'Projects'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
     monkeypatch.setattr('cf.io.CinterIO.cinterforgeBuildsRootPath', lambda *args: storage)
     monkeypatch.setattr(if_build_layout, 'cinterforgeBuildsRootPath', lambda *args: storage)
     monkeypatch.delenv('CINTERFORGE_IF_BUILD_PROJECT', raising=False)
     monkeypatch.delenv('CINTERFORGE_PROJECTS_ROOT', raising=False)
     assert project_paths.story_root() == default
+    assert if_build_layout.projects_root(tmp_path) == default
+    assert build_layout.if_projects_root(tmp_path) == default
+    assert not (storage / 'InteractiveFiction/Projects').exists()
     sid = 'STORY-Lets-All-Go-to-the-Lobby'
     alias = sid.casefold()
     ordinary = default / sid / 'Source'
@@ -2684,6 +3006,107 @@ def test_editor_build_selected_project_root(tmp_path, monkeypatch):
     assert project_paths.story_root() == chosen.parent
     assert if_build_layout.projects_root(tmp_path) == chosen.parent
     assert build_layout.if_projects_root(tmp_path) == chosen.parent
+
+
+@pytest.mark.parametrize("project_authority", ["native", "configured", "selected"])
+def test_legacy_topology_uses_shared_projects_root(tmp_path, monkeypatch, project_authority):
+    import hashlib
+    import json
+    from cf.ifserver.engine import core
+    from cf.ifserver.maintenance.spatial_scene import generate_default
+    from cf.ifserver.maintenance.minecraft_spatial import build_spatial_plan
+
+    sid = "STORY-Zork-I-The-Great-Underground-Empire"
+    native = tmp_path / "Application Support" / "CinterForge"
+    builds = tmp_path / "Builds" / "InteractiveFiction"
+    pack = builds / "Intermediates" / "ProductStaging" / "Starter Pack"
+    output = pack / "Graphs" / sid
+    output.mkdir(parents=True)
+    monkeypatch.setenv("CINTERFORGE_ROOT", str(native))
+    monkeypatch.delenv("CINTERFORGE_PROJECTS_ROOT", raising=False)
+    monkeypatch.delenv("CINTERFORGE_IF_BUILD_PROJECT", raising=False)
+    projects = native / "Projects"
+    if project_authority != "native":
+        projects = tmp_path / "User Projects"
+        projects.mkdir()
+    source = projects / sid / "Source"
+    source.mkdir(parents=True)
+    if project_authority == "configured":
+        monkeypatch.setenv("CINTERFORGE_PROJECTS_ROOT", str(projects))
+    elif project_authority == "selected":
+        monkeypatch.setenv("CINTERFORGE_IF_BUILD_PROJECT", str(source.parent))
+    runtime = b"exact runtime identity fixture"
+    digest = hashlib.sha256(runtime).hexdigest()
+    (source / "story.z3").write_bytes(runtime)
+    (source / "rooms.zil").write_text(
+        '<ROOM FIRST (DESC "First Room") (EAST TO SECOND)>\n'
+        '<ROOM SECOND (DESC "Second Room") (WEST TO FIRST)>\n'
+    )
+
+    # A stale packaged source tree must not outrank the active Project.
+    packaged = pack / "Sources" / sid
+    packaged.mkdir(parents=True)
+    (packaged / "story.z3").write_bytes(runtime)
+    (packaged / "rooms.zil").write_text('<ROOM WRONG (DESC "Wrong Room")>')
+    assert core._matching_source_root(pack, sid, digest) == source
+
+    def fresh_graph():
+        return {
+            "story_id": sid,
+            "title": "Zork I",
+            "nodes": [
+                {"id": "object:1", "type": "object", "name": "First Room"},
+                {"id": "object:2", "type": "object", "name": "Second Room"},
+            ],
+            "edges": [],
+        }
+
+    graph = fresh_graph()
+    report = core.merge_matching_source_topology(graph, output, runtime_sha256=digest)
+    assert report["runtime_match"] is True
+    assert report["mapped_source_room_count"] == 2
+    assert report["merged_edge_count"] == 2
+    assert all(node["semantic_role"] == "room" for node in graph["nodes"])
+    graph["graphviz_layout"] = {"positions": {"object:1": [0, 0], "object:2": [10, 0]}}
+    (output / "canonical_graph.json").write_text(json.dumps(graph))
+    scene = generate_default(output.parent, story_ids={sid})
+    plan = build_spatial_plan(scene, "zork1")
+    assert len(plan["rooms"]) == 2
+    assert plan["connections"]
+
+    # Refuse mismatched authored runtime identity even when a stale package
+    # could match the previous bytes. Never invent rooms to satisfy export.
+    (source / "story.z3").write_bytes(b"different runtime")
+    graph = fresh_graph()
+    report = core.merge_matching_source_topology(graph, output, runtime_sha256=digest)
+    assert report["runtime_match"] is False
+    assert report["reason"] == "source_compiled_runtime_hash_mismatch_or_missing"
+    assert not graph["edges"]
+    assert all("semantic_role" not in node for node in graph["nodes"])
+
+
+def test_if_artwork_library_is_independent_of_builds_and_project_selection(tmp_path, monkeypatch):
+    from PIL import Image
+    from cf.ifserver.maintenance import update_data
+
+    native = tmp_path / "Application Support" / "CinterForge"
+    builds = tmp_path / "Builds"
+    projects = tmp_path / "Selected Projects"
+    projects.mkdir()
+    monkeypatch.setenv("CINTERFORGE_ROOT", str(native))
+    monkeypatch.setenv("CINTERFORGE_PROJECTS_ROOT", str(projects))
+    monkeypatch.setenv("CINTERFORGE_IF_OFFLINE", "1")
+    monkeypatch.setattr(update_data, "builds_root", lambda repo: builds)
+    artwork = native / "Assets" / "IFArtwork"
+    assert update_data.if_artwork_root() == artwork
+    artwork.mkdir(parents=True)
+    cover = artwork / "STORY-Example.jpg"
+    Image.new("RGB", (24, 36), (20, 90, 160)).save(cover)
+    assert update_data.download_cover("", cover, "Example")["status"] == "cached"
+    with Image.open(cover) as image:
+        assert image.size == (24, 36)
+    assert not builds.exists()
+    assert not (projects / "Artwork").exists()
 
 
 def test_games_only_arcade_uses_existing_catalog_and_interpreters(tmp_path, monkeypatch):
@@ -2769,3 +3192,261 @@ def test_portable_story_entity_catalog(tmp_path, organized):
     with pytest.raises(ValueError,match='Missing or linked entity resource'): resolve_catalog(data,'people',rows)
     with pytest.raises(ValueError,match='legacy bulk edits'): write_catalog_dataset(data,'characters',{'records':{'guide':expected}})
     assert resolve_catalog(data,'people',[expected]) == [expected]
+
+
+def test_clean_mac_if_setup_uses_producers_not_legacy_cdn(tmp_path, monkeypatch, inform6_library_archive):
+    import json
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+
+    builds = tmp_path / 'InteractiveFiction'
+    monkeypatch.setattr(i, 'root', lambda: builds)
+    monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
+    monkeypatch.setattr(d, '_download', lambda *a: pytest.fail('obsolete CDN request'))
+    calls = []
+    def graphviz(destination, *, graphviz=False):
+        assert graphviz
+        calls.append('graphviz')
+        (destination / 'bin').mkdir(parents=True)
+        for name in ('dot', 'neato'):
+            path = destination / 'bin' / name
+            path.write_text(name); path.chmod(0o755)
+        (destination / 'receipt.json').write_text(json.dumps({
+            'schema': 'cinterforge.mac-graphviz.v1', 'platform': 'mac', 'arch': 'arm64',
+            'files': {'bin/' + name: i.digest(destination / 'bin' / name) for name in ('dot', 'neato')},
+        }))
+    def headless(home, cache, report):
+        calls.append('inform')
+        (home / 'Compilers').mkdir(parents=True)
+        (home / 'Internal').mkdir()
+        (home / 'Internal/Standard Rules.i7x').write_text('fixture')
+        for name in ('inform7', 'inform6', 'inblorb'):
+            path = home / 'Compilers' / name
+            path.write_text(name); path.chmod(0o755)
+        (home / 'headless.json').write_text('{}')
+    def verify(home):
+        if not (home / 'headless.json').is_file() or (home / 'headless.json').read_text() != '{}':
+            raise RuntimeError('missing official prebuilt Inform')
+    monkeypatch.setattr(d, '_collect_mac_cairo', graphviz)
+    monkeypatch.setattr(d, '_probe_mac_graphviz', lambda root: calls.append('probe'))
+    monkeypatch.setattr(inform, 'ensure_mac_headless', headless)
+    monkeypatch.setattr(inform, 'verify_mac_headless', verify)
+    monkeypatch.setattr(inform, 'build', lambda *a, **kw: calls.append('stage'))
+    canonical = builds / 'Tools'
+    target = i.tools_target('mac', 'arm64')
+    i._native_tools(tmp_path, lambda _: None)
+    assert calls.count('graphviz') == calls.count('inform') == 1
+    assert i._inventory(canonical) == i._inventory(target)
+    assert not list(target.parent.glob('if-native-*'))
+    i._native_tools(tmp_path, lambda _: None)
+    assert calls.count('graphviz') == calls.count('inform') == 1
+    # Replace both obsolete source-built trees, with no stale compiler assets.
+    for previous in (canonical, target):
+        (previous / 'Inform7/headless.json').write_text('source-built')
+        (previous / 'Inform7/obsolete-source').write_text('obsolete')
+    i._native_tools(tmp_path, lambda _: None)
+    assert calls.count('graphviz') == calls.count('inform') == 2
+    assert i._inventory(canonical) == i._inventory(target)
+    assert all(not (p / 'Inform7/obsolete-source').exists() for p in (canonical, target))
+    (canonical / 'bin/dot').write_text('damaged')
+    with pytest.raises(RuntimeError, match='Graphviz acquisition inventory mismatch'):
+        i._native_tools(tmp_path, lambda _: None)
+    assert calls.count('graphviz') == 2
+
+
+def test_foreign_if_archive_selection_does_not_probe_legacy_cdn(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+    monkeypatch.setattr(i, 'root', lambda: tmp_path)
+    for key in ('CINTERFORGE_IF_RUNTIME_BUNDLE_ARCHIVE', 'CINTERFORGE_IF_RUNTIME_BUNDLE_URL',
+                'CINTERFORGE_IF_RUNTIME_BUNDLE_BASE_URL'):
+        monkeypatch.delenv(key, raising=False)
+    def forbidden(url, path):
+        raise HTTPError(url, 403, 'Forbidden', None, None)
+    monkeypatch.setattr(d, '_download', forbidden)
+    assert i._target_archive('linux', 'x64', lambda _: None) is None
+    monkeypatch.setenv('CINTERFORGE_IF_RUNTIME_BUNDLE_BASE_URL', 'https://example.invalid/tools')
+    with pytest.raises(HTTPError, match='403'):
+        i._target_archive('win', 'x64', lambda _: None)
+
+
+def test_inform_compiler_probes_use_real_flags_and_reject_errors(tmp_path):
+    import subprocess
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    source = tmp_path / 'source'; source.mkdir()
+    found = {}
+    for name in ('inform6', 'inform7'):
+        path = source / name; path.write_text(name); path.chmod(0o755); found[name] = path
+    calls = []
+    def probe(path, args):
+        calls.append((path.name, args))
+        return subprocess.CompletedProcess(args, 0, 'Inform 6.44' if path.name == 'inform6' else 'Inform 7 10.1.2', '')
+    inform.stage_compilers(found, tmp_path / 'valid', 'macos-arm64', probe)
+    assert calls == [('inform6', ['-h1']), ('inform7', ['-version'])]
+    for output in ('Inform 6.41', 'Inform 6.44: fatal error', 'unexpected stdout'):
+        with pytest.raises(RuntimeError, match='Inform compiler probe failed'):
+            inform.stage_compilers(found, tmp_path / 'invalid', 'macos-arm64',
+                                   lambda p, a: subprocess.CompletedProcess(a, 0, output, ''))
+    assert not (tmp_path / 'invalid/inform.json').exists()
+
+
+def test_mac_inform_official_prebuilt_acquisition_and_reuse(tmp_path, monkeypatch):
+    import json
+    import shutil
+    import subprocess
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+
+    archive = tmp_path / 'fixture.dmg'
+    archive.write_bytes(b'official prebuilt fixture')
+    monkeypatch.setattr(inform, 'MAC_PREBUILT_SHA256', inform.sha(archive))
+    monkeypatch.setattr(inform.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(inform.platform, 'machine', lambda: 'arm64')
+    calls = []
+
+    def download(url, dest):
+        assert url == inform.MAC_PREBUILT_URL
+        calls.append('download')
+        shutil.copyfile(archive, dest)
+
+    def run(command, **kwargs):
+        assert command[0] == 'hdiutil' and kwargs == {'check': True}
+        calls.append(command[1])
+        if command[1] == 'attach':
+            mount = Path(command[command.index('-mountpoint') + 1])
+            contents = mount / 'Inform.app/Contents'
+            binaries = contents / 'MacOS'
+            binaries.mkdir(parents=True)
+            # Match the official 1.82.3 bundle, not the installed CLI names.
+            for name in ('ni', 'inform6', 'cBlorb', 'Inform'):
+                binary = binaries / name
+                binary.write_text(name)
+                binary.chmod(0o755)
+            retrospective = binaries / '6M62'
+            retrospective.mkdir()
+            (retrospective / 'ni').write_text('obsolete translator')
+            (retrospective / 'cBlorb').write_text('obsolete packager')
+            internal = contents / 'Resources/Internal'
+            rules = internal / 'Extensions/Graham Nelson/Standard Rules.i7x'
+            rules.parent.mkdir(parents=True)
+            rules.write_text('rules')
+            (internal / 'Inter').mkdir()
+            (internal / 'Inter/kit').write_text('kit')
+            (contents / 'Resources/COPYING').write_text('license')
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(d, '_download', download)
+    monkeypatch.setattr(inform.subprocess, 'run', run)
+    monkeypatch.setattr(inform, '_accept_mac_prebuilt', lambda work, home: calls.append('accept'))
+    home = tmp_path / 'Tools/Inform7'
+    cache = tmp_path / 'cache'
+    inform.ensure_mac_headless(home, cache)
+    assert calls == ['download', 'attach', 'detach', 'accept']
+    record = inform.verify_mac_headless(home)
+    assert record['schema'] == inform.MAC_PREBUILT_SCHEMA
+    assert {p.name for p in (home / 'Compilers').iterdir()} == {'inform7', 'inform6', 'inblorb'}
+    assert (home / 'Compilers/inform7').read_text() == 'ni'
+    assert (home / 'Compilers/inform6').read_text() == 'inform6'
+    assert (home / 'Compilers/inblorb').read_text() == 'cBlorb'
+    assert not list(home.rglob('6M62'))
+    assert not list(home.rglob('*.app'))
+    assert not list(cache.glob('inform-cli-*'))
+    inform.ensure_mac_headless(home, cache)
+    assert calls == ['download', 'attach', 'detach', 'accept']
+    # A source-built receipt is not a valid official-prebuilt receipt.
+    historical = tmp_path / 'historical/Inform7'
+    shutil.copytree(home, historical)
+    old_record = {'schema': 'cinterforge.inform-headless-mac-arm64.v1',
+                  'files': inform.mac_headless_files(historical)}
+    (historical / 'headless.json').write_text(json.dumps(old_record))
+    with pytest.raises(RuntimeError, match='receipt mismatch'):
+        inform.verify_mac_headless(historical)
+    assert calls == ['download', 'attach', 'detach', 'accept']
+
+
+@pytest.mark.parametrize('missing', ['ni', 'inform6', 'cBlorb'])
+def test_mac_inform_prebuilt_rejects_missing_current_compiler(tmp_path, missing):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+
+    mount = tmp_path / 'mount'
+    binaries = mount / 'Inform.app/Contents/MacOS'
+    retrospective = binaries / '6M62'
+    retrospective.mkdir(parents=True)
+    for name in ('ni', 'inform6', 'cBlorb'):
+        if name != missing:
+            (binaries / name).write_text('current ' + name)
+        (retrospective / name).write_text('obsolete ' + name)
+    with pytest.raises(RuntimeError, match=f'Official Mac Inform compiler missing: .*MacOS/{missing}'):
+        inform._extract_mac_prebuilt(mount, tmp_path / 'Inform7')
+
+
+def test_mac_inform_prebuilt_rejects_bad_hash_before_mount(tmp_path, monkeypatch):
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    monkeypatch.setattr(inform.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(inform.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d, '_download', lambda url, path: path.write_bytes(b'bad archive'))
+    monkeypatch.setattr(inform.subprocess, 'run', lambda *a, **kw: pytest.fail('bad archive mounted'))
+    home = tmp_path / 'Tools/Inform7'
+    cache = tmp_path / 'cache'
+    with pytest.raises(RuntimeError, match='archive SHA-256 mismatch'):
+        inform.ensure_mac_headless(home, cache)
+    assert not home.exists()
+    assert not list(cache.iterdir())
+
+
+@pytest.mark.parametrize('system', ['mac', 'linux', 'win'])
+def test_standalone_inform6_prebuilt_replaces_old_receipt(tmp_path, monkeypatch, system):
+    import json
+    import subprocess
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    from cf.ifserver.maintenance import update_data as u
+
+    tools = tmp_path / 'Tools'
+    suffix = '.exe' if system == 'win' else ''
+    bundled = tools / 'Inform7/Compilers' / ('inform6' + suffix)
+    bundled.parent.mkdir(parents=True)
+    bundled.write_bytes(b'Inform 7 backend 6.41')
+    standalone = inform.standalone_inform6_path(tools, system)
+    standalone.parent.mkdir(parents=True)
+    standalone.write_bytes(b'obsolete 6.41')
+    record = tools / 'Inform/inform.json'
+    record.write_text(json.dumps({'schema': inform.SCHEMA, 'platform': inform.INFORM_PLATFORMS[system],
+        'tools': [{'kind': 'inform6', 'file': standalone.relative_to(tools/'Inform').as_posix(),
+                   'sha256': inform.sha(standalone), 'probe_returncode': 0, 'probe': 'Inform 6.41'}]}))
+    calls = []
+    binary = b'prebuilt standalone Inform 6.44'
+    if system == 'mac':
+        brew = tmp_path / 'brew'; brew.touch()
+        keg = tmp_path / 'keg'; (keg/'bin').mkdir(parents=True)
+        monkeypatch.setattr(inform.shutil, 'which', lambda name: str(brew))
+        monkeypatch.setattr(inform.subprocess, 'check_output', lambda *a, **kw: str(keg))
+        def run(command, **kwargs):
+            calls.append(command)
+            if command[1:3] == ['install', '--force-bottle']:
+                (keg/'bin/inform-6.44').write_bytes(binary)
+            return subprocess.CompletedProcess(command, 0)
+        monkeypatch.setattr(inform.subprocess, 'run', run)
+    else:
+        url, _ = inform.STANDALONE_INFORM6_ARCHIVES[system]
+        archive = tmp_path / 'upstream'
+        if system == 'win':
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('inform.exe', binary)
+        else:
+            archive.write_bytes(b'fixture deb')
+        monkeypatch.setitem(inform.STANDALONE_INFORM6_ARCHIVES, system, (url, inform.sha(archive)))
+        def download(url, destination):
+            calls.append(url); destination.write_bytes(archive.read_bytes())
+        monkeypatch.setattr(u, 'download', download)
+    def extract(archive, destination):
+        path = destination / 'usr/bin/inform6'; path.parent.mkdir(parents=True)
+        path.write_bytes(binary)
+    assert inform.acquire_standalone_inform6(tools, tmp_path/'cache', system, extract_deb=extract) == standalone
+    assert standalone.read_bytes() == binary
+    assert bundled.read_bytes() == b'Inform 7 backend 6.41'
+    inform.stage_compilers({'inform6': standalone}, tools/'Inform', inform.INFORM_PLATFORMS[system],
+                           lambda *a: subprocess.CompletedProcess([], 0, 'Inform 6.44', ''))
+    assert inform.require_standalone_inform6(tools, system) == standalone
+    previous = list(calls)
+    assert inform.acquire_standalone_inform6(tools, tmp_path/'cache', system) == standalone
+    assert calls == previous
+    standalone.write_bytes(b'damaged')
+    with pytest.raises(RuntimeError, match='receipt mismatch'):
+        inform.acquire_standalone_inform6(tools, tmp_path/'cache', system)

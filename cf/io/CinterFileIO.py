@@ -2100,7 +2100,7 @@ async def initializeServer(cinter):
     # Source builds write this during setup/build. Production builds may also
     # receive it from the base app depot or a Steam DLC depot, but production
     # must not try to regenerate it from missing PSD/source inputs at startup.
-    manifest_path = os.path.join(cinterforgeInstallStorageRootPath(), "DLC", "Manifests", "build_asset_manifest.json")
+    manifest_path = os.path.join(cinterforgeInstallStorageRootPath(), "Manifests", "build_asset_manifest.json")
     if os.path.isfile(manifest_path):
       print_log(f"[CinterForgeBuildAssets] build-time asset manifest available: {manifest_path}")
     elif production_packaged_build:
@@ -2548,10 +2548,10 @@ def _cinterforgeLogStorageRoots(storage_root: str, source_root: str = "") -> Non
     if source_root:
       cinterforge_log_once(f"[CinterForgeStorage] source checkout root: {source_root}")
     cinterforge_log_once(f"[CinterForgeStorage] active storage root: {storage_root}")
-    cinterforge_log_once(f"[CinterForgeStorage] DLC Models root: {os.path.join(storage_root, 'DLC', 'Models')}")
-    cinterforge_log_once(f"[CinterForgeStorage] DLC PlugIns root: {os.path.join(storage_root, 'DLC', 'PlugIns')}")
-    cinterforge_log_once(f"[CinterForgeStorage] DLC Packs root: {os.path.join(storage_root, 'DLC', 'PlugIns', 'Packs')}")
-    cinterforge_log_once(f"[CinterForgeStorage] DLC Templates root: {os.path.join(storage_root, 'DLC', 'PlugIns', 'Templates')}")
+    cinterforge_log_once(f"[CinterForgeStorage] DLC Models root: {os.path.join(storage_root, 'Models')}")
+    cinterforge_log_once(f"[CinterForgeStorage] DLC PlugIns root: {os.path.join(storage_root, 'PlugIns')}")
+    cinterforge_log_once(f"[CinterForgeStorage] DLC Packs root: {os.path.join(storage_root, 'PlugIns', 'Packs')}")
+    cinterforge_log_once(f"[CinterForgeStorage] DLC Templates root: {os.path.join(storage_root, 'PlugIns', 'Templates')}")
   except Exception:
     pass
 
@@ -2571,7 +2571,7 @@ def cinterforgeTemplateSourcePath():
 
   Release is Production now.  Even when the Release app is launched from Xcode
   inside the source tree, templates used by the runtime must come from the
-  installed DLC/PlugIns materialization, not from CinterForgePlugins/Templates.
+  installed PlugIns materialization, not from CinterForgePlugins/Templates.
   """
   if _cinterforgeIsDebugStorageMode():
     source_root = _cinterforgeSourceCheckoutRootPath(os.path.dirname(os.path.realpath(__file__)), cinterforgeAppRootPath(), os.getcwd())
@@ -2614,11 +2614,14 @@ def _cinterforgePreferDLCsFolder(parent_path):
   return os.path.realpath(os.path.join(parent_path, "DLC"))
 
 def cinterforgeDLCInstallPath():
-  # Model DLCs live under the canonical DLC/Models folder.
-  #   Source:     <Cinter>/../Builds/DLC/Models/<DLC>/...
-  #   Production: <install>/DLC/Models/<DLC>/...
+  # Model DLCs live under the canonical Models folder.
+  #   Source:     <Cinter>/../Builds/Packs/Built/<DLC>/...
+  #   Production: <install>/Models/<DLC>/...
   # Packs and PlugIns are sibling DLC roots and are not model DLCs.
-  return os.path.realpath(os.path.join(cinterforgeInstallStorageRootPath(), "DLC", "Models"))
+  root = cinterforgeInstallStorageRootPath()
+  if Path(root).name == "Builds":
+    return os.path.realpath(os.path.join(root, "Packs", "Built"))
+  return os.path.realpath(os.path.join(root, "Models"))
 
 
 def cinterforgeInstallStorageRootPath():
@@ -2628,12 +2631,7 @@ def cinterforgeInstallStorageRootPath():
     <Cinter>/../Builds
 
   Release/Production:
-    <SteamAppInstallDir>/CinterForge
-
-  The Release/Production root is supplied by the native host after asking the
-  Steam API for the active app install directory.  This lets local Xcode/Visual
-  Studio Release builds exercise the same DLC install/uninstall paths as the
-  installed Steam app.
+    Native CinterForge application-data directory, or explicit host storage root.
   """
   runtime_path = os.path.dirname(os.path.realpath(__file__))
   app_root = cinterforgeAppRootPath()
@@ -2654,13 +2652,8 @@ def cinterforgeInstallStorageRootPath():
       return storage_root
     cinterforge_fail("Debug build could not locate external <Cinter>/../Builds storage root")
 
-  # Release always uses the Steam-derived inner CinterForge storage root.
-  # No bundle-layout inference and no fallback into Debug Builds.
-  cinterforge_fail(
-    "Release/Production storage root missing. The native host must set "
-    "CINTERFORGE_INSTALL_STORAGE_ROOT from SteamApps()->GetAppInstallDir(appid) + '/CinterForge'. "
-    f"app_root={app_root}"
-  )
+  from cf.io.CinterIO import application_root
+  return str(application_root(create=True))
 
 def cinterforgeDLCAssetPath(relative_path):
   raw = str(relative_path or "").strip()
@@ -2695,9 +2688,9 @@ def cinterforgeRuntimeAssetPath(relative_path, must_exist=False):
   Debug/Release storage rules.
 
   Accepted refs are runtime-shaped strings such as:
-    Builds/DLC/PlugIns/Packs/<card>.jpg
+    Builds/PlugIns/Packs/<card>.jpg
     Builds/DLC/Packs/MODS/<card>.jpg
-    DLC/PlugIns/Packs/<card>.jpg
+    PlugIns/Packs/<card>.jpg
     DLC/Packs/MODS/<card>.jpg
 
   Debug resolves Builds/... under the external sibling Builds root.
@@ -2769,6 +2762,9 @@ def cinterforgeRuntimeAssetPath(relative_path, must_exist=False):
 
   candidates = []
   storage_root = os.path.realpath(cinterforgeInstallStorageRootPath())
+  if storage_rel.split("/", 1)[0] in ("Catalog", "PlugIns"):
+    from cf.io.CinterIO import application_root
+    storage_root = str(application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None))
   resources_root = os.path.realpath(_cinterforgeBundledResourceRootPath())
   source_root = _cinterforgeSourceCheckoutRootPath(os.path.dirname(os.path.realpath(__file__)), cinterforgeAppRootPath(), os.getcwd())
 
@@ -2983,11 +2979,11 @@ def _cinterforge_pack_metadata_from_blobs(source_path, blobs):
 def _cinterforge_safe_plugin_filename(source_path, blobs=None):
   """Return the stable runtime filename for a mirrored Pack payload card.
 
-  Installed Pack payload cards live under DLC/Models/<Pack>/Cards/<card>.jpg.
+  Installed Pack payload cards live under Models/<Pack>/Cards/<card>.jpg.
   Runtime callers, generated manifests, and older Collection builds all refer to
   the Pack by that card artifact filename (for example Cinter-Smollm2Pack.jpg).
   The first PlugIns/Packs mirror used the Pack display title instead, which made
-  runtime requests for DLC/PlugIns/Packs/<artifact>.jpg fail on machines that had
+  runtime requests for PlugIns/Packs/<artifact>.jpg fail on machines that had
   installed DLC but had not run build-time automation.  Keep the user-visible
   title in the manifest, but mirror the file using the original artifact name.
   """
@@ -3035,7 +3031,7 @@ def _cinterforge_installed_pack_payload_reason(card_path, blobs):
   generate_build_assets.py, but first-launch must also survive older published
   payload cards whose JSON sidecar did not expose the newer schema fields.  In
   that case, the embedded asset manifest is still authoritative: a Pack payload
-  card installed below DLC/Models/<Pack>/Cards with Templates/*.jpg assets is a
+  card installed below Models/<Pack>/Cards with Templates/*.jpg assets is a
   valid source for the runtime PlugIns mirror.
   """
   if not isinstance(blobs, dict):
@@ -3082,7 +3078,7 @@ def _cinterforge_installed_pack_payload_reason(card_path, blobs):
       has_pack_archive_asset = True
 
   try:
-    under_installed_models = Path(card_path).parent.name.lower() == "cards"
+    under_installed_models = Path(card_path).parent.name.lower() == "packs"
   except Exception:
     under_installed_models = False
 
@@ -3098,7 +3094,7 @@ def _cinterforge_is_installed_pack_payload_card(card_path, blobs):
 def _cinterforge_is_pack_or_mod_listing_card(card_path, blobs):
   """Return true for Pack/MOD listing cards that must not become templates.
 
-  DLC/PlugIns/Templates is a runtime template-card folder.  Installed Pack
+  PlugIns/Templates is a runtime template-card folder.  Installed Pack
   payload cards may contain Pack thumbnails and MOD cards alongside real
   Templates/*.jpg assets.  If those cards leak into Templates, Forge treats
   products like Cinter-Smollm2Pack or Forge-SDXL as render templates and mode
@@ -3135,7 +3131,7 @@ def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates):
 
   Pack payload cards are JPEG cards with the Pack archive embedded by writeEXIF.
   Their asset manifest exposes child assets under Templates/.  Copy only those
-  packaged template/card assets into DLC/PlugIns/Templates.  Do not copy Pack
+  packaged template/card assets into PlugIns/Templates.  Do not copy Pack
   thumbnails themselves into Templates.
   """
   extracted = []
@@ -3192,721 +3188,33 @@ def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates):
     print_log(f"[CinterForgeStorage] WARNING: failed to extract Pack templates from {pack_card_path}: {exc}")
   return extracted
 
-def _cinterforge_load_catalog_metadata_cache(catalog_root):
-  cache_path = Path(catalog_root) / ".cinterforge_catalog_metadata.json"
-  try:
-    if cache_path.is_file():
-      payload = json.loads(cache_path.read_text(encoding="utf-8"))
-      if isinstance(payload, dict) and isinstance(payload.get("entries"), dict):
-        return cache_path, payload
-  except Exception as exc:
-    print_log(f"[CinterForgeStorage] WARNING: could not read catalog metadata cache {cache_path}: {exc}")
-  return cache_path, {
-    "schema": "cinterforge.catalog.metadata.v1",
-    "entries": {},
-  }
-
-
-def _cinterforge_save_catalog_metadata_cache(cache_path, cache_payload):
-  cache_path = Path(cache_path)
-  cache_path.parent.mkdir(parents=True, exist_ok=True)
-  temp_path = cache_path.with_name(cache_path.name + f".next.{os.getpid()}")
-  temp_path.write_text(json.dumps(cache_payload, indent=2, sort_keys=True), encoding="utf-8")
-  os.replace(str(temp_path), str(cache_path))
-
-
-def _cinterforge_copy_catalog_cards(
-  source_root,
-  destination_root,
-  label,
-  metadata_entries=None,
-  cache_namespace="",
-):
-  """Overlay JPEG cards using source metadata only.
-
-  The fast path never opens either card.  A source is unchanged when its cached
-  absolute path, modification time, and file size are unchanged and the
-  destination still exists.  Content hashing and byte comparisons are
-  intentionally avoided because Pack/template cards can be hundreds of MB.
-  """
-  copied = 0
-  source_root = Path(source_root)
-  destination_root = Path(destination_root)
-  if not source_root.is_dir():
-    return copied
-  destination_root.mkdir(parents=True, exist_ok=True)
-  if metadata_entries is None:
-    metadata_entries = {}
-
-  for source in sorted(source_root.rglob("*"), key=lambda item: str(item).lower()):
-    if not source.is_file() or source.name.startswith("."):
-      continue
-    if source.suffix.lower() not in (".jpg", ".jpeg"):
-      continue
-
-    destination = destination_root / source.name
-    cache_key = f"{cache_namespace}:{destination.name}" if cache_namespace else destination.name
-    try:
-      source_stat = source.stat()
-      source_path = str(source.resolve())
-      cached = metadata_entries.get(cache_key)
-
-      if (
-        destination.is_file()
-        and isinstance(cached, dict)
-        and cached.get("source_path") == source_path
-        and cached.get("source_mtime_ns") == source_stat.st_mtime_ns
-        and cached.get("source_size") == source_stat.st_size
-      ):
-        continue
-
-      shutil.copy2(str(source), str(destination))
-      metadata_entries[cache_key] = {
-        "source_path": source_path,
-        "source_mtime_ns": source_stat.st_mtime_ns,
-        "source_size": source_stat.st_size,
-        "destination_path": str(destination),
-      }
-      copied += 1
-    except Exception as exc:
-      raise RuntimeError(f"failed to refresh persistent {label} catalog card {source}: {exc}") from exc
-  return copied
-
-
-def _cinterforge_refresh_persistent_plugin_catalog(storage_root, plugins_root, catalog_root):
-  """Refresh the durable Pack/template catalog using cached source metadata.
-
-  Every source refresh uses only cached source mtime_ns + file size.  Existing
-  catalog cards are replaced when either source value changes.  No hashing or
-  byte comparison is performed.
-  """
-  storage_root = Path(storage_root)
-  plugins_root = Path(plugins_root)
-  catalog_root = Path(catalog_root)
-  catalog_packs = catalog_root / "Packs"
-  catalog_templates = catalog_root / "Templates"
-  catalog_packs.mkdir(parents=True, exist_ok=True)
-  catalog_templates.mkdir(parents=True, exist_ok=True)
-
-  cache_path, cache_payload = _cinterforge_load_catalog_metadata_cache(catalog_root)
-  metadata_entries = cache_payload.setdefault("entries", {})
-
-  if os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT", "").strip():
-    configured = os.environ.get("CINTERFORGE_DESKTOP_CATALOG_ROOT", "").strip()
-    if not configured or not Path(configured).is_absolute():
-      raise RuntimeError("Desktop requires an explicit staged Card catalog root")
-    packaged = Path(configured).resolve()
-    app_root = Path(cinterforgeAppRootPath()).resolve()
-    if not packaged.is_relative_to(app_root):
-      raise RuntimeError(f"Desktop Card catalog is outside application resources: {packaged}")
-    for folder, destination in (("Packs", catalog_packs), ("Templates", catalog_templates)):
-      source = packaged / folder
-      cards = {card.name for card in source.glob("*.jpg") if card.is_file() and not card.name.startswith(".")}
-      if not cards:
-        raise RuntimeError(f"Missing staged Desktop {folder} Cards: {source}")
-      _cinterforge_copy_catalog_cards(source, destination, folder, metadata_entries, "desktop-" + folder)
-      # Catalog is a generated mirror only; user Cards and installed Models
-      # live elsewhere. Remove retired catalog faces instead of seeding from
-      # the old Steam-era PlugIns output.
-      for stale in destination.iterdir():
-        if stale.is_file() and stale.suffix.lower() in (".jpg", ".jpeg") and stale.name not in cards:
-          stale.unlink()
-    cache_payload["updated_ns"] = time.time_ns()
-    _cinterforge_save_catalog_metadata_cache(cache_path, cache_payload)
-    return catalog_packs, catalog_templates
-
-  # Bootstrap the durable catalog from the current live tree only when the
-  # corresponding catalog surface is empty.  The live PlugIns tree is generated
-  # output: Pack templates extracted during a rebuild receive fresh mtimes.
-  # Re-importing that generated output into Catalog on every launch changes the
-  # catalog fingerprint, which forces another PlugIns.next rebuild forever.
-  # Once Catalog has content, only authoritative generated/source surfaces may
-  # update it.
-  catalog_has_packs = any(
-    item.is_file() and item.suffix.lower() in (".jpg", ".jpeg")
-    for item in catalog_packs.iterdir()
-  )
-  catalog_has_templates = any(
-    item.is_file() and item.suffix.lower() in (".jpg", ".jpeg")
-    for item in catalog_templates.iterdir()
-  )
-
-  seeded_packs = 0
-  seeded_templates = 0
-  if not catalog_has_packs:
-    seeded_packs = _cinterforge_copy_catalog_cards(
-      plugins_root / "Packs",
-      catalog_packs,
-      "Pack",
-      metadata_entries,
-      "seed-packs",
-    )
-  if not catalog_has_templates:
-    seeded_templates = _cinterforge_copy_catalog_cards(
-      plugins_root / "Templates",
-      catalog_templates,
-      "template",
-      metadata_entries,
-      "seed-templates",
-    )
-
-  generated_packs = _cinterforge_copy_catalog_cards(
-    storage_root / "Intermediates" / "DLC" / "PackMasters",
-    catalog_packs,
-    "Pack",
-    metadata_entries,
-    "generated-packs",
-  )
-  generated_templates = _cinterforge_copy_catalog_cards(
-    storage_root / "Templates",
-    catalog_templates,
-    "template",
-    metadata_entries,
-    "generated-templates",
-  )
-
-  cache_payload["updated_ns"] = time.time_ns()
-  _cinterforge_save_catalog_metadata_cache(cache_path, cache_payload)
-
-  print_log(
-    f"[CinterForgeStorage] persistent PlugIns catalog refreshed "
-    f"seeded_packs={seeded_packs} seeded_templates={seeded_templates} "
-    f"generated_packs={generated_packs} generated_templates={generated_templates} "
-    f"metadata_cache={cache_path}"
-  )
-  return catalog_packs, catalog_templates
-
-
-
-def _cinterforge_plugins_sync_fingerprint(catalog_packs, catalog_templates, models_root):
-  """Return metadata-only fingerprints for all PlugIns rebuild inputs."""
-  entries = {}
-  roots = (
-    ("catalog-pack", Path(catalog_packs), "**/*"),
-    ("catalog-template", Path(catalog_templates), "**/*"),
-    ("installed-payload", Path(models_root), "*/Cards/*.jpg"),
-  )
-  for kind, root, pattern in roots:
-    if not root.is_dir():
-      continue
-    for item in sorted(root.glob(pattern), key=lambda value: str(value).lower()):
-      if not item.is_file() or item.name.startswith("."):
-        continue
-      if item.suffix.lower() not in (".jpg", ".jpeg"):
-        continue
-      stat = item.stat()
-      key = f"{kind}:{os.path.realpath(str(item))}"
-      entries[key] = {
-        "mtime_ns": int(stat.st_mtime_ns),
-        "size": int(stat.st_size),
-      }
-  return entries
-
-
-def _cinterforge_plugins_sync_state_path(catalog_root):
-  return Path(catalog_root) / ".cinterforge_plugins_sync_metadata.json"
-
-
-def _cinterforge_load_plugins_sync_state(catalog_root):
-  state_path = _cinterforge_plugins_sync_state_path(catalog_root)
-  try:
-    if state_path.is_file():
-      payload = json.loads(state_path.read_text(encoding="utf-8"))
-      if isinstance(payload, dict) and isinstance(payload.get("inputs"), dict):
-        return state_path, payload
-  except Exception as exc:
-    print_log(f"[CinterForgeStorage] WARNING: could not read PlugIns sync metadata {state_path}: {exc}")
-  return state_path, {}
-
-
-def _cinterforge_save_plugins_sync_state(state_path, inputs):
-  state_path = Path(state_path)
-  state_path.parent.mkdir(parents=True, exist_ok=True)
-  temporary_path = state_path.with_name(state_path.name + f".next.{os.getpid()}")
-  temporary_path.write_text(json.dumps({
-    "schema": "cinterforge.plugins.sync.metadata.v1",
-    "updated_ns": time.time_ns(),
-    "inputs": inputs,
-  }, indent=2, sort_keys=True), encoding="utf-8")
-  os.replace(str(temporary_path), str(state_path))
-
-
-def _cinterforge_live_plugins_tree_is_usable(plugins_root, expected_inputs):
-  plugins_root = Path(plugins_root)
-  packs_root = plugins_root / "Packs"
-  templates_root = plugins_root / "Templates"
-  manifest_path = plugins_root / ".cinterforge_installed_plugins.json"
-  if not packs_root.is_dir() or not templates_root.is_dir() or not manifest_path.is_file():
-    return False, "live PlugIns folders or manifest missing"
-  try:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-  except Exception as exc:
-    return False, f"live manifest unreadable: {exc}"
-  pack_count = sum(1 for item in packs_root.iterdir() if item.is_file() and item.suffix.lower() in (".jpg", ".jpeg"))
-  template_count = sum(1 for item in templates_root.iterdir() if item.is_file() and item.suffix.lower() in (".jpg", ".jpeg"))
-  if pack_count <= 0 or template_count <= 0:
-    return False, f"live tree empty packs={pack_count} templates={template_count}"
-  if int(manifest.get("catalog_pack_count", -1)) != pack_count:
-    return False, f"live Pack count mismatch manifest={manifest.get('catalog_pack_count')} actual={pack_count}"
-  if int(manifest.get("catalog_template_count", -1)) != template_count:
-    return False, f"live template count mismatch manifest={manifest.get('catalog_template_count')} actual={template_count}"
-  expected_payloads = sum(1 for key in expected_inputs if key.startswith("installed-payload:"))
-  if int(manifest.get("candidate_card_count", -1)) != expected_payloads:
-    return False, f"installed payload count mismatch manifest={manifest.get('candidate_card_count')} actual={expected_payloads}"
-  return True, f"packs={pack_count} templates={template_count} payloads={expected_payloads}"
-
-
-
-def _cinterforge_atomic_copy_file(source, destination):
-  source = Path(source)
-  destination = Path(destination)
-  destination.parent.mkdir(parents=True, exist_ok=True)
-  temporary = destination.with_name(destination.name + f".next.{os.getpid()}")
-  try:
-    shutil.copy2(str(source), str(temporary))
-    os.replace(str(temporary), str(destination))
-  finally:
-    if temporary.exists():
-      try:
-        temporary.unlink()
-      except Exception:
-        pass
-
-
-def _cinterforge_cleanup_abandoned_plugin_staging(plugins_root):
-  """Remove staging/backup trees left by interrupted older rebuilds."""
-  plugins_root = Path(plugins_root)
-  parent = plugins_root.parent
-  if not parent.is_dir():
-    return
-  removed = 0
-  for pattern in (plugins_root.name + ".next.*", plugins_root.name + ".previous.*"):
-    for candidate in parent.glob(pattern):
-      if not candidate.exists():
-        continue
-      try:
-        if candidate.is_dir():
-          shutil.rmtree(str(candidate))
-        else:
-          candidate.unlink()
-        removed += 1
-      except Exception as exc:
-        print_log(f"[CinterForgeStorage] WARNING: could not remove abandoned PlugIns staging {candidate}: {exc}")
-  if removed:
-    print_log(f"[CinterForgeStorage] removed abandoned PlugIns staging trees count={removed}")
-
-
-def _cinterforge_sync_input_changes(cached_inputs, current_inputs):
-  cached_inputs = cached_inputs if isinstance(cached_inputs, dict) else {}
-  changed = {
-    key for key, value in current_inputs.items()
-    if cached_inputs.get(key) != value
-  }
-  removed = set(cached_inputs.keys()) - set(current_inputs.keys())
-  return changed, removed
-
-
-def _cinterforge_input_path(key):
-  try:
-    return Path(key.split(":", 1)[1])
-  except Exception:
-    return Path("")
-
-
-def _cinterforge_restore_or_remove_runtime_file(destination, catalog_source=None):
-  destination = Path(destination)
-  catalog_source = Path(catalog_source) if catalog_source else None
-  if catalog_source is not None and catalog_source.is_file():
-    _cinterforge_atomic_copy_file(catalog_source, destination)
-    return
-  try:
-    if destination.is_file():
-      destination.unlink()
-  except FileNotFoundError:
-    pass
-
-
-def _cinterforge_incremental_plugins_sync(
-  plugins_root,
-  catalog_packs,
-  catalog_templates,
-  models_root,
-  live_manifest,
-  changed_inputs,
-  removed_inputs,
-):
-  """Apply only changed catalog cards or installed Pack payloads.
-
-  Unchanged Pack cards are never opened.  Source mtime_ns + size, already held
-  in the sync fingerprint, decide which individual files need work.
-  """
-  plugins_root = Path(plugins_root)
-  packs_root = plugins_root / "Packs"
-  templates_root = plugins_root / "Templates"
-  manifest_path = plugins_root / ".cinterforge_installed_plugins.json"
-  packs_root.mkdir(parents=True, exist_ok=True)
-  templates_root.mkdir(parents=True, exist_ok=True)
-
-  entries = [entry for entry in (live_manifest.get("entries") or []) if isinstance(entry, dict)]
-  by_source = {
-    os.path.realpath(str(entry.get("source_payload_absolute_debug") or "")): entry
-    for entry in entries
-    if entry.get("source_payload_absolute_debug")
-  }
-
-  payload_changed = {
-    os.path.realpath(str(_cinterforge_input_path(key)))
-    for key in changed_inputs if key.startswith("installed-payload:")
-  }
-  payload_removed = {
-    os.path.realpath(str(_cinterforge_input_path(key)))
-    for key in removed_inputs if key.startswith("installed-payload:")
-  }
-
-  # Remove old manifest records first.  Their obsolete outputs are cleaned after
-  # replacement entries are known, so shared templates remain intact.
-  replaced_old_entries = []
-  kept_entries = []
-  for entry in entries:
-    source_path = os.path.realpath(str(entry.get("source_payload_absolute_debug") or ""))
-    if source_path in payload_changed or source_path in payload_removed:
-      replaced_old_entries.append(entry)
-    else:
-      kept_entries.append(entry)
-  entries = kept_entries
-
-  try:
-    from cf.io.CinterUCI import get_cached_embedded_json_blobs
-  except Exception as exc:
-    raise RuntimeError(f"cannot inspect changed Pack payloads: {exc}") from exc
-
-  updated_payloads = 0
-  rejected_payloads = 0
-  rejected_samples = []
-  for source_path in sorted(payload_changed):
-    card = Path(source_path)
-    if not card.is_file():
-      continue
-    try:
-      blobs = get_cached_embedded_json_blobs(str(card)) or {}
-      payload_reason = _cinterforge_installed_pack_payload_reason(card, blobs)
-      if not payload_reason:
-        raise RuntimeError("no Pack payload markers")
-      pack_name = _cinterforge_safe_plugin_filename(card, blobs)
-      pack_dest = packs_root / pack_name
-      _cinterforge_atomic_copy_file(card, pack_dest)
-      template_dests = _cinterforge_extract_pack_templates(card, templates_root)
-      runtime_pack_ref = "Builds/DLC/PlugIns/Packs/" + pack_dest.name
-      entry = {
-        "source": runtime_pack_ref,
-        "source_card_name": card.name,
-        "pack_title": _cinterforge_pack_display_name(card, blobs),
-        "pack_dest": pack_dest.name,
-        "pack_runtime_ref": runtime_pack_ref,
-        "template_dests": template_dests,
-        "size": card.stat().st_size,
-        "payload_installed": True,
-        "source_payload_absolute_debug": str(card),
-      }
-      entry.update(_cinterforge_pack_metadata_from_blobs(card, blobs))
-      entries.append(entry)
-      updated_payloads += 1
-      print_log(f"[CinterForgeStorage] incrementally updated Pack payload: {card} ({payload_reason})")
-    except Exception as exc:
-      rejected_payloads += 1
-      if len(rejected_samples) < 8:
-        rejected_samples.append(f"{card.name}: {exc}")
-      raise RuntimeError(f"failed to update changed Pack payload {card}: {exc}") from exc
-
-  active_pack_names = {str(entry.get("pack_dest") or "") for entry in entries}
-  active_template_names = {
-    str(name)
-    for entry in entries
-    for name in (entry.get("template_dests") or [])
-    if name
-  }
-
-  # Clean outputs no longer supplied by a removed/replaced Pack.  Restore the
-  # catalog version when one exists; otherwise remove only that individual file.
-  for old in replaced_old_entries:
-    old_pack = str(old.get("pack_dest") or "")
-    if old_pack and old_pack not in active_pack_names:
-      _cinterforge_restore_or_remove_runtime_file(
-        packs_root / old_pack,
-        Path(catalog_packs) / old_pack,
-      )
-    for old_template in (old.get("template_dests") or []):
-      old_template = str(old_template or "")
-      if old_template and old_template not in active_template_names:
-        _cinterforge_restore_or_remove_runtime_file(
-          templates_root / old_template,
-          Path(catalog_templates) / old_template,
-        )
-
-  # Catalog changes are also applied one file at a time.  Installed Pack
-  # overlays continue to win when they own the same destination name.
-  for key in sorted(changed_inputs):
-    if key.startswith("catalog-pack:"):
-      source = _cinterforge_input_path(key)
-      if source.name not in active_pack_names and source.is_file():
-        _cinterforge_atomic_copy_file(source, packs_root / source.name)
-    elif key.startswith("catalog-template:"):
-      source = _cinterforge_input_path(key)
-      if source.name not in active_template_names and source.is_file():
-        _cinterforge_atomic_copy_file(source, templates_root / source.name)
-  for key in sorted(removed_inputs):
-    if key.startswith("catalog-pack:"):
-      source = _cinterforge_input_path(key)
-      if source.name not in active_pack_names:
-        _cinterforge_restore_or_remove_runtime_file(packs_root / source.name)
-    elif key.startswith("catalog-template:"):
-      source = _cinterforge_input_path(key)
-      if source.name not in active_template_names:
-        _cinterforge_restore_or_remove_runtime_file(templates_root / source.name)
-
-  pack_count = sum(1 for item in packs_root.iterdir() if item.is_file() and item.suffix.lower() in (".jpg", ".jpeg"))
-  template_count = sum(1 for item in templates_root.iterdir() if item.is_file() and item.suffix.lower() in (".jpg", ".jpeg"))
-  candidate_count = sum(
-    1 for item in Path(models_root).glob("*/Cards/*.jpg")
-    if item.is_file() and not item.name.startswith(".")
-  ) if Path(models_root).is_dir() else 0
-  if pack_count <= 0 or template_count <= 0:
-    raise RuntimeError(f"incremental PlugIns update produced unusable tree packs={pack_count} templates={template_count}")
-
-  payload = dict(live_manifest)
-  payload.update({
-    "schema": "cinterforge.installed_plugins.v2",
-    "generation": time.time_ns(),
-    "packs_root": str(packs_root),
-    "templates_root": str(templates_root),
-    "catalog_pack_count": pack_count,
-    "catalog_template_count": template_count,
-    "installed_payload_count": len(entries),
-    "candidate_card_count": candidate_count,
-    "rejected_card_count": rejected_payloads,
-    "entries": sorted(entries, key=lambda entry: str(entry.get("pack_dest") or "").lower()),
-  })
-  temporary_manifest = manifest_path.with_name(manifest_path.name + f".next.{os.getpid()}")
-  temporary_manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-  os.replace(str(temporary_manifest), str(manifest_path))
-  for sample in rejected_samples:
-    print_log(f"[CinterForgeStorage] rejected changed Pack payload: {sample}")
-  return updated_payloads, len(changed_inputs), len(removed_inputs)
-
-
-def _cinterforge_atomic_replace_plugins_root(staging_root, plugins_root):
-  """Atomically replace the complete runtime PlugIns tree with rollback."""
-  staging_root = Path(staging_root)
-  plugins_root = Path(plugins_root)
-  backup_root = plugins_root.with_name(plugins_root.name + f".previous.{os.getpid()}")
-  if backup_root.exists():
-    shutil.rmtree(str(backup_root), ignore_errors=True)
-  had_live = plugins_root.exists()
-  try:
-    if had_live:
-      os.replace(str(plugins_root), str(backup_root))
-    os.replace(str(staging_root), str(plugins_root))
-    if backup_root.exists():
-      shutil.rmtree(str(backup_root), ignore_errors=True)
-  except Exception:
-    if plugins_root.exists():
-      shutil.rmtree(str(plugins_root), ignore_errors=True)
-    if backup_root.exists():
-      os.replace(str(backup_root), str(plugins_root))
-    raise
-
-
-# PlugIns synchronization is a required startup operation.  There is no
-# deferred/forced background refresh: callers wait for the metadata fast path
-# or for the complete atomic rebuild to finish.
-
-
 def cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=False):
-  """Regenerate DLC/PlugIns from durable catalog plus installed payloads.
-
-  The runtime PlugIns folder is disposable.  Every rebuild starts with the
-  persistent DLC/Catalog product surfaces, overlays currently installed Pack
-  payload cards/templates from DLC/Models, validates the complete staged tree,
-  and atomically replaces the live folder.  Debug and Release share this path;
-  only their providers for populating DLC/Models differ.
-  """
+  """Refresh the native installer catalog and selected complete payload Cards."""
   global _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE
   if _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE and not force:
     return
+  from cf.io.CinterIO import application_root
+  from cf.io.CinterPluginCatalog import runtime_sync
+  from cf.io.CinterUCI import get_cached_embedded_json_blobs
+  storage = application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None, create=True)
+  configured = os.environ.get("CINTERFORGE_DESKTOP_CATALOG_ROOT", "").strip()
+  packaged = Path(configured).resolve() if configured else None
+  if packaged is not None and not packaged.is_relative_to(Path(cinterforgeAppRootPath()).resolve()):
+    raise RuntimeError(f"Desktop Card catalog is outside application resources: {packaged}")
 
-  storage_root = Path(cinterforgeInstallStorageRootPath())
-  models_root = Path(cinterforgeDLCInstallPath())
-  plugins_root = storage_root / "DLC" / "PlugIns"
-  catalog_root = storage_root / "DLC" / "Catalog"
-  staging_root = plugins_root.with_name(plugins_root.name + f".next.{os.getpid()}")
-  staging_packs = staging_root / "Packs"
-  staging_templates = staging_root / "Templates"
-  staging_manifest = staging_root / ".cinterforge_installed_plugins.json"
+  def pack_metadata(card):
+    blobs = get_cached_embedded_json_blobs(str(card)) or {}
+    if not _cinterforge_installed_pack_payload_reason(card, blobs):
+      return None
+    metadata = _cinterforge_pack_metadata_from_blobs(card, blobs)
+    metadata["pack_title"] = _cinterforge_pack_display_name(card, blobs)
+    return metadata
 
-  _cinterforge_cleanup_abandoned_plugin_staging(plugins_root)
-
-  # Synchronization is a required operation.  Callers wait until discovery,
-  # validation, and any necessary atomic rebuild have completed.  There is no
-  # elapsed-time fallback to a stale live tree; only an actual error aborts it.
-
-  try:
-    print_log(f"[CinterForgeStorage] PlugIns sync begin storage={storage_root} models={models_root} live={plugins_root}")
-    catalog_packs, catalog_templates = _cinterforge_refresh_persistent_plugin_catalog(
-      storage_root, plugins_root, catalog_root
-    )
-    print_log(f"[CinterForgeStorage] PlugIns sync catalog refresh complete packs={catalog_packs} templates={catalog_templates}")
-
-    sync_state_path, sync_state = _cinterforge_load_plugins_sync_state(catalog_root)
-    current_inputs = _cinterforge_plugins_sync_fingerprint(catalog_packs, catalog_templates, models_root)
-    live_usable, live_reason = _cinterforge_live_plugins_tree_is_usable(plugins_root, current_inputs)
-    cached_inputs = sync_state.get("inputs") if isinstance(sync_state, dict) else None
-    if not force and live_usable and isinstance(cached_inputs, dict) and cached_inputs == current_inputs:
-      _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
-      print_log(f"[CinterForgeStorage] PlugIns sync skipped; metadata unchanged {live_reason} state={sync_state_path}")
-      return
-    if not force and live_usable and not isinstance(cached_inputs, dict):
-      _cinterforge_save_plugins_sync_state(sync_state_path, current_inputs)
-      _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
-      print_log(f"[CinterForgeStorage] PlugIns sync metadata bootstrapped from valid live tree; rebuild skipped {live_reason} state={sync_state_path}")
-      return
-    if live_usable and isinstance(cached_inputs, dict):
-      changed_inputs, removed_inputs = _cinterforge_sync_input_changes(cached_inputs, current_inputs)
-      try:
-        live_manifest = json.loads((plugins_root / ".cinterforge_installed_plugins.json").read_text(encoding="utf-8"))
-        updated_payloads, changed_count, removed_count = _cinterforge_incremental_plugins_sync(
-          plugins_root,
-          catalog_packs,
-          catalog_templates,
-          models_root,
-          live_manifest,
-          changed_inputs,
-          removed_inputs,
-        )
-        _cinterforge_save_plugins_sync_state(sync_state_path, current_inputs)
-        _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
-        print_log(
-          f"[CinterForgeStorage] PlugIns incremental sync complete "
-          f"changed_inputs={changed_count} removed_inputs={removed_count} "
-          f"updated_pack_payloads={updated_payloads} state={sync_state_path}"
-        )
-        return
-      except Exception as incremental_exc:
-        print_log(
-          f"[CinterForgeStorage] ERROR: incremental PlugIns sync failed; "
-          f"live tree preserved without creating a complete PlugIns.next tree: {incremental_exc}"
-        )
-        raise
-    print_log(
-      f"[CinterForgeStorage] PlugIns sync rebuild required force={force} "
-      f"live_usable={live_usable} reason={live_reason} "
-      f"cached_inputs={len(cached_inputs) if isinstance(cached_inputs, dict) else 0} current_inputs={len(current_inputs)}"
-    )
-
-    if staging_root.exists():
-      shutil.rmtree(str(staging_root), ignore_errors=True)
-    staging_packs.mkdir(parents=True, exist_ok=True)
-    staging_templates.mkdir(parents=True, exist_ok=True)
-
-    _cinterforge_copy_catalog_cards(catalog_packs, staging_packs, "staged Pack")
-    _cinterforge_copy_catalog_cards(catalog_templates, staging_templates, "staged template")
-
-    entries = []
-    planned_pack_names = {p.name for p in staging_packs.iterdir() if p.is_file()}
-    candidate_cards_seen = 0
-    rejected_cards_seen = 0
-    rejected_samples = []
-
-    try:
-      from cf.io.CinterUCI import get_cached_embedded_json_blobs
-    except Exception as exc:
-      raise RuntimeError(f"cannot inspect installed Pack payloads: {exc}") from exc
-
-    print_log(
-      f"[CinterForgeStorage] rebuilding complete runtime PlugIns from catalog={catalog_root} "
-      f"installed_payloads={models_root} staging={staging_root}"
-    )
-
-    if models_root.is_dir():
-      for card in sorted(models_root.glob("*/Cards/*.jpg"), key=lambda item: str(item).lower()):
-        if not card.is_file() or card.name.startswith("."):
-          continue
-        candidate_cards_seen += 1
-        try:
-          blobs = get_cached_embedded_json_blobs(str(card)) or {}
-        except Exception as exc:
-          rejected_cards_seen += 1
-          if len(rejected_samples) < 8:
-            rejected_samples.append(f"{card.name}: payload read failed: {exc}")
-          continue
-        payload_reason = _cinterforge_installed_pack_payload_reason(card, blobs)
-        if not payload_reason:
-          rejected_cards_seen += 1
-          if len(rejected_samples) < 8:
-            rejected_samples.append(f"{card.name}: no Pack payload markers")
-          continue
-
-        pack_name = _cinterforge_safe_plugin_filename(card, blobs)
-        pack_dest = staging_packs / pack_name
-        shutil.copy2(str(card), str(pack_dest))
-        planned_pack_names.add(pack_name)
-        template_dests = _cinterforge_extract_pack_templates(card, staging_templates)
-        runtime_pack_ref = "Builds/DLC/PlugIns/Packs/" + pack_dest.name
-        entry = {
-          "source": runtime_pack_ref,
-          "source_card_name": card.name,
-          "pack_title": _cinterforge_pack_display_name(card, blobs),
-          "pack_dest": pack_dest.name,
-          "pack_runtime_ref": runtime_pack_ref,
-          "template_dests": template_dests,
-          "size": card.stat().st_size,
-          "payload_installed": True,
-          "source_payload_absolute_debug": str(card),
-        }
-        entry.update(_cinterforge_pack_metadata_from_blobs(card, blobs))
-        entries.append(entry)
-        print_log(f"[CinterForgeStorage] installed Pack payload overlaid: {card} ({payload_reason})")
-
-    pack_count = sum(1 for p in staging_packs.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg"))
-    template_count = sum(1 for p in staging_templates.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg"))
-    if pack_count <= 0:
-      raise RuntimeError(f"persistent Pack catalog produced no runtime Pack cards: {catalog_packs}")
-    if template_count <= 0:
-      raise RuntimeError(f"persistent template catalog produced no runtime template cards: {catalog_templates}")
-
-    staging_manifest.write_text(json.dumps({
-      "schema": "cinterforge.installed_plugins.v2",
-      "generation": time.time_ns(),
-      "storage_root": str(storage_root),
-      "catalog_root": str(catalog_root),
-      "models_root": str(models_root),
-      "packs_root": str(plugins_root / "Packs"),
-      "templates_root": str(plugins_root / "Templates"),
-      "catalog_pack_count": pack_count,
-      "catalog_template_count": template_count,
-      "installed_payload_count": len(entries),
-      "candidate_card_count": candidate_cards_seen,
-      "rejected_card_count": rejected_cards_seen,
-      "entries": entries,
-    }, indent=2), encoding="utf-8")
-
-    print_log(f"[CinterForgeStorage] PlugIns sync atomic commit begin staging={staging_root} live={plugins_root}")
-    _cinterforge_atomic_replace_plugins_root(staging_root, plugins_root)
-    _cinterforge_save_plugins_sync_state(sync_state_path, current_inputs)
-    _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
-    print_log(f"[CinterForgeStorage] PlugIns sync atomic commit complete state={sync_state_path}")
-    print_log(
-      f"[CinterForgeStorage] deterministic PlugIns rebuild committed "
-      f"packs={pack_count} templates={template_count} installed_payloads={len(entries)} "
-      f"candidates={candidate_cards_seen} rejected={rejected_cards_seen}"
-    )
-    for sample in rejected_samples:
-      print_log(f"[CinterForgeStorage] rejected Pack payload sample: {sample}")
-  except Exception as exc:
-    _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = False
-    if staging_root.exists():
-      shutil.rmtree(str(staging_root), ignore_errors=True)
-    print_log(f"[CinterForgeStorage] ERROR: deterministic PlugIns rebuild failed; live tree preserved: {exc}")
-    raise
+  _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = False
+  runtime_sync(storage, packaged, pack_metadata=pack_metadata,
+               extract_templates=_cinterforge_extract_pack_templates)
+  _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
+  print_log(f"[CinterForgeStorage] verified Catalog and installed PlugIns: {storage}")
 
 def cinterforgeTemplatesPath():
     """Return runtime template-card folder from the installed PlugIns DLC.
@@ -3914,13 +3222,14 @@ def cinterforgeTemplatesPath():
     Template runtime cards are no longer base-app resources and are no longer
     generated by setup/build. They are installed into the product storage root by
     DLC/Pack installation and are resolved from:
-      Debug:              <Cinter>/../Builds/DLC/PlugIns/Templates
-      Release/Production: <SteamAppInstallDir>/CinterForge/DLC/PlugIns/Templates
+      Debug:              <Cinter>/../Builds/PlugIns/Templates
+      Release/Production: <SteamAppInstallDir>/CinterForge/PlugIns/Templates
 
     This keeps the app bundle small and prevents setup/build staging from
     overwriting app-rendered card artwork.
     """
-    path = os.path.realpath(os.path.join(cinterforgeInstallStorageRootPath(), "DLC", "PlugIns", "Templates"))
+    from cf.io.CinterIO import application_root
+    path = str(application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None) / "PlugIns/Templates")
     print_log(f"[CinterForgeStorage] cinterforgeTemplatesPath sync enter path={path}")
     cinterforgeSyncPluginTemplatesFromInstalledDLCModels()
     print_log(f"[CinterForgeStorage] cinterforgeTemplatesPath sync complete path={path}")
@@ -3936,28 +3245,9 @@ def cinterforgeProgressPath():
     path = os.path.join(cinterforgeDocumentsPath(),"Progress")
     return path
 
-def cinterforgeSteamAppInstallRootPath():
-    """Resolve the shared Steam install directory, never the Debug Builds root.
-
-    The native host supplies this when Steam can resolve the application. On
-    macOS developer builds, Steam's default library remains usable even while
-    the production app is uninstalled. Non-default libraries require the host
-    to provide CINTERFORGE_STEAM_APP_INSTALL_DIR explicitly.
-    """
-    explicit = _cinterforge_env_path("CINTERFORGE_STEAM_APP_INSTALL_DIR")
-    if explicit:
-        return explicit
-
-    if _cinterforgeBuildMode() == "Debug" and sys.platform == "darwin":
-        steam_common = Path.home() / "Library" / "Application Support" / "Steam" / "steamapps" / "common"
-        if steam_common.is_dir():
-            return os.path.realpath(str(steam_common / "CinterForge"))
-
-    cinterforge_fail(
-        "Shared Cards root unavailable: native host must supply "
-        "CINTERFORGE_STEAM_APP_INSTALL_DIR (Steam app install directory). "
-        "Refusing to write cards into Builds or the Release runtime folder."
-    )
+def cinterforgeApplicationRootPath():
+    from cf.io.CinterIO import application_root
+    return str(application_root(create=True))
 
 
 def cinterforgeCardsPath():
@@ -3975,7 +3265,7 @@ def cinterforgePersistentUserDataPath(category):
     if category not in allowed:
         raise ValueError(f"Unsupported persistent user-data category: {category!r}")
     desktop_user_root = _cinterforge_env_path("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
-    root = Path(desktop_user_root or cinterforgeSteamAppInstallRootPath()).resolve()
+    root = Path(desktop_user_root or cinterforgeApplicationRootPath()).resolve()
     path = root / category
     if path.is_symlink():
         raise RuntimeError(f"Persistent user-data directory cannot be a symlink: {path}")
@@ -3993,19 +3283,20 @@ def cinterforgeUserInteractiveFictionPath():
 
 
 def cinterforgeUserModelsPath():
-    """UI-installed runtime models; distinct from producer Builds/Models."""
+    """UI-installed runtime models; distinct from producer Builds/Packs/Built."""
     return cinterforgePersistentUserDataPath("Models")
 
 
 def cinterforgePacksPath():
-    """Return installed Pack plugin cards mirrored from DLC/Models.
+    """Return installed Pack plugin cards mirrored from Models.
 
     Pack thumbnails/cards used by the UI are no longer copied by setup/build and
     are not app-bundled resources.  Launch sync mirrors installed Pack payload
-    cards into DLC/PlugIns/Packs beside the extracted Templates folder.
+    cards into PlugIns/Packs beside the extracted Templates folder.
     """
     cinterforgeSyncPluginTemplatesFromInstalledDLCModels()
-    return os.path.realpath(os.path.join(cinterforgeInstallStorageRootPath(), "DLC", "PlugIns", "Packs"))
+    from cf.io.CinterIO import application_root
+    return str(application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None) / "PlugIns/Packs")
 
 def cinterforgeCraftMasterRuntimePath():
     return os.path.realpath(os.path.join(cinterforgeInstallStorageRootPath(), "CraftMaster"))

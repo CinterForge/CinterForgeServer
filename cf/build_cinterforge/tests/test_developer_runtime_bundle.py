@@ -149,13 +149,13 @@ def test_darwin_target_refuses_manifest_only_incomplete_toolchain(tmp_path):
 def test_nested_server_resolves_shared_builds_and_terminal_source(tmp_path, monkeypatch):
  from cf.io import CinterIO
  builds = tmp_path / 'Builds'
- source = builds / 'CinterForgeTerminal/Dependencies/Sources/CinterForgeServer'
+ source = builds / 'Applications/CinterForgeTerminal/Dependencies/Sources/CinterForgeServer'
  (source / 'cf/io').mkdir(parents=True)
  (source / 'cf/io/CinterIO.py').touch()
  (source / 'CinterCore.py').touch()
  monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
  assert CinterIO.cinterforgeBuildsRootPath(source) == builds
- assert CinterIO.cinterforgeServerBuildsRootPath(source) == builds / 'CinterForgeServer'
+ assert CinterIO.cinterforgeServerBuildsRootPath(source) == builds / 'Applications/CinterForgeServer'
  assert CinterIO.cinterforgeSiblingRepoPath('CinterForgeTerminal', source) == tmp_path / 'CinterForgeTerminal'
  assert CinterIO.cinterforgeSiblingRepoPath('CinterForgeVoxel', source) == source.parent / 'CinterForgeVoxel'
  monkeypatch.delenv('CINTER_BUILDS_ROOT')
@@ -621,6 +621,8 @@ def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize('previous_producer', [
+    '086754acabc523dec2623c0684e9cf8eda437a49df5858e38c4da2fee9428895',
+    '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d',
     '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68',
     'eee126d7e3304c1ab8d08c93c5058af05c4b30b17c0813baf1b90d78d4093500',
     'd2d75216ca032d687afe938d0d2ca0b549d1678792ffa8f3249f4ef55cbaa8f8',
@@ -1222,7 +1224,7 @@ def test_server_sdk_chat_agent_required_in_source_and_stage(tmp_path, monkeypatc
         server_sdk.main('stage', root=root)
 
 
-def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_publish(tmp_path, monkeypatch):
+def test_server_lifecycle_endstone_candidate_failure_blocks_full_publish(tmp_path, monkeypatch):
     from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
     monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
     monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
@@ -1230,15 +1232,20 @@ def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_
     monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
     monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     calls = []
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {'setup': lambda *a: None})
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     monkeypatch.setattr(d, "_run_if_producer", lambda phase, *args: calls.append("if-"+phase))
     monkeypatch.setattr(d, "_selected_environment_targets", lambda *args: [("mac", "arm64")])
     monkeypatch.setattr(d, "_profile_inputs", lambda *args: (None,None,None,{}))
     monkeypatch.setattr(d, "_verify_environment_archive", lambda *args: {})
+    monkeypatch.setattr(ifp, "require_browser_build_inputs", lambda: None)
     monkeypatch.setattr(ifp, "seal", lambda *args: calls.append("seal-if"))
     monkeypatch.setattr(ifp, "validate_environment", lambda *args: None)
     monkeypatch.setattr(ifp, "stage", lambda *args: calls.append("stage-if"))
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
     monkeypatch.setattr(d, '_environment_bases', lambda target, log: calls.append('setup') or {})
     monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log, **kwargs: [{'inputs': {'platform': 'mac'}}])
     monkeypatch.setattr(d, '_build_environments', lambda *args: calls.append('build'))
@@ -1249,23 +1256,16 @@ def test_server_lifecycle_endstone_candidate_failure_does_not_block_environment_
         raise RuntimeError('standalone candidate unavailable')
     monkeypatch.setattr(d, '_build_runtime_candidate', fail)
     monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
-    assert d.server_lifecycle(['all','mac','publish','beta']) == 0
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if',('publish','mac','beta'),'if-beta']
-    # Normal lifecycle produces and stages the real SDK without separate commands.
-    from cf.build_cinterforge.runtime import server_sdk
-    built = tmp_path/'ServerSDK/Build/ServerSDK'
-    staged = tmp_path/'ServerSDK/Stage/ServerSDK'
-    assert server_sdk.members(built) == server_sdk.members(staged)
-    assert (staged/'Manifest.json').is_file()
-    assert (staged/'Common/Endpoints/Commands.py').is_file()
-    calls.clear()
-    monkeypatch.setattr(d, '_test_environments', fail)
     assert d.server_lifecycle(['all','mac','publish','beta']) == 1
-    assert calls == ['setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test']
-
+    assert calls == ['setup', 'if-setup', 'if-build', 'build', 'seal-if']
+    assert not (tmp_path / 'ServerSDK/Stage/ServerSDK').exists()
+    log = tmp_path / 'CinterForge/Logs/CinterForgeServer/Lifecycle/all-mac.log'
+    assert 'standalone candidate unavailable' in log.read_text()
 
 
 def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, monkeypatch):
+    native = tmp_path / 'CinterForge'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
     from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
     monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
     monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
@@ -1282,10 +1282,12 @@ def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, mon
     monkeypatch.setattr(d, "_selected_environment_targets", lambda *args: [("mac", "arm64")])
     monkeypatch.setattr(d, "_profile_inputs", lambda *args: (None,None,None,{}))
     monkeypatch.setattr(d, "_verify_environment_archive", lambda *args: {})
+    monkeypatch.setattr(ifp, "require_browser_build_inputs", lambda: None)
     monkeypatch.setattr(ifp, "seal", lambda *args: calls.append("seal-if"))
     monkeypatch.setattr(ifp, "validate_environment", lambda *args: None)
     monkeypatch.setattr(ifp, "stage", lambda *args: calls.append("stage-if"))
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
     monkeypatch.setattr(d, '_environment_bases', lambda *args: {})
     def setup(*args, runtime_only=False):
         assert runtime_only
@@ -1305,6 +1307,14 @@ def test_runtimeenv_scoped_lifecycle_does_not_build_other_products(tmp_path, mon
     assert d.server_lifecycle(['all', 'runtimeenv', 'mac', 'publish', 'beta']) == 0
     assert calls == ['endstone-pull','setup','if-setup','if-build','build','seal-if','stage-if','stage','stage-if','if-test','test','stage-if','publish','if-beta']
     assert d._selected_profiles(True) == ('RuntimeEnv',)
+    lifecycle_log = native / 'Logs/CinterForgeServer/Lifecycle/all-runtimeenv-mac.log'
+    assert not (tmp_path / 'Logs').exists()
+    assert lifecycle_log.is_file()
+    assert 'Started UTC:' in lifecycle_log.read_text()
+    calls.clear()
+    assert d.server_lifecycle(['all', 'runtimeenv', 'mac', 'publish', 'beta']) == 0
+    assert list(lifecycle_log.parent.glob('*.log')) == [lifecycle_log]
+    assert lifecycle_log.read_text().count('Started UTC:') == 1
     from cf.build_cinterforge.runtime import server_sdk
     assert server_sdk.verified_stage(tmp_path/'ServerSDK')['Common/Endpoints/Commands.py']
 
@@ -1382,11 +1392,28 @@ def test_environment_publish_scope_and_manifest_committed_last(tmp_path, monkeyp
     merged = json.loads(remote[uploaded[0]])
     assert merged['artifacts']['CinterEnv'] == previous_cinter
     assert merged['artifacts']['RuntimeEnv'] == manifest['artifacts']['RuntimeEnv']
+    # Independent SDK publication uses the exact existing object and manifest,
+    # and never requests environment or Endstone acquisition.
+    monkeypatch.setattr(d,'cinterforgeServerBuildsRootPath',lambda:tmp_path)
+    monkeypatch.setattr(d,'_environment_wheel_inputs',lambda *a,**kw:pytest.fail('SDK must not provision environments'))
+    monkeypatch.setattr(d,'_endstone_provider',lambda:pytest.fail('SDK must not acquire Endstone'))
+    uploaded.clear()
+    assert d.server_lifecycle(['publish','sdk','beta'])==0
+    assert not uploaded
+    assert json.loads(remote[sdk_prefix+'manifest.json'])==sdk_manifest
+    deployments=[]
+    monkeypatch.setattr(d.subprocess,'run',lambda argv,**opts:deployments.append((argv,opts)))
+    assert d.server_lifecycle(['publish','sdk','interserver'])==0
+    assert deployments[0][0][1:3]==['deploy-serversdk','interserver']
+    assert deployments[0][1]=={'check':True}
+    monkeypatch.setattr(d, '_environment_wheel_inputs', lambda *args, **kwargs: (None, None, None, {}))
     # A changed Stage must fail before any remote upload.
     (tmp_path/'ServerSDK/Stage/ServerSDK/README.md').write_text('altered')
     uploaded.clear()
     with pytest.raises(ValueError, match='ServerSDK Stage manifest mismatch'):
         d._publish_environments(tmp_path, 'mac', 'beta', lambda msg: None, runtime_only=True)
+    assert not uploaded
+    assert d.server_lifecycle(['publish','sdk','beta'])==1
     assert not uploaded
 
 
@@ -1421,6 +1448,65 @@ def test_retained_successful_phase_reuses_bytes_and_discards_failed_work(tmp_pat
             raise RuntimeError('packaging failure')
     assert not scratch.exists()
     assert not list(tmp_path.glob('assemble-*'))
+
+
+@pytest.mark.parametrize('failure', ['none', 'changed-member', 'probe-failure'])
+def test_acceptance_extraction_is_disposable(tmp_path, monkeypatch, failure):
+    import zipfile
+    work = tmp_path / 'EnvironmentAcceptance'
+    work.mkdir()
+    member = tmp_path / 'module.py'
+    member.write_bytes(b'verified payload')
+    member.chmod(0o644)
+    archive = tmp_path / 'RuntimeEnv.zip'
+    with zipfile.ZipFile(archive, 'w') as output:
+        output.write(member, 'python/module.py')
+    manifest = {'files': {'python/module.py': {
+        'sha256': d._runtime_digest(member), 'size': member.stat().st_size, 'mode': 0o644}}}
+    if failure == 'changed-member':
+        manifest['files']['python/module.py']['sha256'] = '0' * 64
+    monkeypatch.setattr(d, '_retained_tree', lambda *a, **k: pytest.fail('Test must not retain extracted environments'))
+    calls = []
+    extract = d._safe_extract
+
+    def count_extraction(*args):
+        calls.append(args[1])
+        extract(*args)
+
+    monkeypatch.setattr(d, '_safe_extract', count_extraction)
+    name = 'mac-arm64-RuntimeEnv'
+
+    def execute():
+        with d._environment_scratch(work, lambda msg: None, prefix=name,
+                                    label='Test', fixed_name=True) as scratch:
+            python = d._extract_environment_for_acceptance(archive, scratch, manifest, 'mac')
+            assert python == work / name / 'python'
+            assert (python / 'module.py').read_bytes() == b'verified payload'
+            if failure == 'probe-failure':
+                raise RuntimeError('native probe failed')
+
+    for _ in range(2):
+        if failure == 'none':
+            execute()
+        else:
+            expected = 'manifest' if failure == 'changed-member' else 'native probe failed'
+            with pytest.raises(RuntimeError, match=expected):
+                execute()
+        assert list(work.iterdir()) == []
+    assert calls == [work / name, work / name]
+    assert archive.is_file()
+
+
+def test_acceptance_does_not_overwrite_existing_workspace(tmp_path):
+    active = tmp_path / 'mac-arm64-CinterEnv'
+    active.mkdir()
+    (active / 'sentinel').write_text('active Test')
+    with pytest.raises(RuntimeError, match='workspace already exists'):
+        with d._environment_scratch(tmp_path, lambda msg: None, prefix=active.name,
+                                    label='Test', fixed_name=True):
+            pytest.fail('Must not overwrite an existing workspace')
+    assert (active / 'sentinel').read_text() == 'active Test'
+    assert list(tmp_path.iterdir()) == [active]
 
 
 def test_foreign_python_scratch_is_mounted_builds(tmp_path):
@@ -1477,47 +1563,62 @@ def test_windows_recovery_links_match_previous_requirements(tmp_path):
 
 
 @pytest.mark.parametrize('runtime_only', [False, True])
-def test_all_platforms_finish_independently(tmp_path, monkeypatch, runtime_only):
-    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe
+@pytest.mark.parametrize('failure', ['mac', 'linux', 'win', None])
+def test_all_platforms_stop_on_first_failure_and_publish_after_test(tmp_path, monkeypatch, capsys, runtime_only, failure):
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as glulxe, rivescript_install
+    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+    from cf.build_cinterforge.runtime import server_sdk
+
+    calls = []
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     monkeypatch.setattr(glulxe, 'acquire_glulxe_prebuilt', lambda *a: None)
     monkeypatch.setattr(glulxe, 'prepare_local_runtime', lambda *a: None)
-    from cf.ifserver.maintenance.install import rivescript_install
     monkeypatch.setattr(rivescript_install, 'acquire_dialogue', lambda *a: None)
-    monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
-    calls = []
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {
+        'setup': lambda *a: None, 'endstone_inputs': lambda *a, **kw: None})
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+
     def setup(target, log):
         calls.append((target, 'setup'))
-        if target == 'win':
-            raise RuntimeError('Windows acquisition failed')
-        return {'target': target}
+        if target == failure:
+            raise RuntimeError(f'{target} acquisition failed')
+        return {}
+
     monkeypatch.setattr(d, '_environment_bases', setup)
-    monkeypatch.setattr(d, '_provision_python_wheels', lambda bases, log, **kw: [{'inputs': {'platform': bases['target']}}])
-    # This orchestration test exercises lifecycle sequencing, not the native
-    # Inform/environment producers. The shared IF pipeline belongs only to macOS;
-    # each other platform still completes its own independent environment phases.
-    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
-    if_calls = []
-    monkeypatch.setattr(d, '_run_if_producer', lambda phase, selection, log, report: if_calls.append((selection, phase)))
-    monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None, None, None, {}))
-    monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
-    monkeypatch.setattr(story_pipeline, 'seal', lambda *args: None)
-    monkeypatch.setattr(story_pipeline, 'setup_target_tools', lambda *args: None)
-    monkeypatch.setattr(story_pipeline, 'validate_environment', lambda *args: None)
-    monkeypatch.setattr(story_pipeline, 'stage', lambda *args: None)
-    for phase, name in (('build','_build_environments'), ('stage','_stage_environments'), ('test','_test_environments')):
-        monkeypatch.setattr(d, name, lambda root, target, *args, phase=phase, **kw: calls.append((target, phase)))
-    monkeypatch.setattr(d, '_publish_environments', lambda root, target, *args, **kw: calls.append((target, 'publish')))
-    def fail(*args):
-        raise RuntimeError('separate Endstone candidate unavailable')
-    monkeypatch.setattr(d, '_build_runtime_candidate', fail)
-    monkeypatch.setattr(d, '_verify_runtime_candidate', fail)
+    monkeypatch.setattr(d, '_provision_python_wheels', lambda *a, **kw: [])
+    monkeypatch.setattr(d, '_run_if_producer', lambda *a: None)
+    monkeypatch.setattr(d, '_profile_inputs', lambda *a: (None, None, None, {}))
+    monkeypatch.setattr(d, '_verify_environment_archive', lambda *a: {})
+    for name in ('seal', 'setup_target_tools', 'validate_environment', 'stage', 'require_browser_build_inputs'):
+        monkeypatch.setattr(story_pipeline, name, lambda *a: None)
+    for phase in ('build', 'stage', 'test', 'publish'):
+        monkeypatch.setattr(d, f'_{phase}_environments',
+                            lambda root, target, *a, phase=phase, **kw: calls.append((target, phase)))
+    # Full-scope tests use a small hosting candidate, not real network or native work.
+    output = tmp_path / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')
+    output.write_bytes(b'hosting fixture')
+    monkeypatch.setattr(d, '_build_runtime_candidate', lambda *a: None)
+    monkeypatch.setattr(d, '_require_current_runtime_candidate', lambda *a, **kw: output)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', lambda *a: {})
+    monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *a: None)
     scope = ['runtimeenv'] if runtime_only else []
-    assert d.server_lifecycle(['all',*scope,'all','publish','beta']) == 1
-    from cf.build_cinterforge.runtime import server_sdk
-    assert server_sdk.verified_stage(tmp_path/'ServerSDK')
-    assert calls == [(target, phase) for target in ('mac','linux') for phase in ('setup','build','stage','test','publish')] + [('win','setup')]
-    assert if_calls == [('mac', phase) for phase in ('setup','build','test','beta')]
+    assert d.server_lifecycle(['all', *scope, 'all', 'publish', 'beta']) == int(failure is not None)
+    expected = []
+    for target in ('mac', 'linux', 'win'):
+        expected.append((target, 'setup'))
+        if target == failure:
+            break
+        expected.extend((target, phase) for phase in ('build', 'stage', 'test'))
+    if failure is None:
+        expected.extend((target, 'publish') for target in ('mac', 'linux', 'win'))
+    else:
+        assert f'{failure} acquisition failed' in capsys.readouterr().out
+    assert calls == expected
+    if failure != 'mac':
+        assert server_sdk.verified_stage(tmp_path / 'ServerSDK')
 
 
 @pytest.mark.parametrize('system', ['linux', 'win'])
@@ -1531,17 +1632,23 @@ def test_foreign_lifecycle_has_only_target_if_hooks(tmp_path, monkeypatch, syste
     monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     calls = []
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {
+        'setup': lambda *a: None, 'endstone_inputs': lambda *a, **kw: None})
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
     def unexpected(*args, **kwargs):
         pytest.fail('Foreign lifecycle must not run shared IF production')
     for name in ('setup', 'build', 'stage', 'publish'):
         monkeypatch.setattr(ifp, name, unexpected)
     monkeypatch.setattr(ifp, 'setup_target_tools', lambda target, arch, report: calls.append(('tools', target, arch)))
+    monkeypatch.setattr(ifp, "require_browser_build_inputs", lambda: None)
     monkeypatch.setattr(ifp, 'seal', lambda archive, target, arch, *args: calls.append(('seal', target, arch)))
     monkeypatch.setattr(ifp, 'validate_environment', lambda manifest, target, arch: calls.append(('validate', target, arch)))
     monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None,None,None,{}))
     monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
     monkeypatch.setattr(d, '_run_if_producer', unexpected)
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
     monkeypatch.setattr(d, '_environment_bases', lambda target, log: calls.append('setup') or {})
     monkeypatch.setattr(d, '_provision_python_wheels', lambda *args, **kwargs: [])
     for phase in ('build', 'stage', 'test', 'publish'):
@@ -1550,7 +1657,10 @@ def test_foreign_lifecycle_has_only_target_if_hooks(tmp_path, monkeypatch, syste
             calls.append(phase)
         monkeypatch.setattr(d, '_' + phase + '_environments', scoped)
     monkeypatch.setattr(d, '_build_runtime_candidate', lambda *args: None)
-    monkeypatch.setattr(d, '_verify_runtime_candidate', lambda *args: (_ for _ in ()).throw(RuntimeError('independent Endstone candidate absent')))
+    output = tmp_path / ('CinterForgeRuntime-' + d.RUNTIME_VERSION + '.zip')
+    output.write_bytes(b'hosting fixture')
+    monkeypatch.setattr(d, '_require_current_runtime_candidate', lambda *a, **kw: output)
+    monkeypatch.setattr(d, '_verify_runtime_candidate', lambda *a: {})
     monkeypatch.setattr(d, '_publish_hosting_candidates', lambda *args: None)
     scope = ['runtimeenv'] if runtime_only else []
     assert d.server_lifecycle(['all', *scope, system, 'publish', 'beta']) == 0
@@ -1567,12 +1677,18 @@ def test_direct_all_targets_only_mac_runs_if(tmp_path, monkeypatch, phase):
     monkeypatch.setenv(glulxe.LICENSE_REVIEW_ENV, glulxe.LICENSE_REVIEW_TOKEN)
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     calls = []
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setattr(d, '_endstone_provider', lambda: {
+        'setup': lambda *a: None, 'endstone_inputs': lambda *a, **kw: None})
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
     monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+    monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
     monkeypatch.setattr(d, '_environment_bases', lambda *args: {})
     monkeypatch.setattr(d, '_provision_python_wheels', lambda *args, **kwargs: [])
     monkeypatch.setattr(d, '_run_if_producer', lambda p, target, *args: calls.append(('producer', p, target)))
     monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None, None, None, {}))
     monkeypatch.setattr(d, '_verify_environment_archive', lambda *args: {})
+    monkeypatch.setattr(ifp, "require_browser_build_inputs", lambda: None)
     monkeypatch.setattr(ifp, 'seal', lambda archive, system, arch, *args: calls.append(('seal', system, arch)))
     monkeypatch.setattr(ifp, 'setup_target_tools', lambda system, arch, *args: calls.append(('tools', system, arch)))
     monkeypatch.setattr(ifp, 'validate_environment', lambda manifest, system, arch: calls.append(('validate', system, arch)))
@@ -1596,13 +1712,62 @@ def test_direct_all_targets_only_mac_runs_if(tmp_path, monkeypatch, phase):
                      'publish': [('stage',), ('producer', 'beta', 'mac')]}[phase]
 
 
+def test_runtime_candidate_inputs_separate_source_and_builds(tmp_path, monkeypatch):
+    """Exercise the real SDK pack closure and JS linker with sibling Builds."""
+    import shutil
+    from cf.build_cinterforge.runtime import server_sdk
+
+    builds = tmp_path / 'Builds'
+    root = builds / 'Applications/CinterForgeServer'
+    assert not d._SERVER_ROOT.is_relative_to(builds)
+    monkeypatch.setattr(d, '_builds', lambda repo: builds)
+    server_sdk.main('build', root=root / 'ServerSDK')
+    server_sdk.main('stage', root=root / 'ServerSDK')
+    d._require_current_server_sdk(root, staged=True)
+
+    # The actual producer uses generated browser inputs, not the source copy.
+    original = d._SERVER_ROOT / 'cf/ifserver/resources/Code/Libs/ZMachine'
+    browser = builds / 'InteractiveFiction/Intermediates/BrowserSource/Code'
+    zmachine = browser / 'Libs/ZMachine'
+    shutil.copytree(original, zmachine)
+    monkeypatch.setenv('CINTERFORGE_IF_BROWSER_CODE_ROOT', str(browser))
+    package = tmp_path / 'package'
+    deploy = tmp_path / 'deploy'
+    package.mkdir()
+    deploy.mkdir()
+    built, provider, bds = d._runtime_candidate_inputs(root, package, deploy, materialize=True)
+    checked, _, _ = d._runtime_candidate_inputs(root, root, root)
+    assert checked == built
+    for name in ('ServerSDK/Bedrock/Display/provider.py', 'ServerSDK/Bedrock/CinterForgeBedrockAccess.py',
+                 'cf/runtime/cinterforge_runtime.py'):
+        assert built['ServerSource/' + name] == d._runtime_digest(d._SERVER_ROOT / name)
+    assert built['ZMachine/dist/core/ZMachine.js'] == d._runtime_digest(zmachine / 'dist/core/ZMachine.js')
+    assert built['ZMachine/LICENSE'] == d._runtime_digest(zmachine / 'LICENSE')
+    assert built['Essentials/bedrock_status_bridge/manifest.json'] == d._runtime_digest(deploy / 'bedrock_status_bridge/manifest.json')
+    assert (deploy / 'host-runtime/zmachine.js').is_file()
+    assert all(not Path(key).is_absolute() for key in built)
+
+    # A different generated-browser root with identical bytes is equivalent.
+    relocated = tmp_path / 'RelocatedBrowser/Code'
+    shutil.copytree(browser, relocated)
+    monkeypatch.setenv('CINTERFORGE_IF_BROWSER_CODE_ROOT', str(relocated))
+    moved, _, _ = d._runtime_candidate_inputs(root, root, root)
+    assert moved == built
+    changed = relocated / 'Libs/ZMachine/dist/core/ZMachine.js'
+    with changed.open('a', encoding='utf-8') as handle:
+        handle.write('\n// changed input\n')
+    updated, _, _ = d._runtime_candidate_inputs(root, root, root)
+    assert updated['ZMachine/dist/core/ZMachine.js'] != built['ZMachine/dist/core/ZMachine.js']
+    assert updated != built
+
+
 def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, monkeypatch):
     import sys, types, io
     from zipfile import ZipFile
     terminal=tmp_path/'CinterForgeTerminal'
     launcher=d._SERVER_ROOT/'ServerSDK/Bedrock/Display/launch.py'; assert launcher.is_file()
-    root=tmp_path/'Builds/CinterForgeServer'; root.mkdir(parents=True)
-    provider=tmp_path/'Builds/CinterForgeServer/Dependencies/BedrockDisplay/linux'; provider.mkdir(parents=True)
+    root=tmp_path/'Builds/Applications/CinterForgeServer'; root.mkdir(parents=True)
+    provider=tmp_path/'Builds/Applications/CinterForgeServer/Dependencies/BedrockDisplay/linux'; provider.mkdir(parents=True)
     names=['endstone_mediaplayer.so','python/bin/python3','site/endstone.py']
     for name in names:
         p=provider/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(name.encode()); p.chmod(0o755)
@@ -1846,8 +2011,10 @@ def test_windows_cairo_setup_reuses_verified_msys2_package_catalog(tmp_path, mon
     terminal = d._SERVER_ROOT.parent / 'CinterForgeTerminal'
     monkeypatch.syspath_prepend(str(terminal))
     from host.windows import windows_msys2_cross as msys
-    builds = tmp_path / 'Builds'; shared = builds / 'Toolchains/Windows/Downloads/UCRT64'; shared.mkdir(parents=True)
-    work = builds / 'CinterForgeServer/Intermediates/Environments/win/x64'; work.mkdir(parents=True)
+    builds = tmp_path / 'Builds'; native = tmp_path / 'CinterForge'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    shared = native / 'Toolchains/Windows/Downloads/UCRT64'; shared.mkdir(parents=True)
+    work = builds / 'Applications/CinterForgeServer/Intermediates/Environments/win/x64'; work.mkdir(parents=True)
     package_names = [d._WINDOWS_CAIRO_PACKAGE, 'mingw-w64-ucrt-x86_64-pixman']
     def add(archive, name, payload):
         info = tarfile.TarInfo(name); info.size = len(payload); info.mode = 0o644
@@ -2439,6 +2606,16 @@ def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(
     source = work / 'story.ni'
     source.write_text('"CraftMaster University" by CinterForge\n\nThe Front Gate is a room.\n')
     calls = []
+    from cf.build_cinterforge.interactiveFiction import build_if_inform_toolchain as inform
+    standalone = p/'iftoolchain/Tools/Inform/linux-x64/inform6'
+    monkeypatch.setattr(inform, 'require_standalone_inform6', lambda tools, system: standalone)
+    def compile_standalone(source_path, output):
+        assert source_path == work/'standalone.inf' and 'Include "Parser";' in source_path.read_text()
+        assert output == work/'standalone.z8'
+        assert __import__('os').environ['CINTERFORGE_INFORM6'] == str(standalone)
+        calls.append('standalone')
+        output.write_bytes(b'\x00'*60 + b'6.44')
+    monkeypatch.setattr(update_data, 'compile_inform6', compile_standalone)
     def compile_story(root, source_path, output, *, release=False):
         assert root == work and source_path == source and release
         calls.append('compile')
@@ -2462,12 +2639,12 @@ def test_foreign_craftu_smoke_compiles_release_and_requires_real_command_result(
         return {'GlulxeHeadless': Machine}
     monkeypatch.setattr(d.runpy, 'run_path', load_host)
     monkeypatch.setattr(sys, 'path', sys.path[:])
-    for name in ('CINTERFORGE_IF_TOOLCHAIN_ROOT','CINTERFORGE_STORAGE_ROOT','CINTERFORGE_IF_RUNTIME_ROOT','CINTERFORGE_INFORM_HOME','CINTERFORGE_IF_BROWSER_CODE_ROOT','CINTERFORGE_INFORM7_COMPILE','CINTERFORGE_INF7','CINTERFORGE_IF_TOOL_BIN'):
+    for name in ('CINTERFORGE_IF_TOOLCHAIN_ROOT','CINTERFORGE_STORAGE_ROOT','CINTERFORGE_IF_RUNTIME_ROOT','CINTERFORGE_INFORM_HOME','CINTERFORGE_IF_BROWSER_CODE_ROOT','CINTERFORGE_INFORM7_COMPILE','CINTERFORGE_INF7','CINTERFORGE_IF_TOOL_BIN','CINTERFORGE_INFORM6'):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv(name, 'fixture')
     compile(inspect.getsource(d._foreign_if_smoke), '<target smoke>', 'exec')
     d._foreign_if_smoke(str(p))
-    assert calls == ['compile', 'validate', 'start', 'north', 'close']
+    assert calls == ['standalone', 'compile', 'validate', 'start', 'north', 'close']
     monkeypatch.setattr(Machine, 'submit', lambda self, command: dict(ready=True, finished=False, output='Front Gate'))
     with pytest.raises(RuntimeError, match='did not reach Moat Bridge'):
         d._foreign_if_smoke(str(p))
@@ -2549,7 +2726,8 @@ print('native fixture probe passed', flush=True)
 
 
 @pytest.mark.parametrize('change', ['none', 'source', 'archive', 'producer', 'missing', 'malformed', 'legacy'])
-def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize('previous', ['685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71', '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d'])
+def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path, monkeypatch, change, previous):
     import io
     import sys
     import types
@@ -2557,6 +2735,7 @@ def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path
     from contextlib import contextmanager
     from cf.build_cinterforge.interactiveFiction import lifecycle as ifp
     system, arch = 'linux', 'x64'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
     source = d._craftu_source(tmp_path)
     source.parent.mkdir(parents=True)
     source.write_text('CraftU fixture')
@@ -2567,7 +2746,6 @@ def test_incremental_environment_acceptance_skips_only_current_profiles(tmp_path
     monkeypatch.setattr(ifp, 'validate_environment', lambda *args: None)
     data = {'inputs': {'platform': system, 'arch': arch}, 'wheels': {p: {} for p in d._ENVIRONMENT_PROFILES}}
     exe = tmp_path / 'exe'; exe.write_bytes(b'fixture'); exe.chmod(0o755)
-    previous = '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71'
     receipts = {}
     for profile in d._ENVIRONMENT_PROFILES:
         built = d._environment_archive(tmp_path, system, arch, profile)
@@ -2638,7 +2816,10 @@ def test_endstone_development_artifact_pin(tmp_path, monkeypatch):
     monkeypatch.setattr(d, '_endstone_provider', lambda: provider)
     prefix = provider['ENDSTONE_OBJECT_PREFIX']
     builds = tmp_path / 'producer' / 'Builds'
-    root = builds / prefix
+    local = provider['ENDSTONE_LOCAL_DIRECTORY']
+    assert local == 'Applications/CinterForgeCraftMaster/Endstone'
+    assert prefix == 'CinterForgeCraftMaster/Endstone'
+    root = builds / local
     root.mkdir(parents=True)
     for target, pin in list(settings['PINS'].items()):
         platform = pin[0]
@@ -2675,9 +2856,9 @@ def test_endstone_development_artifact_pin(tmp_path, monkeypatch):
     for target, pin in settings['PINS'].items():
         output = tmp_path / target
         output.mkdir()
-        assert provider['acquire_endstone'](consumer / prefix, target, output) == pin[1]
+        assert provider['acquire_endstone'](consumer / local, target, output) == pin[1]
         name = f"endstone-{settings['ENDSTONE']}-cp311-cp311-{pin[0]}.whl"
-        assert (output / name).read_bytes() == (consumer / prefix / name).read_bytes()
+        assert (output / name).read_bytes() == (consumer / local / name).read_bytes()
     d._publish_endstone_wheels(r2, {}, inputs, lambda msg: None, public=True)
     assert len(uploads) == 2
     pulled[0][0].write_bytes(b'corrupt wheel')
@@ -2688,3 +2869,186 @@ def test_endstone_development_artifact_pin(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
         provider['endstone_inputs'](consumer, pull=True)
     assert not pulled[0][0].exists()
+
+
+@pytest.mark.parametrize('compile_fails', [False, True])
+def test_linuxkit_guest_probe_uses_disposable_builds_intermediates(tmp_path, monkeypatch, compile_fails):
+    import struct
+    import subprocess
+    from ServerSDK.Bedrock.Hosting.LinuxKit import guest_inputs
+
+    builds = tmp_path / 'Builds'
+    destination = builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64/GuestRuntime'
+    loader = destination / 'glibc-x86_64/ld-linux-x86-64.so.2'
+    loader.parent.mkdir(parents=True)
+
+    def write_elf(path, machine):
+        header = bytearray(20)
+        header[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<H', header, 18, machine)
+        path.write_bytes(header)
+
+    write_elf(loader, 62)
+    staged = []
+
+    def fake_run(command, **kwargs):
+        assert command[:3] == ['docker', 'run', '--rm']
+        mount = next(arg for arg in command if arg.endswith(',dst=/source,readonly'))
+        scratch = Path(mount.removeprefix('type=bind,src=').removesuffix(',dst=/source,readonly'))
+        assert scratch.parent == builds / 'Applications/CinterForgeServer/Intermediates'
+        assert not scratch.name.startswith('.')
+        assert (scratch / guest_inputs.PROBE_SOURCE.name).read_bytes() == guest_inputs.PROBE_SOURCE.read_bytes()
+        assert not (builds / 'CinterForgeServer').exists()
+        staged.append(scratch)
+        if compile_fails:
+            raise subprocess.CalledProcessError(1, command)
+        write_elf(destination / 'cinter-nethernet-probe', 183)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(guest_inputs, '_run', fake_run)
+    if compile_fails:
+        with pytest.raises(subprocess.CalledProcessError):
+            guest_inputs.provision_guest_runtime(destination, 'docker', {})
+    else:
+        guest_inputs.provision_guest_runtime(destination, 'docker', {})
+        # A verified probe is reused without staging or running a compiler.
+        guest_inputs.provision_guest_runtime(destination, 'docker', {})
+    assert len(staged) == 1
+    assert not staged[0].exists()
+    assert not (builds / 'CinterForgeServer').exists()
+    assert not list((builds / 'Applications/CinterForgeServer/Intermediates').iterdir())
+
+
+@pytest.mark.parametrize('glib_notice', ['installed', 'source'])
+def test_mac_graphviz_collector_relocates_plugins_and_probes(tmp_path, monkeypatch, glib_notice):
+    import json
+    import subprocess
+    cellar = tmp_path / 'Cellar'
+    keg = cellar / 'graphviz/15.1.1'
+    dot = keg / 'bin/dot'
+    neato = keg / 'bin/neato'
+    lib = keg / 'lib/libgvc.6.dylib'
+    plugin = keg / 'lib/graphviz/libgvplugin_core.6.dylib'
+    for path in (dot, neato, lib, plugin):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(path.name)
+    (keg / 'LICENSE').write_text('fixture notice')
+    glib = cellar / 'glib/2.90.1/lib/libglib-2.0.0.dylib'
+    glib.parent.mkdir(parents=True)
+    glib.write_text('fixture glib')
+    glib_keg = glib.parent.parent
+    notice = 'LICENSES/LGPL-2.1-or-later.txt'
+    content = b'fixture LGPL text'
+    downloads = []
+    if glib_notice == 'installed':
+        (glib_keg / 'LICENSES').mkdir()
+        (glib_keg / notice).write_bytes(content)
+        (glib_keg / 'COPYING').symlink_to(notice)
+        monkeypatch.setattr(d.urllib.request, 'urlretrieve', lambda *a: pytest.fail('No download for installed notices'))
+    else:
+        archive, url = _glib_notice_fixture(tmp_path, glib_keg, {notice: content, 'LICENSES/MIT.txt': b'fixture MIT text'})
+        (glib_keg / 'COPYING').symlink_to(notice)
+        def retrieve(actual_url, destination):
+            assert actual_url == url
+            downloads.append(actual_url)
+            d.shutil.copy2(archive, destination)
+        monkeypatch.setattr(d.urllib.request, 'urlretrieve', retrieve)
+    brew = tmp_path / 'brew'; brew.touch()
+    monkeypatch.setattr(d.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(d.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(d.shutil, 'which', lambda name: str(brew))
+    def output(args, **kwargs):
+        if args[0] == str(brew):
+            return str(cellar if args[1] == '--cellar' else keg)
+        assert args[:2] == ('/usr/bin/lipo', '-archs')
+        return 'arm64'
+    monkeypatch.setattr(d.subprocess, 'check_output', output)
+    monkeypatch.setattr(d, '_mac_cairo_runpaths', lambda *a: ())
+    monkeypatch.setattr(d, '_mac_macho_load_commands', lambda *a, **kw: {'rpaths': []})
+    original = {dot: [str(lib)], neato: [str(lib)], plugin: [str(lib)],
+                lib: [str(glib)], glib: ['/usr/lib/libSystem.B.dylib']}
+    relocated = {}; probes = []
+    def run(args, **kwargs):
+        if args[0] == '/usr/bin/install_name_tool':
+            relocated[Path(args[-1])] = [args[i+2] for i, value in enumerate(args) if value == '-change']
+        elif Path(args[0]).name in ('dot', 'neato'):
+            probes.append((Path(args[0]).name, args[1]))
+            assert kwargs['env']['GVBINDIR'] == str(destination / 'lib/graphviz')
+            if args[1] == '-c':
+                (destination / 'lib/graphviz/config6').write_text('fixture plugin config')
+            else:
+                data = {'-Tsvg': b'<svg/>', '-Tplain': b'graph 1 1 1', '-Tpng': b'\x89PNG\r\n\x1a\n'}[args[1]]
+                return subprocess.CompletedProcess(args, 0, data, b'')
+    monkeypatch.setattr(d.subprocess, 'run', run)
+    monkeypatch.setattr(d, '_mac_cairo_dependencies', lambda path, **kw: original[path] if path in original else relocated[path])
+    destination = tmp_path / 'Tools'
+    d._collect_mac_cairo(destination, graphviz=True)
+    assert relocated[destination / 'bin/dot'] == ['@loader_path/../lib/' + lib.name]
+    assert relocated[destination / 'lib/graphviz' / plugin.name] == ['@loader_path/../' + lib.name]
+    assert probes == [('dot', '-c'), ('dot', '-Tsvg'), ('dot', '-Tplain'), ('dot', '-Tpng'), ('neato', '-Tsvg')]
+    receipt = json.loads((destination / 'receipt.json').read_text())
+    assert receipt['schema'] == 'cinterforge.mac-graphviz.v1'
+    assert receipt['files']['lib/graphviz/config6'] == d._runtime_digest(destination / 'lib/graphviz/config6')
+    assert 'licenses/graphviz/15.1.1/LICENSE' in receipt['files']
+    license_path = 'licenses/glib/2.90.1/' + notice
+    assert (destination / license_path).read_bytes() == content
+    assert receipt['files'][license_path] == hashlib.sha256(content).hexdigest()
+    assert len(downloads) == (1 if glib_notice == 'source' else 0)
+    if glib_notice == 'source':
+        provenance = 'licenses/glib/2.90.1/source.json'
+        assert provenance in receipt['files']
+        assert 'licenses/glib/2.90.1/LICENSES/MIT.txt' in receipt['files']
+        assert json.loads((destination / provenance).read_text())['url'] == url
+
+
+def _glib_notice_fixture(tmp_path, keg, notices):
+    import io
+    source = tmp_path / 'glib-2.90.1.tar.xz'
+    with tarfile.open(source, 'w:xz') as archive:
+        for name, content in notices.items():
+            member = tarfile.TarInfo('glib-2.90.1/' + name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+        copying = tarfile.TarInfo('glib-2.90.1/COPYING')
+        copying.type = tarfile.SYMTYPE
+        copying.linkname = 'LICENSES/LGPL-2.1-or-later.txt'
+        archive.addfile(copying)
+    recipe = keg / '.brew/glib.rb'
+    recipe.parent.mkdir(parents=True, exist_ok=True)
+    url = 'https://download.gnome.org/sources/glib/2.90/glib-2.90.1.tar.xz'
+    recipe.write_text(f'class Glib < Formula\n  url "{url}"\n  sha256 "{d._runtime_digest(source)}"\nend\n')
+    return source, url
+
+
+@pytest.mark.parametrize('failure', ['hash', 'wrong-version', 'missing-primary', 'empty-primary', 'missing-recipe'])
+def test_mac_graphviz_glib_notice_acquisition_fails_closed(tmp_path, monkeypatch, failure):
+    keg = tmp_path / 'Cellar/glib/2.90.1'
+    primary = 'LICENSES/LGPL-2.1-or-later.txt'
+    notices = {'LICENSES/MIT.txt': b'fixture MIT'}
+    if failure != 'missing-primary':
+        notices[primary] = b'' if failure == 'empty-primary' else b'fixture LGPL'
+    source, url = _glib_notice_fixture(tmp_path, keg, notices)
+    recipe = keg / '.brew/glib.rb'
+    if failure == 'hash':
+        source.write_bytes(b'corrupted archive')
+    elif failure == 'wrong-version':
+        recipe.write_text(recipe.read_text().replace('2.90.1', '2.90.2'))
+    elif failure == 'missing-recipe':
+        recipe.unlink()
+    calls = []
+    def retrieve(actual_url, destination):
+        assert actual_url == url
+        calls.append(actual_url)
+        d.shutil.copy2(source, destination)
+    monkeypatch.setattr(d.urllib.request, 'urlretrieve', retrieve)
+    target = tmp_path / 'licenses/glib/2.90.1'
+    with pytest.raises(RuntimeError, match={
+        'hash': 'SHA-256 mismatch', 'wrong-version': 'URL/SHA-256 mismatch',
+        'missing-primary': 'Missing GLib release license', 'empty-primary': 'unsafe GLib notice',
+        'missing-recipe': 'formula provenance',
+    }[failure]):
+        d._acquire_mac_glib_source_notices(keg, target)
+    assert not target.exists()
+    assert not list(target.parent.glob('glib-notices-*'))
+    assert len(calls) == (0 if failure in ('wrong-version', 'missing-recipe') else 1)
+

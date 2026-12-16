@@ -42,9 +42,8 @@ def engine_root(repo_root: Path) -> Path:
     return starter_pack_root(repo_root) / "Runtime" / "Engine"
 
 def projects_root(repo_root: Path) -> Path:
-    from cf.ifserver.data.project_paths import configured_build_project, configured_projects_root
-    selected = configured_build_project()
-    return selected.parent if selected is not None else (configured_projects_root() or if_root(repo_root) / "Projects")
+    from cf.ifserver.data.project_paths import story_root
+    return story_root()
 
 def story_play_root(repo_root: Path, story_id: str) -> Path:
     """Return the built, runnable Pack owned by one STORY project."""

@@ -27,6 +27,8 @@ NetherNet probe. Stage is read-only; Test starts only the completed runtime for 
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+import runpy
+
 import argparse
 import hashlib
 import shutil
@@ -34,6 +36,10 @@ import tempfile
 import json
 import os
 from pathlib import Path
+
+# Resolve from the SDK itself, including standalone producer invocations.
+application_root = runpy.run_path(str(Path(__file__).resolve().parents[3] /
+                                      'Common/Hosting/application_paths.py'))['application_root']
 import platform
 import subprocess
 import sys
@@ -56,7 +62,7 @@ def _call(*arguments: str) -> None:
 
 
 def _linuxkit() -> Path:
-    return BUILDS / 'CreativeSuite/CFOS/LinuxKit'  # Existing shared stage, no migration of user VM state.
+    return BUILDS / 'Applications/CreativeSuite/CFOS/LinuxKit'  # Existing shared stage, no migration of user VM state.
 
 
 def managed_setup_docker() -> tuple[str, dict[str, str]]:
@@ -89,7 +95,7 @@ def prepare_guest() -> Path:
     from .build_linux import verify_shared_bootstrap
     verify_shared_bootstrap(REPO, require_launcher=False)
     origin = _linuxkit()
-    output = BUILDS / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+    output = BUILDS / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
     names = ('cinter-bds-kernel', 'cinter-bds-initrd.img',
              'cinter-bds-cmdline', 'built-source-fingerprint.txt')
     source_hash = {}
@@ -216,7 +222,7 @@ def verify_guest(*, output=None) -> Path:
     from .build_linux import verify_shared_bootstrap
     verify_shared_bootstrap(REPO, require_launcher=False)
     source = _linuxkit()
-    output = Path(output) if output is not None else BUILDS / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+    output = Path(output) if output is not None else BUILDS / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
     for path in (output, *output.parents):
         if path.is_symlink():
             raise RuntimeError('Linked LinuxKit guest path: ' + str(path))
@@ -282,7 +288,7 @@ def setup_hosting():
         pass
     # The shared native toolchain is under Builds/Toolchains, not Terminal.
     # Kernel compilation may require the existing managed LinuxKit CLI.
-    tools = BUILDS / 'Toolchains/mac'
+    tools = application_root() / 'Toolchains/mac'
     old = os.environ.copy()
     try:
         os.environ['PATH'] = os.pathsep.join([str(tools/'linuxkit/bin'), str(tools/'env/bin'), old.get('PATH','')])

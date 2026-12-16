@@ -233,11 +233,13 @@ def run_process(
     for key, value in platform_process_kwargs(hide_window=hide_window).items():
         merged.setdefault(key, value)
     command = [str(value) for value in argv]
-    # Inform 10.1.2's Linux headless translator must not run the optional
-    # IDE extension documentation census. Keep actual compilation and the
-    # project index enabled; leave other tools and platforms unchanged.
-    if (sys.platform.startswith("linux") and command
-            and Path(command[0]).name == "inform7"
+    # Inform 10.1.2's Linux and Windows headless translators must not run
+    # the optional IDE extension documentation census. Keep compilation and
+    # the project index enabled; leave the working macOS invocation unchanged.
+    translator = ("inform7.exe" if sys.platform == "win32" else
+                  "inform7" if sys.platform.startswith("linux") else None)
+    if (translator is not None and command
+            and Path(command[0]).name.casefold() == translator
             and "-internal" in command and "-project" in command
             and any(flag in command for flag in ("-format=Inform6/16", "-format=Inform6/32"))
             and "-no-census-update" not in command):

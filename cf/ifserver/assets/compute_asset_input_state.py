@@ -126,8 +126,8 @@ def compute(repo_root: Path) -> dict[str, object]:
     fixed_inputs = [
         builds_root(repo_root) / 'Registry' / 'RegistryManifest.json',
         builds_root(repo_root) / 'Registry' / 'Upload' / 'RegistryManifest.json',
-        builds_root(repo_root) / 'DLC' / 'Models' / 'cinterforge_dlcs.json',
-        builds_root(repo_root) / 'DLC' / 'PlugIns' / 'generative_models.json',
+        builds_root(repo_root) / 'Packs' / 'Built' / 'cinterforge_dlcs.json',
+        builds_root(repo_root) / 'PlugIns' / 'generative_models.json',
         repo_root / 'CinterForgeWebApp' / 'data' / 'generative_models.json',
         repo_root.parent / 'HopePlugins' / 'Templates' / 'Cinter Assistant' / 'PluginCode' / 'INSTALL-Mod.install.json',
         script_root / 'input' / 'Creative Suite.csv',

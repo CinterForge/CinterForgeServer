@@ -415,6 +415,7 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
     temp=_unique_sibling(scratch,'story-build' if target else 'build')
     if not products.is_dir(): raise RuntimeError(f'Staged IF products missing: {products}')
     stories=[]
+    _progress(f"Reading story catalog: {staging}")
     rows=_effective_registry(repo,staging)
     rows_by_id = {str(row.get('story_id') or ''): row for row in rows}
 
@@ -440,13 +441,16 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
         # launcher Project must have a build catalog row before publishing the
         # complete collection.
         from cf.ifserver.data.project_catalog import generate_projects_manifest, sync_authored_thumbnails
-        sync_authored_thumbnails()
+        _progress("Checking authored Agatha thumbnail locations")
+        refreshed_thumbnails = sync_authored_thumbnails()
+        _progress(f"Thumbnail sync complete: {len(refreshed_thumbnails)} refreshed")
 
         # The Editor launcher contains both runnable Story projects and authored
         # Series/metaprojects.  Series belong in the launcher, but they deliberately
         # have no standalone runtime/Play closure and therefore must not be required
         # to have a generated story-catalog row here.  Project metadata, rather than
         # the presence or absence of a runtime, makes that distinction.
+        _progress("Reading installed Project launcher catalog")
         project_catalog = generate_projects_manifest(
             mode='editor',
             publish=False,
@@ -463,6 +467,7 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
         if missing_catalog_rows:
             raise RuntimeError(f'Runnable launcher projects are missing build catalog rows: {missing_catalog_rows}')
         rows = [rows_by_id[story_id] for story_id in sorted(runnable_launcher_ids, key=str.casefold)]
+    _progress(f"Preparing {len(rows)} Story Pack(s)")
     # The Starter Pack is the generic editor-capable IFPlayer application template.
     # Story Packs below are Player-only closures.  Keep these products distinct.
     ifp=if_browser_code_root(repo)/'IFPlayer'

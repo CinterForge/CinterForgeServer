@@ -9,7 +9,7 @@ from pathlib import Path
 _CINTER_SERVER_ROOT = Path(__file__).resolve().parents[3]
 if str(_CINTER_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_CINTER_SERVER_ROOT))
-from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeSteamAppInstallRootPath
+from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeApplicationRootPath
 # Artwork-extension discovery belongs to CFOS, not the retired Server Creative Suite tree.
 # Load its optional source module directly without importing CFOS build side effects.
 def _converter_artwork_extensions():
@@ -57,7 +57,7 @@ _NON_REFLECTED_IF_CHILDREN = frozenset({
 _REGISTRY_IMAGE_PREFIX = ("registry", "ucreg", "rawimages")
 _REGISTRY_ZIPS_PREFIX = ("registry", "output", "zips")
 _REGISTRY_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif"})
-_MODEL_PACKAGES_PREFIX = ("models", "packages")
+_MODEL_PACKAGES_PREFIX = ("packs", "built", "packages")
 _MODEL_PRIVATE_FILENAMES = frozenset({
     "credentials.json", "config.json", "secret.json", "secrets.json",
     "private_key.json", "passwords.json", "cinterforge_production.csv",
@@ -110,7 +110,15 @@ def is_reflected_builds_path(relative: str) -> bool:
     # Update Artwork consumes complete model packages, including binary weights
     # and package metadata. No other Models trees join the static CDN inventory.
     if names[0] == "models":
-        return len(names) == 1 or (len(names) >= 2 and names[1] == "packages")
+        return False  # retired developer path
+    if names[:2] == ("packs", "built"):
+        return (len(names) <= 2 or names[:3] == _MODEL_PACKAGES_PREFIX or
+                (names[2].startswith("pack-") and
+                 (len(names) == 3 or names[3] == "cards")))
+    if names[0] == "applications":
+        # Owner lifecycle artifacts are published by the owner, never by a
+        # generic scan of complete build environments or test installations.
+        return False
     # Curated source Artwork belongs INSIDE Inspection/Sources/Artwork. The
     # separate CinterForgeArtwork library belongs to Kevin and is development
     # CDN-only. There is no top-level CreativeSuite/Artwork publication tree.
@@ -155,9 +163,9 @@ def is_reflected_builds_file(relative: str) -> bool:
         return (len(names) == 3 and names[2] == "manifest.json") or (
             len(names) >= 4 and Path(relative).suffix.casefold().lstrip(".")
             in _converter_artwork_extensions()[0])
-    if names[:2] == _MODEL_PACKAGES_PREFIX:
+    if names[:3] == _MODEL_PACKAGES_PREFIX:
         filename = names[-1]
-        return (len(names) > 2 and filename not in _MODEL_PRIVATE_FILENAMES
+        return (len(names) > 3 and filename not in _MODEL_PRIVATE_FILENAMES
                 and Path(filename).suffix.casefold() not in _MODEL_PRIVATE_SUFFIXES)
     if names[:2] == ("creativesuite", "unforkedinstallers"):
         # Direct originals only; no sidecars, scripts, nested output or logs.
@@ -187,7 +195,7 @@ def _sync_source(builds: Path, relative: str, steam_install: Path | None) -> tup
 
 
 def _steam_if_root() -> Path | None:
-    installed = cinterforgeSteamAppInstallRootPath()
+    installed = cinterforgeApplicationRootPath()
     return (installed / "InteractiveFiction") if installed and (installed / "InteractiveFiction").is_dir() else None
 
 
@@ -288,7 +296,7 @@ def is_development_only_builds_path(relative: str) -> bool:
     """Hard boundary applied even to stale catalogs and broad release CSVs."""
     names = tuple(p.casefold() for p in relative.replace("\\", "/").split("/"))
     return bool(names) and (names[0] in _DEV_ONLY_ROOTS or
-        names[:2] == _MODEL_PACKAGES_PREFIX or
+        names[:3] == _MODEL_PACKAGES_PREFIX or
         names[0] in {"tools", "examples"} or
         (names[0] == "usd" and not (len(names) >= 2 and names[1] == "usdz")) or
         names[:2] in {( "creativesuite", "cinterforgeartwork"),
@@ -331,6 +339,8 @@ def classify_builds_path(relative: str, *, production_paths: set[str] | None = N
     if not parts or any(part in (".", "..") for part in parts):
         raise ValueError(f"Invalid Builds path: {relative!r}")
     first = parts[0]
+    if first.casefold() == "applications" or (tuple(x.casefold() for x in parts[:2]) == ("packs", "built") and not is_reflected_builds_file(relative)):
+        return {"classification": "local", "kind": "generated", "object_key": None}
     if (any(part.startswith(".") for part in parts)
         or Path(relative).name.casefold() in (
             "cinterforge_production.csv", "config.json", "credentials.json",
@@ -347,7 +357,7 @@ def classify_builds_path(relative: str, *, production_paths: set[str] | None = N
         if not is_reflected_builds_file(relative):
             return {'classification': 'local', 'kind': 'generated', 'object_key': None}
         return {'classification': 'development', 'kind': 'companion-input', 'object_key': relative}
-    if tuple(part.casefold() for part in parts[:2]) == _MODEL_PACKAGES_PREFIX:
+    if tuple(part.casefold() for part in parts[:3]) == _MODEL_PACKAGES_PREFIX:
         if not is_reflected_builds_file(relative):
             return {"classification": "local", "kind": "generated", "object_key": None}
         return {"classification": "development", "kind": "model-package", "object_key": relative}
@@ -435,7 +445,7 @@ def classify_builds_path(relative: str, *, production_paths: set[str] | None = N
         return {"classification": "development", "kind": "usd-source", "object_key": relative}
     if first.casefold() == "usd" and len(parts) >= 3 and parts[1].casefold() == "usdz":
         return {"classification": "development", "kind": "usd-asset", "object_key": relative}
-    if first == "SteamPipe" and parts[:2] != ("SteamPipe", "Packs"):
+    if first == "Steam":
         return {"classification": "local", "kind": "generated", "object_key": None}
     if first == "Intermediates" and parts[:3] != ("Intermediates", "Packs", "PackMasters"):
         return {"classification": "local", "kind": "generated", "object_key": None}
@@ -444,11 +454,11 @@ def classify_builds_path(relative: str, *, production_paths: set[str] | None = N
         # like other published assets. This keeps Debug, bundle and CDN paths
         # consistent without a second flattened publishing layout.
         kind, key = "website", relative
-    elif len(parts) >= 4 and first == "Models" and parts[2] == "Cards" and _SAFE_ID.fullmatch(parts[1]):
+    elif len(parts) >= 5 and parts[:2] == ("Packs", "Built") and parts[3] == "Cards" and _SAFE_ID.fullmatch(parts[2]):
         kind, key = "pack-card", relative
     elif len(parts) >= 3 and parts[:2] == ("Templates", "Output"):
         kind, key = "template", relative
-    elif len(parts) >= 3 and parts[:2] == ("SteamPipe", "Packs"):
+    elif len(parts) == 3 and parts[:2] == ("Packs", "Staged"):
         kind, key = "pack-install-card", relative
     elif len(parts) >= 4 and parts[:3] == ("Intermediates", "Packs", "PackMasters"):
         kind, key = "pack-master", relative
@@ -557,7 +567,7 @@ def generate_builds_catalog(repo: Path, *, builds: Path | None = None,
         raise FileNotFoundError(f"Generate the Builds inventory first: {report}")
     records: list[dict] = []
     counts: dict[str, int] = {"production": 0, "development": 0, "internal": 0, "local": 0}
-    steam_install = cinterforgeSteamAppInstallRootPath()
+    steam_install = cinterforgeApplicationRootPath()
     with report.open(encoding="utf-8") as lines:
       for line in lines:
           if not line.startswith("file\t"):

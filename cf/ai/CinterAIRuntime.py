@@ -222,7 +222,7 @@ def _resolve_installed_onnx_relative(relative_path: str) -> str:
 
 
 def _relative_model_path_from_absolute(path_value: str) -> str:
-    """Return a DLC/Models-relative path for a discovered installed model folder."""
+    """Return a Models-relative path for a discovered installed model folder."""
     try:
         root = Path(cinterforgeDLCInstallPath()).resolve()
         path = Path(path_value).resolve()

@@ -84,14 +84,14 @@ def _sha256_file(path: Path) -> str:
 
 def _pack_payload_authority_marker_path(repo_root: Path) -> Path:
     """Marker written by generate_build_assets after local Pack payload staging."""
-    return builds_root(repo_root) / "Models" / ".pack_payload_cards_local_authoritative.json"
+    return builds_root(repo_root) / "Packs" / "Built" / "PackPayloadCards.json"
 
 
 def _pack_payload_sync_blocked(repo_root: Path, action: str) -> bool:
     """Return true when Pack payload Cloudflare sync must not run.
 
     The local-authoritative marker is written after app-finalize generates the
-    current Pack payload cards into Builds/Models.  That marker must stop
+    current Pack payload cards into Builds/Packs/Built.  That marker must stop
     setup/download from overwriting freshly-generated local cards with an older
     Cloudflare copy, but it must not block an explicit publish.  Publishing is
     how the freshly-generated Pack payload cards become the Cloudflare source
@@ -907,7 +907,7 @@ def _pack_payload_provider() -> str:
 
 def _pack_payload_prefix() -> str:
     # Keep Pack DLC payload cards in their own remote prefix.  They install into
-    # Builds/Models locally, but they are not the large model files managed by
+    # Builds/Packs/Built locally, but they are not the large model files managed by
     # the DLC download/bake pipeline, so never mirror the whole Models tree.
     return os.environ.get(
         "CINTERFORGE_PACK_MODEL_PAYLOADS_CLOUDFLARE_PREFIX",
@@ -929,7 +929,7 @@ def _pack_payload_cards(models_root: Path) -> list[Path]:
 
 
 def _stage_pack_payload_cards_for_sync(repo_root: Path, staging_root: Path) -> int:
-    models_root = builds_root(repo_root) / "Models"
+    models_root = builds_root(repo_root) / "Packs" / "Built"
     cards = _pack_payload_cards(models_root)
     for card in cards:
         rel = card.relative_to(models_root)
@@ -940,7 +940,7 @@ def _stage_pack_payload_cards_for_sync(repo_root: Path, staging_root: Path) -> i
 
 
 def _overlay_pack_payload_cards_from_sync(repo_root: Path, staging_root: Path) -> int:
-    models_root = builds_root(repo_root) / "Models"
+    models_root = builds_root(repo_root) / "Packs" / "Built"
     if not staging_root.is_dir():
         return 0
     count = 0
@@ -951,18 +951,18 @@ def _overlay_pack_payload_cards_from_sync(repo_root: Path, staging_root: Path) -
         target = models_root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and target.stat().st_size == card.stat().st_size and _sha256_file(target) == _sha256_file(card):
-            log(f"Pack payload card already current: Builds/Models/{rel.as_posix()}")
+            log(f"Pack payload card already current: Builds/Packs/Built/{rel.as_posix()}")
         else:
             shutil.copy2(card, target)
-            log(f"Installed Pack payload card: Builds/Models/{rel.as_posix()}")
+            log(f"Installed Pack payload card: Builds/Packs/Built/{rel.as_posix()}")
         count += 1
     return count
 
 
 def publish_pack_model_payload_cards(repo_root: Path, config: Path, *, no_publish: bool, env: dict[str, str] | None = None) -> None:
-    """Publish Pack payload cards staged under Builds/Models/<Pack>/Cards.
+    """Publish Pack payload cards staged under Builds/Packs/Built/<Pack>/Cards.
 
-    The normal DLC model pipeline owns large model folders under Builds/Models.
+    The normal DLC model pipeline owns large model folders under Builds/Packs/Built.
     Pack DLCs are different: app-finalize writes small, payload-filled Pack cards
     into their own Steam DLC depot folders under Models.  Publish only those Cards
     folders through a dedicated Cloudflare prefix so we do not mirror or delete the
@@ -974,7 +974,7 @@ def publish_pack_model_payload_cards(repo_root: Path, config: Path, *, no_publis
         staging_root = Path(td) / "Models"
         count = _stage_pack_payload_cards_for_sync(repo_root, staging_root)
         if count <= 0:
-            warn("No Pack payload cards found under Builds/Models/*/Cards; skipped Pack payload publish")
+            warn("No Pack payload cards found under Builds/Packs/Built/*/Cards; skipped Pack payload publish")
             return
         provider = _pack_payload_provider()
         prefix = _pack_payload_prefix()
@@ -1002,7 +1002,7 @@ def _safe_cache_name(text: str) -> str:
 def _pack_payload_download_cache_root(repo_root: Path, provider: str, prefix: str) -> Path:
     """Persistent non-runtime cache used to avoid re-downloading Pack payloads.
 
-    The cache is separate from Builds/Models because Models also contains
+    The cache is separate from Builds/Packs/Built because Models also contains
     large model DLC folders owned by the model pipeline.  Cloudflare download-sync
     is allowed to mirror this cache safely, then this script overlays only the
     downloaded Cards/*.jpg payloads into Models.
@@ -1019,10 +1019,10 @@ def _pack_payload_download_cache_root(repo_root: Path, provider: str, prefix: st
 
 
 def download_pack_model_payload_cards(repo_root: Path, config: Path) -> None:
-    """Download Pack payload cards and overlay them into Builds/Models.
+    """Download Pack payload cards and overlay them into Builds/Packs/Built.
 
     The lower-level R2 helper mirrors its target folder.  Pointing it directly at
-    Builds/Models would be dangerous because the large model DLC pipeline owns
+    Builds/Packs/Built would be dangerous because the large model DLC pipeline owns
     most of that tree, so downloads land in a persistent cache first.  Keeping the
     cache persistent lets download-sync report unchanged files on later setup runs
     instead of fetching every Pack payload card into a new empty temp directory.
@@ -1039,7 +1039,7 @@ def download_pack_model_payload_cards(repo_root: Path, config: Path) -> None:
     if count <= 0:
         warn(f"Pack payload card download completed but no cards were present at provider={provider} prefix={prefix}")
     else:
-        log(f"Pack payload cards installed into Builds/Models: count={count}")
+        log(f"Pack payload cards installed into Builds/Packs/Built: count={count}")
 
 
 
@@ -1136,7 +1136,8 @@ def publish_third_party_web_tools(repo_root: Path, config: Path, *, no_publish: 
 
 # Shared and Research are independently published directory trees. They are not
 # generated RAG outputs, nor the collaborative Assets store.
-DISTRIBUTED_DIRECTORY_NAMES = ("Shared", "Research")
+DISTRIBUTED_DIRECTORY_NAMES = ("Research",)
+TERMINAL_ASSETS_RELATIVE = Path("CinterForgeTerminal/Assets")
 
 
 def _distributed_directory_provider() -> str:
@@ -1161,11 +1162,13 @@ def publish_distributed_directories(
 ) -> None:
     """Publish the two external Builds trees without touching remote-only files."""
     provider = _distributed_directory_provider()
-    for name in DISTRIBUTED_DIRECTORY_NAMES:
-        source = builds_root(repo_root) / name
+    for name in (*DISTRIBUTED_DIRECTORY_NAMES, "Shared"):
+        source = builds_root(repo_root) / (TERMINAL_ASSETS_RELATIVE if name == "Shared" else name)
         if not source.is_dir():
             raise FileNotFoundError(f"Required distribution directory missing: {source}")
         prefix = _distributed_directory_prefix(name)
+        if name == "Shared":
+            prefix += "/CinterForgeTerminal/Assets"
         if not prefix:
             raise ValueError(f"Empty Cloudflare prefix for {name}")
         log(f"{name} publish: provider={provider} prefix={prefix} source={source}")
@@ -1181,9 +1184,11 @@ def publish_distributed_directories(
 def download_distributed_directories(repo_root: Path, config: Path) -> None:
     """Pull Shared and Research directly into their external Builds locations."""
     provider = _distributed_directory_provider()
-    for name in DISTRIBUTED_DIRECTORY_NAMES:
-        destination = builds_root(repo_root) / name
+    for name in (*DISTRIBUTED_DIRECTORY_NAMES, "Shared"):
+        destination = builds_root(repo_root) / (TERMINAL_ASSETS_RELATIVE if name == "Shared" else name)
         prefix = _distributed_directory_prefix(name)
+        if name == "Shared":
+            prefix += "/CinterForgeTerminal/Assets"
         if not prefix:
             raise ValueError(f"Empty Cloudflare prefix for {name}")
         if not _run_cloudflare_sync(

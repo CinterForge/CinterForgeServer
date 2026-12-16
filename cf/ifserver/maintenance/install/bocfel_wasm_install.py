@@ -1,6 +1,6 @@
 """Acquire and stage the browser-native Bocfel Z-machine runtime used by IFPlayer.
 
-Maintainer ``--update-data`` owns the upstream checkout.  Consumer/runtime code
+Server Setup and maintainer ``--update-data`` own the upstream checkout.  Consumer/runtime code
 uses only the finished files under ``Builds/InteractiveFiction/Bocfel/Web``; Git and upstream
 source are never required on an end-user machine.
 """
@@ -102,26 +102,31 @@ def ensure_bocfel_wasm(
     *,
     refresh: bool = False,
     force: bool = False,
+    acquire_missing: bool = False,
 ) -> dict[str, Any]:
-    """Ensure the finished Bocfel/Emglken browser runtime is staged locally."""
+    """Stage the finished runtime; only an explicit producer may acquire it."""
     repo = Path(repo_root).expanduser().resolve() if repo_root else _project_root()
     root = bocfel_wasm_build_root(repo)
     web = root / "Web"
     manifest_path = root / "bocfel_wasm.json"
-    if bocfel_wasm_is_installed(repo) and not refresh and not force:
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-        except Exception:
-            manifest = {}
-        _log(f"ready web={web}")
-        return manifest if isinstance(manifest, dict) else {}
     if not refresh and not force:
-        raise RuntimeError(
-            f"Bocfel WASM browser runtime is not installed at {web}; run maintainer --update-data or install the packaged third-party web tools"
-        )
+        if web.exists() or manifest_path.exists():
+            missing = [name for name in (*_RUNTIME_FILES, *_LICENSE_FILES)
+                       if not (web / name).is_file() or not (web / name).stat().st_size]
+            if missing:
+                raise RuntimeError(f"Incomplete Bocfel runtime at {web}: {', '.join(missing)}")
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("schema") != BOCFEL_WASM_SCHEMA or not manifest.get("commit"):
+                raise RuntimeError(f"Invalid Bocfel runtime manifest: {manifest_path}")
+            _log(f"ready web={web}")
+            return manifest
+        if not acquire_missing:
+            raise RuntimeError(
+                f"Bocfel WASM browser runtime is not installed at {web}; run maintainer --update-data or install the packaged third-party web tools"
+            )
 
     source = root / "Source"
-    commit = _sync_checkout(source, refresh=True, ref=BOCFEL_WASM_REF)
+    commit = _sync_checkout(source, refresh=refresh or force, ref=BOCFEL_WASM_REF)
     previous: dict[str, Any] = {}
     try:
         previous = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
@@ -130,6 +135,7 @@ def ensure_bocfel_wasm(
     if (
         not force
         and bocfel_wasm_is_installed(repo)
+        and all((web / name).is_file() and (web / name).stat().st_size for name in _LICENSE_FILES)
         and str(previous.get("schema") or "") == BOCFEL_WASM_SCHEMA
         and str(previous.get("commit") or "") == commit
     ):

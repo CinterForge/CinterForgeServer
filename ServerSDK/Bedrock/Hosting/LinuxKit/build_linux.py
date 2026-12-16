@@ -23,10 +23,12 @@
 # readiness without tracing their real callers and failure boundaries.
 """Prepare the shared Linux runtime from checked-in Linux source.
 
-All LinuxKit outputs are under Builds/CreativeSuite/CFOS/LinuxKit. Application packages are not
+All LinuxKit outputs are under Builds/Applications/CreativeSuite/CFOS/LinuxKit. Application packages are not
 part of this shared runtime and remain owned by their respective consumers.
 """
 from __future__ import annotations
+
+import runpy
 
 import argparse
 import hashlib
@@ -35,6 +37,10 @@ import platform
 import os
 import subprocess
 from pathlib import Path
+
+# Resolve from the SDK itself, including standalone producer invocations.
+application_root = runpy.run_path(str(Path(__file__).resolve().parents[3] /
+                                      'Common/Hosting/application_paths.py'))['application_root']
 def cfos_builds_root(repo_root: Path) -> Path:
     """Resolve the sole sibling Builds location using the CFOS source identity."""
     repo = repo_root.resolve()
@@ -59,7 +65,7 @@ def linuxkit_bootstrap_root(repo_root: Path, *, migrate: bool = True) -> Path:
     Reuse existing signed launchers, images and fingerprints without rebuilding.
     """
     builds = cfos_builds_root(repo_root)
-    target = builds / "CreativeSuite" / "CFOS" / "LinuxKit"
+    target = builds / "Applications" / "CreativeSuite" / "CFOS" / "LinuxKit"
     legacy = builds / "Linux"
     if migrate and legacy.exists():
         if legacy.is_symlink() or not legacy.is_dir():
@@ -194,7 +200,7 @@ def _staged_kernel_image(destination: Path) -> str | None:
 
 def _clone_kernel_source(builds: Path) -> Path:
     """Provision the original v1.8.2 LinuxKit kernel sources solely in Builds."""
-    root = builds / "Toolchains/mac/linuxkit/kernel-source"
+    root = application_root() / "Toolchains/mac/linuxkit/kernel-source"
     git = root / ".git"
     if git.is_dir():
         result = subprocess.run(["git", "-C", str(root), "rev-parse", "--short=7", "HEAD"],
@@ -225,7 +231,7 @@ def _linuxkit_build_environment(repo_root: Path) -> dict[str, str]:
                              capture_output=True, text=True).stdout.strip()
     if not context:
         raise RuntimeError("Managed Docker context is empty; cannot select ARM64 builder")
-    cache = cfos_builds_root(repo_root) / "Toolchains/mac/linuxkit/cache"
+    cache = application_root() / "Toolchains/mac/linuxkit/cache"
     cache.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["LINUXKIT_BUILDERS"] = "linux/arm64=" + context

@@ -569,7 +569,7 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
             force_rebuild = str(request.query.get("force", "")).strip().lower() in ("1", "true", "yes", "on")
             if force_rebuild:
                 cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
-            manifest_path = _Path(cinterforgeInstallStorageRootPath()) / "DLC" / "PlugIns" / ".cinterforge_installed_plugins.json"
+            manifest_path = _Path(cinterforgeInstallStorageRootPath()) / "PlugIns" / "cinterforge_installed_plugins.json"
             if not manifest_path.is_file():
                 return web.json_response({"ok": True, "entries": [], "manifest_path": str(manifest_path), "missing": True})
             data = _json.loads(manifest_path.read_text(encoding="utf-8"))

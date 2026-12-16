@@ -237,9 +237,9 @@ def log_launch_inventory():
         for label in ("DLC", "Registry", "Cards", "Models", "Templates", "Progress"):
             candidate = storage_root / label
             report(f"PATH {label}={candidate} exists={candidate.exists()}")
-        inspect_tree("DLC/Packs", storage_root / "DLC" / "Packs")
-        inspect_tree("DLC/PlugIns", storage_root / "DLC" / "PlugIns")
-        inspect_tree("DLC/Models", storage_root / "DLC" / "Models")
+        inspect_tree("Packs", storage_root / "Packs")
+        inspect_tree("PlugIns", storage_root / "PlugIns")
+        inspect_tree("Models", storage_root / "Models")
         inspect_tree("Registry", storage_root / "Registry")
     except Exception as error:
         report(f"STORAGE ERROR: {error}")

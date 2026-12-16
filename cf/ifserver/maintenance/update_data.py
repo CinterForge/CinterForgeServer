@@ -344,6 +344,13 @@ def _placeholder_cover(path: Path, title: str) -> None:
     image.save(path, format="JPEG", quality=92)
 
 
+def if_artwork_root() -> Path:
+    """Return the persistent IF cover library, independent of developer Builds."""
+    from cf.io.CinterIO import application_root
+
+    return application_root() / "Assets" / "IFArtwork"
+
+
 def download_cover(url: str, destination: Path, title: str, force: bool = False) -> dict[str, Any]:
     """Download and validate cover art without allowing a bad CDN response to kill --update-data."""
     candidates: list[str] = []
@@ -513,7 +520,11 @@ def merge_registered_local_stories(repo: Path, rows: list[dict[str, Any]], *, so
             relative = Path(value)
             if relative.is_absolute() or ".." in relative.parts:
                 raise RuntimeError(f"{spec.alias}: invalid registered maintainer path: {value}")
-            if relative.parts and relative.parts[0] == "Builds":
+            if relative.parts and relative.parts[0] == "Projects":
+                from cf.ifserver.data.project_paths import story_root
+                authority = story_root().resolve()
+                resolved = authority.joinpath(*relative.parts[1:]).resolve()
+            elif relative.parts and relative.parts[0] == "Builds":
                 authority = builds_root(repo).resolve()
                 resolved = authority.joinpath(*relative.parts[1:]).resolve()
             else:
@@ -909,6 +920,23 @@ def compile_inform6(source: Path, output: Path) -> Path:
     local_library = source.parent / "lib"
     if (local_library / "puny.h").is_file():
         command.append(f"+include_path={local_library}")
+    else:
+        from cf.build_cinterforge.interactiveFiction.build_if_inform_toolchain import (
+            INFORM6_LIBRARY_PATH, verify_inform6_library,
+        )
+        # Installed RuntimeEnv is authoritative; never borrow a library from
+        # developer Builds when compiling in an installed application.
+        packaged = os.environ.get("CINTERFORGE_IF_TOOLCHAIN_ROOT", "").strip()
+        configured = os.environ.get("CINTERFORGE_IF_RUNTIME_ROOT", "").strip()
+        if packaged:
+            tools = Path(packaged).expanduser() / "Tools"
+        elif configured:
+            tools = Path(configured).expanduser()
+        else:
+            tools = builds_root(SERVER_DIR) / "InteractiveFiction/Tools"
+        library = verify_inform6_library(tools / INFORM6_LIBRARY_PATH)
+        # Preserve project-relative includes as well as the standard library.
+        command.append(f"+include_path=.,{library}")
     command.extend([str(source), str(output)])
     log("compile Inform 6: " + " ".join(shlex.quote(part) for part in command))
     run_process(command, cwd=str(source.parent), check=True)
@@ -2743,7 +2771,7 @@ def _stage_source_catalog_item(repo: Path, payload_root: Path, candidate: Path,
     cover = payload_root / "Artwork" / f"{sid}.jpg"
     thumbnail = next((project / name for name in ("thumbnail.jpg", "thumbnail.png", "thumbnail.jpeg")
                       if (project / name).is_file()), None)
-    retained = builds_root(repo) / "InteractiveFiction" / "Artwork" / f"{sid}.jpg"
+    retained = if_artwork_root() / f"{sid}.jpg"
     if thumbnail or retained.is_file():
         from PIL import Image
         with Image.open(thumbnail or retained) as image:
@@ -2841,8 +2869,9 @@ def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
 
     root = builds_root(repo) / "InteractiveFiction"
     downloads = root / "Downloads"
-    projects = selected_project.parent if selected_project is not None else root / "Projects"
-    artwork = root / "Artwork"
+    from cf.ifserver.data.project_paths import story_root
+    projects = story_root()
+    artwork = if_artwork_root()
     extracted = root / "Extracted"
     compiled = root / "Compiled"
     manifest_dir = root / "Manifest"
@@ -2863,9 +2892,9 @@ def _build_legacy_catalog(repo: Path, workbook: Path, force: bool = False, *,
     # Remove the legacy generated workspace if an older producer left one behind.
     # This is generated build output only; authored templates and packaged DLC are
     # not touched.
-    legacy_payload_root = builds_root(repo) / "DLC" / "Models" / STARTER_PAYLOAD_FOLDER
+    legacy_payload_root = builds_root(repo) / "Packs" / "Built" / STARTER_PAYLOAD_FOLDER
     if legacy_payload_root.exists():
-        log(f"remove legacy IF workspace from DLC/Models: {legacy_payload_root}")
+        log(f"remove legacy IF workspace from Models: {legacy_payload_root}")
         shutil.rmtree(legacy_payload_root)
     payload_cards = payload_root / "Cards"
     payload_stories = payload_root / "Stories"
@@ -3623,12 +3652,6 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["CINTERFORGE_STORAGE_ROOT"] = str(maintainer_builds_root)
         log(f"IF maintainer Builds authority: {maintainer_builds_root}")
 
-    # One-time topology migration: mutable story projects do not belong in the
-    # IFPlayer implementation tree. Move the exact existing directories so any
-    # Story editor changes (including unsynchronized story.ni edits) are preserved.
-    from cf.ifserver.data.project_paths import migrate_legacy_projects
-    for legacy_project, project in migrate_legacy_projects():
-        log(f"migrated IF project: {legacy_project} -> {project}")
     if args.source_candidates_only:
         build_source_candidates(repo)
         return 0
@@ -3664,7 +3687,12 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 ensure_bocfel_wasm(repo, refresh=True, force=args.force)
         else:
-            log("Z-machine backend is JavaScript; Bocfel WASM bootstrap is not required.")
+            # The default gameplay backend is independent of the complete
+            # Bocfel package needed by traversal and web-tool distribution.
+            if not (args.blockbench_override or args.codeoss_override or args.graphviz_wasm_override or args.bocfel_wasm_override):
+                ensure_bocfel_wasm(repo, acquire_missing=True)
+            else:
+                log("Z-machine backend is JavaScript; Bocfel package preparation explicitly skipped.")
 
     if not args.prepare_only and not args.produce_only:
         # Deterministic acceptance is independent of producer refresh.  It validates

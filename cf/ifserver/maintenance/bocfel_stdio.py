@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
 import time
 from typing import Any
 
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath
+from cf.ifserver.maintenance.install.bocfel_wasm_install import bocfel_wasm_web_root
 
 
 def _repo_root() -> Path:
@@ -24,8 +23,7 @@ def _repo_root() -> Path:
 
 
 def _web_root(repo_root: Path) -> Path:
-    storage = str(os.environ.get("CINTERFORGE_STORAGE_ROOT") or "").strip()
-    return (Path(storage).expanduser().resolve() / "BocfelWASM" / "Web") if storage else (cinterforgeBuildsRootPath(repo_root) / "BocfelWASM" / "Web")
+    return bocfel_wasm_web_root(repo_root)
 
 
 def _prepare_factory(source: str) -> str:

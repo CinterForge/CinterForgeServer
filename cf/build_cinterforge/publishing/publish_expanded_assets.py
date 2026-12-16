@@ -24,7 +24,7 @@ _CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[3]
 if str(_CINTERFORGE_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_CINTERFORGE_SERVER_ROOT))
 
-from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeSteamAppInstallRootPath
+from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeApplicationRootPath
 
 # Allow this script to be executed directly while importing shared build_cinterforge modules.
 _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parent.parent
@@ -559,7 +559,7 @@ def publish_catalogued_builds(argv: list[str], *, default_scope: str = "all") ->
     selected = _select_published_files(catalog, scope=args.scope,
                                       environment=args.environment, production_directories=production_directories,
                                       internal_paths=set(args.internal_file))
-    steam_install = cinterforgeSteamAppInstallRootPath()
+    steam_install = cinterforgeApplicationRootPath()
     for item in selected:
         source, permitted_root = _sync_source(builds, item["path"], steam_install)
         if (not source.resolve().is_relative_to(permitted_root.resolve())

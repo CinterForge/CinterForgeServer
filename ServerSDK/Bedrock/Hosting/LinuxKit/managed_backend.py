@@ -3,7 +3,7 @@
 Colima and Lima need short real filesystem paths on macOS. Their VM disks,
 Docker storage and caches live on the build volume when the CinterForge checkout
 is on an external volume; never silently fill the internal disk.
-Application build products remain under Builds/CreativeSuite/Built.
+Application build products remain under Builds/Applications/CreativeSuite/Built.
 """
 # CINTERFORGE SOURCE HEADER — host/linux/managed_backend.py
 # PURPOSE: Owns the managed Linux/Windows guest environment, its Docker process selection and startup shutdown contracts.
@@ -29,6 +29,8 @@ Application build products remain under Builds/CreativeSuite/Built.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+import runpy
+
 import codecs
 import os
 import shlex
@@ -36,13 +38,17 @@ import signal
 import sys
 import time
 from pathlib import Path
+
+# Resolve from the SDK itself, including standalone producer invocations.
+application_root = runpy.run_path(str(Path(__file__).resolve().parents[3] /
+                                      'Common/Hosting/application_paths.py'))['application_root']
 import platform
 import shutil
 import subprocess
 import threading
 
 # Lima's macOS socket address is limited to 104 bytes. Keep the managed
-# runtime *inside Builds* but avoid long, product-facing names on its sockets.
+# runtime inside the application-support root but avoid long, product-facing names on its sockets.
 SHORT_PROFILE = 'c'
 LEGACY_PROFILE = 'cinterforge-linux'
 SOCKET_PATH_LIMIT = 104
@@ -75,7 +81,7 @@ def storage_root(source: Path) -> Path:
 
     The copied CFOS adapter still receives its historical Source path, but
     the VM is owned by Terminal Setup, not by a persistent CFOS installation.
-    Both managed VMs are rebuildable inside the sibling Builds/CFTVM root.
+    Both managed VMs are rebuildable inside the CinterForge application-support CFTVM root.
     """
     source = Path(source)
     if not source.is_absolute():
@@ -85,18 +91,19 @@ def storage_root(source: Path) -> Path:
             or source.parent.parent.name != 'cinterforge-os'
             or source.parents[2].name != 'Built'
             or source.parents[3].name != 'CreativeSuite'
-            or source.parents[4].name != 'Builds'):
+            or source.parents[4].name != 'Applications'
+            or source.parents[5].name != 'Builds'):
         raise RuntimeError('Unexpected CFOS Linux build Source path: '
-                           f'{source}; expected <workspace>/Builds/CreativeSuite/'
+                           f'{source}; expected <workspace>/Builds/Applications/CreativeSuite/'
                            'Built/cinterforge-os/linux/Source')
-    return source.parents[4] / 'CFTVM/U'
+    return application_root() / 'CFTVM/U'
 
 
 def source_directory(repo: Path) -> Path:
     """Keep the original Ubuntu Source contract without sharing VM state."""
     if not (repo / 'Cinter').is_file():
         raise RuntimeError(f'Expected SDK owner repository: {repo}')
-    return repo.parent / 'Builds/CreativeSuite/Built/cinterforge-os/linux/Source'
+    return repo.parent / 'Builds/Applications/CreativeSuite/Built/cinterforge-os/linux/Source'
 
 
 def managed_colima_settings(source: Path) -> tuple[Path, Path, str]:
@@ -143,6 +150,7 @@ def backend_environment(source: Path, *, create: bool = True) -> dict[str, str]:
         environment.pop(key, None)
     environment.update({
         'CFOS_COLIMA_PROFILE': profile,
+        'CINTERFORGE_ROOT': str(application_root()),
         'COLIMA_HOME': str(home),
         'LIMA_HOME': str(lima),
         'COLIMA_CACHE_HOME': str(folders['cache'] / 'colima'),
@@ -242,7 +250,7 @@ def _run_colima_start_live(command: list[str], environment: dict[str, str],
 
     Do not pipe stdout into ``subprocess.run(capture_output=True)``: cold
     Lima/Colima boots can take minutes, and that hid every useful diagnostic.
-    Keep a dedicated Setup log under sibling Builds/Logs, and terminate only
+    Keep a dedicated Setup log under application-support Logs, and terminate only
     the start command's process group if interrupted or timed out. The outer
     lifecycle remains responsible for stopping the owned VM itself.
     """
@@ -333,8 +341,8 @@ def ensure_backend(source: Path) -> tuple[str, dict[str, str]]:
         raise RuntimeError('CFOS Linux backend requires Linux or Apple Silicon macOS')
     # Terminal Setup has already installed these tools. Never silently
     # adopt Homebrew/Docker Desktop or an unrelated Colima instance.
-    builds = storage_root(source).parents[1]
-    mac = builds / 'Toolchains/mac'
+    builds = Path(source).resolve().parents[5]
+    mac = application_root() / 'Toolchains/mac'
     docker = mac / 'env/bin/docker'
     colima = mac / 'env/bin/colima'
     lima_cli = mac / 'lima/bin/limactl'
@@ -374,7 +382,7 @@ def ensure_backend(source: Path) -> tuple[str, dict[str, str]]:
             # The guest glibc/probe producer bind-mounts repository sources
             # and writes its result into Builds; c must have its own mounts.
             repo = Path(__file__).resolve().parents[4]
-            builds = storage_root(source).parents[1]
+            builds = Path(source).resolve().parents[5]
             if not (repo / 'Cinter').is_file():
                 raise RuntimeError(f'Guest provisioning requires ServerSDK source: {repo}')
             start_command = [
@@ -393,14 +401,14 @@ def ensure_backend(source: Path) -> tuple[str, dict[str, str]]:
             try:
                 start = _run_colima_start_live(
                     start_command, environment,
-                    builds / 'Logs/CinterForgeTerminal/linuxkit-colima-c-start.log',
+                    application_root() / 'Logs/CinterForgeTerminal/linuxkit-colima-c-start.log',
                     timeout=600,
                 )
             except subprocess.TimeoutExpired as exc:
                 details = _managed_startup_diagnostics(environment, profile)
                 raise RuntimeError(
                     f'Managed Ubuntu builder {profile} startup timed out after 600s; '
-                    f'Colima output: {builds / "Logs/CinterForgeTerminal/linuxkit-colima-c-start.log"}'
+                    f'Colima output: {application_root() / "Logs/CinterForgeTerminal/linuxkit-colima-c-start.log"}'
                     + ('\nLima/VZ diagnostics:\n' + details if details else
                        f'; inspect {Path(environment["LIMA_HOME"]) / ("colima-" + profile) / "ha.stderr.log"}')
                 ) from exc

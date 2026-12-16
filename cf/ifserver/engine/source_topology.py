@@ -593,12 +593,21 @@ def _inform7_generated_topology(
 
 
 def _matching_source_root(payload_root: Path, story_id: str, runtime_sha256: str) -> Path | None:
-    """Find the exact source tree whose compiled Z-machine bytes match runtime.
+    """Resolve authored Projects first, or packaged source for standalone play.
 
-    Prefer the packaged story source path. For newly introduced stories, also
-    search the producer-owned sibling Sources tree by hash rather than by title
-    or folder naming convention.
+    Project ownership comes from the shared resolver, not the location of
+    generated graphs.  The callers still require exact runtime byte identity
+    before using the source to promote rooms or merge topology.
     """
+    from cf.ifserver.data.project_paths import project_root_for_story_id
+
+    if story_id.startswith("STORY-"):
+        project_source = project_root_for_story_id(story_id) / "Source"
+        if project_source.is_dir():
+            # A present authored Project is authoritative even if its runtime
+            # does not match.  Do not substitute an older generated source tree.
+            return project_source
+
     direct = payload_root / "Sources" / story_id
     if direct.is_dir() and _source_matches_runtime(direct, runtime_sha256)[0]:
         return direct
@@ -614,31 +623,13 @@ def _matching_source_root(payload_root: Path, story_id: str, runtime_sha256: str
         if ancestor.name == "InteractiveFiction":
             sources_owner = ancestor / "Sources"
             compiled_owner = ancestor / "Compiled" / story_id
-            project_source = ancestor / "Projects" / story_id / "Source"
             source_candidate = sources_owner / story_id
-
-            # Projects/<STORY>/Source is now the mutable source authority and owns
-            # the released runtime produced from that source.  GeneratedGraphs lives
-            # below Intermediates, so deriving source ownership from output_dir (or
-            # requiring the retired top-level Compiled tree) loses exact authored
-            # topology on first launch.  Admit the Project source only when its own
-            # compiled/released runtime proves the exact runtime hash.
-            if project_source.is_dir() and _source_matches_runtime(
-                project_source, runtime_sha256
-            )[0]:
-                return project_source
-
-            if compiled_owner.is_dir():
+            if compiled_owner.is_dir() and source_candidate.is_dir():
                 compiled_matches = any(
                     hashlib.sha256(path.read_bytes()).hexdigest().casefold() == str(runtime_sha256 or "").casefold().strip()
                     for path in _runtime_artifact_candidates(compiled_owner)
                 )
-                # Projects is the mutable source authority. Once this story's
-                # freshly compiled runtime proves identity, topology must inspect
-                # that exact project source rather than a stale acquired cache.
-                if compiled_matches and project_source.is_dir():
-                    return project_source
-                if compiled_matches and source_candidate.is_dir():
+                if compiled_matches:
                     return source_candidate
             source_roots.append(sources_owner)
             break

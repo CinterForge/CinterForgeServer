@@ -1413,7 +1413,7 @@ def _materialize_installed_pack_conv_cards() -> list[str]:
 
     The installed Pack payload is the authoritative baseline for Cinter RAG.
     Runtime PlugIns may expose a catalog template card that predates the latest
-    rebuilt payload, while the Pack card under DLC/Models always carries the
+    rebuilt payload, while the Pack card under Models always carries the
     exact child CONV card written by Update Artwork.  Materialize those child
     cards into a deterministic cache so normal card readers can inspect them.
     """
@@ -3346,7 +3346,7 @@ def _load_app_pack_catalog() -> list[dict[str, Any]]:
 
 
 def _installed_pack_card_names() -> set[str]:
-    manifest_path = Path(cinterforgeInstallStorageRootPath()).resolve() / "DLC" / "PlugIns" / ".cinterforge_installed_plugins.json"
+    manifest_path = Path(cinterforgeInstallStorageRootPath()).resolve() / "PlugIns" / "cinterforge_installed_plugins.json"
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception:

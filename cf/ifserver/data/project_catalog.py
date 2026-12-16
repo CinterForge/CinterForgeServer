@@ -91,13 +91,14 @@ def _display_name(story_id: str) -> str:
 
 
 def _agatha_pack_roots(repo: Path) -> list[Path]:
-    """Discover authored Assistant Packs in source, never generated Builds."""
+    """Check only explicit authored Pack locations; never traverse the workspace."""
+    from cf.io.CinterIO import cinterforgePluginsRootPath
+
+    plugins = cinterforgePluginsRootPath(repo)
     conventional = (
-        repo / "CinterForgePlugins" / "Assistants" / "Agatha Assistant" / "Packs",
-        repo / "CinterForgePlugins" / "Agatha Assistant" / "Packs",
-        repo.parent / "CinterForgePlugins" / "Assistants" / "Agatha Assistant" / "Packs",
-        repo.parent / "CinterForgePlugins" / "Agatha Assistant" / "Packs",
-        repo / "Agatha Assistant" / "Packs",
+        plugins / "Assistants" / "Agatha Assistant" / "Packs",
+        plugins / "Agatha Assistant" / "Packs",
+        plugins.parent / "Agatha Assistant" / "Packs",
     )
     found: list[Path] = []
     seen: set[Path] = set()
@@ -106,34 +107,17 @@ def _agatha_pack_roots(repo: Path) -> list[Path]:
         if resolved.is_dir() and resolved not in seen:
             found.append(resolved)
             seen.add(resolved)
-
-    # Developer trees have moved the plugin root more than once. Keep discovery
-    # bounded to the repository and its immediate source parent, and require the
-    # exact authored Agatha Assistant/Packs suffix rather than guessing by story.
-    for search_root in (repo, repo.parent):
-        if not search_root.is_dir():
-            continue
-        try:
-            candidates = search_root.glob("*/**/Agatha Assistant/Packs")
-            for candidate in candidates:
-                resolved = candidate.resolve()
-                if resolved.is_dir() and resolved not in seen:
-                    found.append(resolved)
-                    seen.add(resolved)
-        except OSError:
-            continue
     return found
 
 
 def sync_authored_thumbnails(*, ifplayer_root: Path | None = None) -> list[Path]:
     """Refresh Project launcher thumbnails from the newest Agatha-authored Pack art."""
-    root = Path(ifplayer_root or _ifplayer_root()).resolve()
     project_root = _project_story_root(ifplayer_root)
     from cf.io.CinterIO import cinterforgeWorkspaceRootPath
     repo = cinterforgeWorkspaceRootPath()
     assistant_pack_roots = _agatha_pack_roots(repo)
     if not assistant_pack_roots:
-        print(f"[ifplayer] Agatha thumbnail source not found under {repo} or {repo.parent}", flush=True)
+        print(f"[ifplayer] No authored Agatha thumbnail source in {repo}; preserving Project thumbnails", flush=True)
         return []
 
     written: list[Path] = []

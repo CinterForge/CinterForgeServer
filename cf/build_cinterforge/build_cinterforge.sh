@@ -124,7 +124,7 @@ echo "[build] Asset/card generation is handled by ./Cinter setup --update-assets
 
 ensure_generative_models_manifest "build"
 
-LOG="${BUILDS_ROOT}/DerivedData/Logs/build_CinterForge_${CONFIG}.log"
+LOG="${CINTERFORGE_ROOT:-$HOME/Library/Application Support/CinterForge}/Logs/CinterForgeServer/Xcode/build_CinterForge_${CONFIG}.log"
 mkdir -p "$(dirname "$LOG")"
 
 echo "[build] Building scheme '${SCHEME}'..."
@@ -150,7 +150,7 @@ python3 -u "${CFOS_ROOT}/build/linux/ubuntu_pipeline.py" bundle \
   --repo-root "${CFOS_ROOT}" --configuration Release \
   --product "${PRODUCT}"
 # Verify the assembled product, not the source tree.
-REPORT="${BUILDS_ROOT}/DerivedData/Logs/build_integrity_macos_${CONFIG}.json"
+REPORT="${CINTERFORGE_ROOT:-$HOME/Library/Application Support/CinterForge}/Logs/CinterForgeServer/Xcode/build_integrity_macos_${CONFIG}.json"
 # Preserve the verifier result while always packaging diagnostics, even on failure.
 set +e
 python3 "${SERVER_ROOT}/cf/build_cinterforge/orchestration/verify_staged_build.py" \

@@ -112,19 +112,25 @@ def provision_guest_runtime(destination: Path, docker: str, docker_env: dict[str
     else:
         if not PROBE_SOURCE.is_file():
             raise FileNotFoundError('Missing original NetherNet probe source: '+str(PROBE_SOURCE))
-        probe_source = next(p for p in destination.parents if p.name == 'Builds') / 'CinterForgeServer/Intermediates/GuestProbe/cinter_nethernet_probe.c'
-        probe_source.parent.mkdir(parents=True, exist_ok=True)
-        if any(p.is_symlink() for p in (probe_source, *probe_source.parents)):
-            raise RuntimeError('Linked guest probe input')
-        if not probe_source.is_file() or probe_source.read_bytes() != PROBE_SOURCE.read_bytes():
+        builds = next(p for p in destination.parents if p.name == 'Builds')
+        intermediates = builds / 'Applications/CinterForgeServer/Intermediates'
+        if any(p.is_symlink() for p in (intermediates, *intermediates.parents)):
+            raise RuntimeError(f'Linked guest probe staging directory: {intermediates}')
+        intermediates.mkdir(parents=True, exist_ok=True)
+        # The managed guest can read the Builds share. Keep its temporary
+        # source copy in the existing Server intermediates root, not a second
+        # Server product tree, and remove it even if compilation fails.
+        with tempfile.TemporaryDirectory(prefix='GuestProbe-',
+                                         dir=intermediates) as scratch:
+            probe_source = Path(scratch) / PROBE_SOURCE.name
             shutil.copy2(PROBE_SOURCE, probe_source)
-        _run([docker, 'run', '--rm', '--platform', 'linux/arm64',
-              '--mount', f'type=bind,src={probe_source.parent.resolve()},dst=/source,readonly',
-              '--mount', f'type=bind,src={destination},dst=/out',
-              PROBE_IMAGE, 'sh', '-ec',
-              'apk add --no-cache build-base >/dev/null && '
-              'cc -O2 -static -o /out/cinter-nethernet-probe /source/cinter_nethernet_probe.c && '
-              'chmod 755 /out/cinter-nethernet-probe'], env=docker_env)
+            _run([docker, 'run', '--rm', '--platform', 'linux/arm64',
+                  '--mount', f'type=bind,src={probe_source.parent.resolve()},dst=/source,readonly',
+                  '--mount', f'type=bind,src={destination},dst=/out',
+                  PROBE_IMAGE, 'sh', '-ec',
+                  'apk add --no-cache build-base >/dev/null && '
+                  'cc -O2 -static -o /out/cinter-nethernet-probe /source/cinter_nethernet_probe.c && '
+                  'chmod 755 /out/cinter-nethernet-probe'], env=docker_env)
         _require_elf(probe, 183)
     if root.is_dir():
         try:

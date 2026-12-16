@@ -106,12 +106,12 @@ def configured_projects_root() -> Path | None:
 
 
 def story_root() -> Path:
-    """Selected Editor Projects authority, otherwise the maintainer Builds tree."""
+    """Selected Editor project, explicit Projects root, or native application data."""
     selected = configured_build_project()
     if selected is not None:
         return selected.parent
-    from cf.io.CinterIO import cinterforgeBuildsRootPath
-    return configured_projects_root() or Path(cinterforgeBuildsRootPath()).resolve() / "InteractiveFiction" / "Projects"
+    from cf.io.CinterIO import application_root
+    return configured_projects_root() or application_root() / "Projects"
 
 
 def copy_installed_projects_into_builds(source: Path, destination: Path) -> list[tuple[Path, Path]]:
@@ -189,9 +189,9 @@ def migrate_legacy_projects() -> list[tuple[Path, Path]]:
     moved: list[tuple[Path, Path]] = []
     # Import the previous per-Steam-install project location without deleting
     # any source. Treat conflicts as errors instead of discarding authored data.
-    from cf.io.CinterIO import cinterforgeSteamAppInstallRootPath
+    from cf.io.CinterIO import cinterforgeApplicationRootPath
 
-    installed_root = cinterforgeSteamAppInstallRootPath()
+    installed_root = cinterforgeApplicationRootPath()
     if installed_root:
         moved.extend(copy_installed_projects_into_builds(
             Path(installed_root) / "InteractiveFiction" / "Projects", projects

@@ -114,7 +114,7 @@ def cinterforgeBuildsRootPath(repo_root=None):
 
 def cinterforgeServerBuildsRootPath(repo_root=None):
     """Server-owned generated environments, runtime packages and lifecycle state."""
-    return cinterforgeBuildsRootPath(repo_root) / "CinterForgeServer"
+    return cinterforgeBuildsRootPath(repo_root) / "Applications/CinterForgeServer"
 
 
 def cinterforgeAssetsRootPath(repo_root=None):
@@ -181,60 +181,39 @@ def cinterforgeRegistryOutputPath(repo_root=None):
     return cinterforgeRegistryRootPath(repo_root) / "Output"
 
 
-def cinterforgeSteamAppInstallRootPath(*, required=False):
-    """Locate the persistent outer Steam CinterForge installation, without creating it.
+import platform
 
-    Prefer the host-resolved application location; otherwise consult known
-    Steam library metadata. Never scan the user's files or invent a build path.
-    Returns None on a build machine without Steam unless required=True.
-    This lightweight export is also used by standalone Builds inventory and
-    Cloudflare publishing; those commands must not import desktop runtime IO.
-    """
-    import re
+def application_root(explicit=None, *, create=False):
+    """Resolve the one native per-user CinterForge root, without Steam discovery."""
+    value = explicit or os.environ.get('CINTERFORGE_ROOT')
+    if value:
+        root = Path(value).expanduser()
+    else:
+        system = platform.system()
+        home = Path.home()
+        if system != 'Windows':
+            import pwd
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if system == 'Darwin':
+            root = home / 'Library/Application Support/CinterForge'
+        elif system == 'Windows':
+            root = Path(os.environ.get('LOCALAPPDATA') or home / 'AppData/Local') / 'CinterForge'
+        else:
+            base = Path(os.environ.get('XDG_DATA_HOME') or home / '.local/share')
+            root = base / 'CinterForge'
+    if not root.is_absolute() or root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError(f'Unsafe CinterForge application root: {root}')
+    if any(part.casefold() == 'steamapps' for part in root.resolve().parts):
+        raise ValueError(f'CinterForge root cannot be inside Steam: {root}')
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
+    return root.resolve()
 
-    explicit = os.environ.get("CINTERFORGE_STEAM_APP_INSTALL_DIR", "").strip()
-    if explicit:
-        root = Path(explicit).expanduser().resolve()
-        if not root.is_dir():
-            raise FileNotFoundError(f"Configured Steam app install root missing: {root}")
+
+def cinterforgeApplicationRootPath(*, required=False):
+    root = application_root()
+    if root.is_dir():
         return root
-
-    storage = os.environ.get("CINTERFORGE_INSTALL_STORAGE_ROOT", "").strip()
-    if storage:
-        inner = Path(storage).expanduser().resolve()
-        if inner.name != "CinterForge" or inner.parent.name != "CinterForge":
-            raise ValueError(f"Invalid CinterForge installed storage root: {inner}")
-        if not inner.parent.is_dir():
-            raise FileNotFoundError(f"Steam installation missing: {inner.parent}")
-        return inner.parent
-
-    home = Path.home()
-    steam_roots = [home / "Library/Application Support/Steam",
-                   home / ".steam/steam", home / ".local/share/Steam"]
-    for env in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
-        if os.environ.get(env):
-            steam_roots.append(Path(os.environ[env]) / "Steam")
-    steam_roots.extend((Path("C:/Program Files (x86)/Steam"), Path("C:/Program Files/Steam")))
-    libraries = []
-    for root in steam_roots:
-        library = root / "steamapps"
-        libraries.append(library)
-        metadata = library / "libraryfolders.vdf"
-        if metadata.is_file():
-            data = metadata.read_text(encoding="utf-8-sig", errors="replace")
-            for value in re.findall(r'"path"\s*"([^"\n]+)"', data, flags=re.I):
-                libraries.append(Path(value.replace("\\\\", "\\")) / "steamapps")
-    matches = []
-    for library in dict.fromkeys(libraries):
-        if (library / "appmanifest_4032160.acf").is_file():
-            installed = library / "common/CinterForge"
-            if installed.is_dir():
-                matches.append(installed.resolve())
-    matches = list(dict.fromkeys(matches))
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise RuntimeError("Multiple Steam CinterForge installations; configure CINTERFORGE_STEAM_APP_INSTALL_DIR")
     if required:
-        raise FileNotFoundError("Steam CinterForge installation unavailable; set CINTERFORGE_STEAM_APP_INSTALL_DIR")
+        raise FileNotFoundError(f'CinterForge application root missing: {root}')
     return None

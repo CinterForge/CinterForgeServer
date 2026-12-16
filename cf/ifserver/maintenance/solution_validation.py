@@ -106,7 +106,8 @@ def _validation_fingerprint(repo_root: Path, target: SolutionTarget) -> dict[str
         raise RuntimeError(f"unsupported Solution validation backend: {backend}")
     backend_digest = hashlib.sha256()
     if backend == "bocfel":
-        backend_root = builds_root(repo_root) / "BocfelWASM" / "Web"
+        from cf.ifserver.maintenance.install.bocfel_wasm_install import bocfel_wasm_web_root
+        backend_root = bocfel_wasm_web_root(repo_root)
         backend_files = tuple(backend_root / name for name in ("bocfel.js", "bocfel.wasm", "asyncglk.js"))
     else:
         backend_root = if_browser_code_root(repo_root) / "Libs" / "ZMachine" / "dist"
@@ -143,7 +144,8 @@ def _replay_cache_root(repo_root: Path) -> Path:
 
 def _project_validation_root(repo_root: Path, story_id: str) -> Path:
     from cf.ifserver.data.project_paths import project_validation_root
-    return project_validation_root(builds_root(repo_root) / "InteractiveFiction" / "Projects" / story_id)
+    from cf.ifserver.data.project_paths import story_root
+    return project_validation_root(story_root() / story_id)
 
 
 def _cached_validation(repo_root: Path, output_root: Path, target: SolutionTarget) -> tuple[dict[str, Any] | None, dict[str, str], Path | None]:
@@ -879,7 +881,7 @@ TARGETS: tuple[SolutionTarget, ...] = (
         # the source local and versioned with the story rather than replacing
         # it with a second hand-maintained walkthrough.
         source_url=(
-            "Builds/InteractiveFiction/Projects/STORY-Dracula/Source/"
+            "Projects/STORY-Dracula/Source/"
             "dracula.inform/Source/story.ni"
         ),
         source_format="inform7_test",
@@ -922,7 +924,7 @@ def _authored_target(project: Path, *, alias: str, title: str) -> SolutionTarget
         raise RuntimeError(f"Authored Solution command count differs from manifest: {source}")
     return SolutionTarget(
         alias=alias, story_id=project.name, title=title,
-        source_url=(Path("Builds/InteractiveFiction/Projects") / project.name / relative).as_posix(),
+        source_url=(Path("Projects") / project.name / relative).as_posix(),
         expected_commands=count, expected_score=score, random_seed=seed,
         expected_completion_markers=tuple(markers),
     )
@@ -961,7 +963,8 @@ def discover_solution_targets(repo_root: Path, *, selection: str | None = None) 
         title = str(row.get("title") or (spec.title if spec else sid[6:].replace("-", " ")))
         target = legacy.get(sid)
         if target is None:
-            target = _authored_target(root / "Projects" / sid, alias=alias, title=title)
+            from cf.ifserver.data.project_paths import story_root
+            target = _authored_target(story_root() / sid, alias=alias, title=title)
         if target is not None:
             if target.alias in aliases:
                 raise RuntimeError(f"Duplicate discovered Solution alias: {target.alias}")
@@ -1016,7 +1019,11 @@ def _solution_source_text(repo_root: Path, target: SolutionTarget) -> str:
     relative_source = Path(source)
     if relative_source.is_absolute() or ".." in relative_source.parts:
         raise RuntimeError(f"{target.title}: invalid Solution source path: {source}")
-    if relative_source.parts and relative_source.parts[0] == "Builds":
+    if relative_source.parts and relative_source.parts[0] == "Projects":
+        from cf.ifserver.data.project_paths import story_root
+        authority_root = story_root().resolve()
+        source_path = authority_root.joinpath(*relative_source.parts[1:]).resolve()
+    elif relative_source.parts and relative_source.parts[0] == "Builds":
         source_path = builds_root(root).joinpath(*relative_source.parts[1:]).resolve()
         authority_root = builds_root(root).resolve()
     else:
@@ -4310,7 +4317,8 @@ def main(argv: list[str] | None = None) -> int:
         if destination.exists():
             shutil.rmtree(destination)
         shutil.move(str(source), str(destination))
-    report_destination = builds_root(repo_root) / "InteractiveFiction" / "Projects" / "validation_report.json"
+    from cf.ifserver.data.project_paths import story_root
+    report_destination = story_root() / "validation_report.json"
     shutil.copy2(staging / "validation_report.json", report_destination)
     shutil.rmtree(staging, ignore_errors=True)
     shutil.rmtree(output_root, ignore_errors=True)

@@ -138,20 +138,20 @@ def validate(args):
         installed_root = installed_root.expanduser().resolve()
         observation("steam_storage_root", "PRESENT" if installed_root.is_dir() else "ABSENT", str(installed_root), "installed")
         for name, relative in (
-            ("installed_packs", "DLC/Packs"),
-            ("installed_pack_plugins", "DLC/PlugIns"),
-            ("installed_models", "DLC/Models"),
+            ("installed_packs", "Packs"),
+            ("installed_pack_plugins", "PlugIns"),
+            ("installed_models", "Models"),
             ("installed_applications", "Applications"),
             ("installed_databases", "Databases"),
             ("installed_cards", "Cards"),
         ):
             inspect_tree(name, installed_root / relative)
-        pack_folder = installed_root / "DLC" / "Packs"
+        pack_folder = installed_root / "Packs"
         if pack_folder.is_dir():
             installed_pack_cards = sorted(pack_folder.rglob("*.jpg"))
             bad_cards = [str(p) for p in installed_pack_cards if p.stat().st_size < 4 or p.open("rb").read(3) != b"\xff\xd8\xff"]
             record("installed_pack_jpeg_headers", not bad_cards, {"count": len(installed_pack_cards), "invalid": bad_cards[:20]})
-            generated_folder = builds / "SteamPipe" / "Packs"
+            generated_folder = builds / "Steam" / "SteamPipe" / "Packs"
             if generated_folder.is_dir():
                 generated_cards = sorted(generated_folder.rglob("*.jpg"))
                 mismatches = []
@@ -192,13 +192,13 @@ def validate(args):
                 record(f"{label}_byte_integrity", False, error)
     web = resources / "websites"
     record("website_html_present", any(web.rglob("*.html")) if web.is_dir() else False, web)
-    bundled_packs = resources / "CinterForge" / "DLC" / "Packs"
+    bundled_packs = resources / "Packs"
     record("no_bundled_steam_dlc_packs", not bundled_packs.exists(), bundled_packs)
-    generated_packs = builds / "SteamPipe" / "Packs"
+    generated_packs = builds / "Steam" / "SteamPipe" / "Packs"
     observation("generated_pack_products", "PRESENT" if generated_packs.is_dir() else "ABSENT", str(generated_packs), "installed")
 
     # These folders must be created by installation/hydration at runtime.
-    forbidden = resources / "CinterForge" / "DLC" / "PlugIns"
+    forbidden = resources / "CinterForge" / "PlugIns"
     record("no_bundled_runtime_plugins", not forbidden.exists(), forbidden)
     for path in (python_root / "app",):
         if path.is_dir():
