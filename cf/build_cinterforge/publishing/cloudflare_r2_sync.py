@@ -206,31 +206,36 @@ def _extract_canonical_fields(cfg: dict) -> dict[str, str]:
         "endpoint_url": [
             "endpoint_url", "endpointUrl", "endpoint",
             "CINTERFORGE_CLOUDFLARE_R2_JSON_ENDPOINT_URL",
+            "CINTERFORGE_CLOUDFLARE_R2_DEV_ENDPOINT_URL",
             "CINTERFORGE_CLOUDFLARE_R2_ENDPOINT_URL",
         ],
         "object_prefix": [
             "object_prefix", "objectPrefix", "prefix",
             "CINTERFORGE_CLOUDFLARE_R2_JSON_OBJECT_PREFIX",
+            "CINTERFORGE_CLOUDFLARE_R2_DEV_OBJECT_PREFIX",
             "CINTERFORGE_CLOUDFLARE_R2_OBJECT_PREFIX",
         ],
         "access_key_id": [
             "access_key_id", "accessKeyId", "access_key", "accessKey",
             "CINTERFORGE_CLOUDFLARE_R2_JSON_ACCESS_KEY_ID",
+            "CINTERFORGE_CLOUDFLARE_R2_DEV_ACCESS_KEY_ID",
             "CINTERFORGE_CLOUDFLARE_R2_ACCESS_KEY_ID",
             "CLOUDFLARE_R2_ACCESS_KEY_ID",
         ],
         "secret_access_key": [
             "secret_access_key", "secretAccessKey", "secret_key", "secretKey",
             "CINTERFORGE_CLOUDFLARE_R2_JSON_SECRET_ACCESS_KEY",
+            "CINTERFORGE_CLOUDFLARE_R2_DEV_SECRET_ACCESS_KEY",
             "CINTERFORGE_CLOUDFLARE_R2_SECRET_ACCESS_KEY",
             "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
         ],
         "bucket": [
             "bucket",
             "CINTERFORGE_CLOUDFLARE_R2_JSON_BUCKET",
+            "CINTERFORGE_CLOUDFLARE_R2_DEV_BUCKET",
             "CINTERFORGE_CLOUDFLARE_R2_BUCKET",
         ],
-        "region": ["region", "CINTERFORGE_CLOUDFLARE_R2_JSON_REGION", "CINTERFORGE_CLOUDFLARE_R2_REGION"],
+        "region": ["region", "CINTERFORGE_CLOUDFLARE_R2_JSON_REGION", "CINTERFORGE_CLOUDFLARE_R2_DEV_REGION", "CINTERFORGE_CLOUDFLARE_R2_REGION"],
     }
     out: dict[str, str] = {}
     for canonical, names in aliases.items():
@@ -263,7 +268,8 @@ def _read_config_with_provider(path: Path, provider: str) -> tuple[Path, dict, d
         if not isinstance(cfg, dict):
             continue
 
-        enabled_value = cfg.get("enabled", cfg.get("CINTERFORGE_CLOUDFLARE_R2_JSON_ENABLED", True))
+        enabled_value = cfg.get("enabled", cfg.get("CINTERFORGE_CLOUDFLARE_R2_DEV_ENABLED",
+                               cfg.get("CINTERFORGE_CLOUDFLARE_R2_JSON_ENABLED", True)))
         if enabled_value is False or str(enabled_value).strip().lower() in ("0", "false", "no", "off"):
             invalid_provider_hits.append(f"{candidate}: provider disabled")
             continue
@@ -296,7 +302,8 @@ def _provider_names(data: dict) -> list[str]:
     for source in (data, data.get("providers")):
         if isinstance(source, dict):
             names.update(name for name, value in source.items()
-                         if name.startswith("cloudflare_r2") and isinstance(value, dict))
+                         if isinstance(name, str) and isinstance(value, dict)
+                         and (name.startswith("cloudflare_r2") or name == "cdn-assets-dev"))
     return sorted(names)
 
 
@@ -321,7 +328,8 @@ def _read_config_for_bucket(path: Path, required_bucket: str) -> tuple[Path, str
             cfg = _provider_from_config(data, name)
             if cfg is None:
                 continue
-            enabled = cfg.get("enabled", cfg.get("CINTERFORGE_CLOUDFLARE_R2_JSON_ENABLED", True))
+            enabled = cfg.get("enabled", cfg.get("CINTERFORGE_CLOUDFLARE_R2_DEV_ENABLED",
+                               cfg.get("CINTERFORGE_CLOUDFLARE_R2_JSON_ENABLED", True)))
             if enabled is False or str(enabled).strip().lower() in ("0", "false", "no", "off"):
                 continue
             resolved = _extract_canonical_fields(cfg)

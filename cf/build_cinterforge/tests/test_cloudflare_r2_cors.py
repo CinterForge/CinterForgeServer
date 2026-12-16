@@ -66,6 +66,38 @@ def test_companion_auto_reuses_existing_env_nested_private_provider(tmp_path, mo
     assert cfg["endpoint_url"] == "https://account.r2.cloudflarestorage.com"
 
 
+@pytest.mark.parametrize("name", ["cdn-assets-dev", "cloudflare_r2_json-2"])
+def test_plugins_resolves_existing_dev_provider(tmp_path, monkeypatch, name):
+    config = tmp_path / "config.json"
+    provider = {"env": {
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_ENABLED": "1",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_BUCKET": "cdn-assets-dev",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_ENDPOINT_URL": "https://dev.r2.cloudflarestorage.com",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_ACCESS_KEY_ID": "test-access",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_SECRET_ACCESS_KEY": "test-secret",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_OBJECT_PREFIX": "private-assets",
+        "CINTERFORGE_CLOUDFLARE_R2_DEV_REGION": "auto",
+    }}
+    providers = {name: provider, "cloudflare_r2_json": _dev_provider("cinterforge")}
+    config.write_text(json.dumps({"providers": providers}))
+    monkeypatch.setattr(mod, "_candidate_config_paths", lambda _: [config])
+    for selected in ("auto", name):
+        cfg = mod._load_config(config, selected, required_bucket="cdn-assets-dev")
+        assert cfg["bucket"] == "cdn-assets-dev"
+        assert cfg["endpoint_url"] == "https://dev.r2.cloudflarestorage.com"
+        assert cfg["access_key_id"] == "test-access"
+        assert cfg["secret_access_key"] == "test-secret"
+        assert cfg["object_prefix"] == "private-assets"
+        assert cfg["region"] == "auto"
+
+    provider["env"]["CINTERFORGE_CLOUDFLARE_R2_DEV_ENABLED"] = "0"
+    config.write_text(json.dumps({"providers": providers}))
+    with pytest.raises(KeyError, match="No enabled, complete"):
+        mod._load_config(config, "auto", required_bucket="cdn-assets-dev")
+    with pytest.raises(KeyError, match="provider disabled"):
+        mod._load_config(config, name, required_bucket="cdn-assets-dev")
+
+
 def test_companion_auto_uses_actual_complete_config_across_fallbacks(tmp_path, monkeypatch):
     first, second = tmp_path / "cfdev.json", tmp_path / "dev.json"
     first.write_text(json.dumps({"cloudflare_r2_companion": {"bucket": "cdn-assets-dev"}}))
