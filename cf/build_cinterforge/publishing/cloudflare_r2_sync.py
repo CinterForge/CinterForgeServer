@@ -439,31 +439,23 @@ def _canonical_uri(bucket: str, key: str = "") -> str:
 def _request(cfg: dict, method: str, key: str = "", query_params: dict[str, str] | None = None, body: bytes = b"", headers: dict[str, str] | None = None) -> tuple[int, dict, bytes]:
     query_params = query_params or {}
     headers = headers or {}
-    transient_statuses = {429, 500, 502, 503, 504}
-    max_attempts = 4
-    for attempt in range(1, max_attempts + 1):
-        canonical_uri = _canonical_uri(cfg["bucket"], key)
-        query = urllib.parse.urlencode(sorted(query_params.items()), quote_via=urllib.parse.quote)
-        payload_hash = hashlib.sha256(body).hexdigest()
-        signed_headers = _aws_sig_v4_headers(cfg, method, canonical_uri, query, payload_hash, headers)
-        url = cfg["endpoint_url"] + canonical_uri + (("?" + query) if query else "")
-        req = urllib.request.Request(url, data=body if method not in ("GET", "HEAD") else None, method=method)
-        for k, v in signed_headers.items():
-            req.add_header(k, v)
-        try:
-            with urllib.request.urlopen(req) as resp:
-                return resp.status, dict(resp.headers.items()), resp.read()
-        except urllib.error.HTTPError as e:
-            data = e.read()
-            if e.code in transient_statuses and attempt < max_attempts:
-                delay = float(2 ** (attempt - 1))
-                _log(
-                    f"retry {method} {key or '/'} after HTTP {e.code} "
-                    f"attempt={attempt}/{max_attempts} delay={delay:.1f}s"
-                )
-                time.sleep(delay)
-                continue
-            raise RuntimeError(f"R2 {method} {key or '/'} failed: HTTP {e.code}: {data[:1000]!r}") from e
+    canonical_uri = _canonical_uri(cfg["bucket"], key)
+    query = urllib.parse.urlencode(sorted(query_params.items()), quote_via=urllib.parse.quote)
+    payload_hash = hashlib.sha256(body).hexdigest()
+    signed_headers = _aws_sig_v4_headers(cfg, method, canonical_uri, query, payload_hash, headers)
+    url = cfg["endpoint_url"] + canonical_uri + (("?" + query) if query else "")
+    req = urllib.request.Request(url, data=body if method not in ("GET", "HEAD") else None, method=method)
+    for k, v in signed_headers.items():
+        req.add_header(k, v)
+    timeout = _download_timeout_seconds()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, dict(resp.headers.items()), resp.read()
+    except urllib.error.HTTPError as exc:
+        data = exc.read()
+        raise RuntimeError(f"R2 {method} {key or '/'} failed: HTTP {exc.code}: {data[:1000]!r}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise RuntimeError(f"R2 {method} {key or '/'} failed (timeout={timeout}s): {exc}") from exc
 
 
 def _list_remote(cfg: dict, prefix: str) -> dict[str, dict]:

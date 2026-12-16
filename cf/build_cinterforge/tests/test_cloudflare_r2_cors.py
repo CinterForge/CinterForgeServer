@@ -191,3 +191,19 @@ def test_legacy_companion_alias_fails_closed_for_public_or_ambiguous_buckets(tmp
         mod._load_config(config, "cloudflare_r2_companion")
     with pytest.raises(RuntimeError, match="may only use private bucket"):
         mod._load_config(config, "cloudflare_r2_companion", required_bucket="cinterforge")
+
+
+def test_signed_request_timeout_fails_without_retry(monkeypatch):
+    calls = []
+    monkeypatch.setenv('CINTERFORGE_CLOUDFLARE_IO_TIMEOUT_SECONDS', '30')
+    monkeypatch.setattr(mod, '_aws_sig_v4_headers', lambda *a: {})
+
+    def fail(request, *, timeout):
+        calls.append((request.get_method(), timeout))
+        raise TimeoutError('connection timed out')
+
+    monkeypatch.setattr(mod.urllib.request, 'urlopen', fail)
+    with pytest.raises(RuntimeError, match=r'R2 PUT catalog.jpg failed.*connection timed out'):
+        mod._request({'bucket': 'assets', 'endpoint_url': 'https://example.invalid'},
+                     'PUT', key='catalog.jpg', body=b'card')
+    assert calls == [('PUT', 30.0)]

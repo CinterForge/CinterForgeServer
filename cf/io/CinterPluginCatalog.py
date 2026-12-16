@@ -47,11 +47,13 @@ def distribution_records(manifest: dict) -> dict:
     for record in manifest['files']:
         relative = record.get('path', '')
         parts = relative.split('/')
-        if (len(parts) not in (2, 3) or any(not part or part.startswith('.') or
-                part == '__MACOSX' or '\\' in part or ':' in part for part in parts)
-                or parts[-1] != Path(parts[-1]).name or not parts[-1].endswith('.jpg')
-                or '/'.join(parts[:-1]) not in ('Packs', 'Templates', 'Catalog/Packs', 'Catalog/Templates')
-                or ('Packs' in parts and not re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', parts[-1]))):
+        safe = not any(not part or part.startswith('.') or part == '__MACOSX' or '\\' in part or ':' in part for part in parts)
+        card = (len(parts) in (2, 3) and parts[-1].endswith('.jpg')
+                and '/'.join(parts[:-1]) in ('Packs', 'Templates', 'Catalog/Packs', 'Catalog/Templates')
+                and ('Packs' not in parts or re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', parts[-1])))
+        database = len(parts) == 3 and parts[0] == 'Databases' and parts[-1].endswith('.db')
+        model = len(parts) >= 3 and parts[0] == 'Models' and re.fullmatch(r'[a-z0-9_-]+', parts[1])
+        if not safe or not (card or database or model):
             raise RuntimeError(f'Unsafe Plugins distribution path: {relative}')
         checksum, size = record.get('sha256'), record.get('bytes')
         if (not isinstance(checksum, str) or not re.fullmatch(r'[0-9a-f]{64}', checksum)
@@ -60,10 +62,84 @@ def distribution_records(manifest: dict) -> dict:
             raise RuntimeError(f'Invalid Plugins distribution record: {relative}')
         names.add(relative.casefold())
         records[relative] = record
+    catalog = manifest.get('catalog', {})
+    direct = catalog.get('third_party_delivery') == 'direct'
+    prepared = catalog.get('third_party_delivery') == 'prepared-indexes'
+    if prepared and any(path.startswith('Models/') for path in records):
+        raise RuntimeError('Prepared-index catalog must not distribute model weights')
+    collection = catalog.get('collection', [])
+    if direct and any(path.startswith(('Databases/', 'Models/')) for path in records):
+        raise RuntimeError('Direct acquisition catalog must not distribute third-party files')
+    catalog_only = set()
+    declared_raw = set()
+    collection_ids = set()
+    for row in collection:
+        identity = row.get('content_id')
+        if not isinstance(identity, str) or not re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*', identity) or identity.casefold() in collection_ids:
+            raise RuntimeError(f'Invalid or duplicate Catalog Pack: {identity}')
+        collection_ids.add(identity.casefold())
+        if row.get('pack_card_image') != f'Catalog/Packs/{identity}.jpg':
+            raise RuntimeError(f'Invalid Catalog listing path for {identity}')
+        kind, availability = row.get('payload_kind'), row.get('availability')
+        if kind in ('database', 'model', 'feature', 'application') or availability == 'coming_soon':
+            if row.get('payload_cards'):
+                raise RuntimeError(f'Catalog-only product has a Pack JPEG payload: {identity}')
+            catalog_only.add(f'Packs/{identity}.jpg')
+            raw = row.get('payload_files', [])
+            if not isinstance(raw, list) or len(raw) != len(set(raw)):
+                raise RuntimeError(f'Invalid raw payload list for {identity}')
+            if availability == 'coming_soon' or kind == 'feature':
+                if raw:
+                    raise RuntimeError(f'Unexpected payload for {identity}')
+            elif kind in ('database', 'model'):
+                if direct or (prepared and kind == 'model'):
+                    if kind == 'model' and row.get('acquisition') == 'built_in':
+                        if (raw or row.get('owner') != 'cinter' or row.get('built_in') is not True
+                                or not str(row.get('model_id', '')).startswith('pleias-') or row.get('installer')):
+                            raise RuntimeError(f'Invalid built-in model definition: {identity}')
+                        continue
+                    installer = row.get('installer')
+                    expected_id = (row.get('model_id') if kind == 'model' else
+                                   str(row.get('template_id', '')).removeprefix('INSTALL-DB-').casefold())
+                    if (raw or row.get('acquisition') != 'direct' or
+                            not isinstance(expected_id, str) or not re.fullmatch(r'[a-z0-9_-]+', expected_id) or
+                            installer != {'kind': kind, 'id': expected_id} or
+                            type(row.get('install_size_bytes')) is not int or row['install_size_bytes'] <= 0):
+                        raise RuntimeError(f'Invalid direct installer definition: {identity}')
+                    continue
+                prefix = 'Databases/' if kind == 'database' else 'Models/'
+                if not raw or any(path not in records or not path.startswith(prefix) for path in raw):
+                    raise RuntimeError(f'Missing raw payload for {identity}')
+                if row.get('download_size_bytes') != sum(records[path]['bytes'] for path in raw):
+                    raise RuntimeError(f'Incorrect payload size for {identity}')
+                if prepared and kind == 'database':
+                    provider = str(row.get('template_id', '')).removeprefix('INSTALL-DB-').casefold()
+                    if (row.get('acquisition') != 'prepared' or row.get('installer') != {'kind': 'database', 'id': provider}
+                            or raw != [catalog.get('databases', {}).get(provider)]):
+                        raise RuntimeError(f'Invalid prepared database installer: {identity}')
+                declared_raw.update(raw)
+    for key, model in catalog.get('forge_models', {}).items():
+        if (not (direct or prepared) or not re.fullmatch(r'[a-z0-9_-]+', key) or key.startswith('pleias-')
+                or model.get('owner') != 'forge-ai-control' or model.get('acquisition') != 'direct'
+                or model.get('installer') != {'kind': 'model', 'id': key}
+                or type(model.get('install_size_bytes')) is not int or model['install_size_bytes'] <= 0):
+            raise RuntimeError(f'Invalid Forge model definition: {key}')
+    for key, paths in catalog.get('models', {}).items():
+        if not isinstance(paths, list) or not paths or any(path not in records or not path.startswith(f'Models/{key}/') for path in paths):
+            raise RuntimeError(f'Invalid model payload inventory: {key}')
+        declared_raw.update(paths)
+    for key, path in catalog.get('databases', {}).items():
+        if path not in records or not path.startswith('Databases/'):
+            raise RuntimeError(f'Invalid database payload inventory: {key}')
+        declared_raw.add(path)
+    actual_raw = {path for path in records if path.startswith(('Databases/', 'Models/'))}
+    if actual_raw != declared_raw:
+        raise RuntimeError('Unlisted or missing independent Plugins payloads')
     for family in ('Packs', 'Templates'):
         full = {path for path in records if path.startswith(family + '/')}
         faces = {path.removeprefix('Catalog/') for path in records if path.startswith('Catalog/' + family + '/')}
-        if not full or full != faces:
+        expected = full | (catalog_only if family == 'Packs' else set())
+        if not full or full & catalog_only or expected != faces:
             raise RuntimeError(f'Incomplete Plugins installer/payload pairs: {family}')
     return records
 
