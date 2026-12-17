@@ -1315,6 +1315,46 @@ def test_glulxe_prebuilt_acquisition_integrity_reuse_and_rejection(tmp_path, mon
     assert (cache/g.ARCHIVE_NAME).read_bytes() == b'corrupt'
 
 
+@pytest.mark.parametrize('trust', ['system', 'managed', 'explicit', 'curl'])
+def test_glulxe_macos_https_transport(tmp_path, monkeypatch, trust):
+    from types import SimpleNamespace
+    from cf.ifserver.maintenance.install import glulxe_wasm_install as g
+    monkeypatch.setattr(g.sys, 'platform', 'darwin')
+    for name in ('SSL_CERT_FILE', 'CINTERFORGE_MANAGED_CA_FILE', 'CURL_CA_BUNDLE'):
+        monkeypatch.delenv(name, raising=False)
+    if trust == 'managed':
+        monkeypatch.setenv('SSL_CERT_FILE', '/managed/cacert.pem')
+        monkeypatch.setenv('CINTERFORGE_MANAGED_CA_FILE', '/managed/cacert.pem')
+    if trust == 'explicit':
+        monkeypatch.setenv('SSL_CERT_FILE', '/private/ca.pem')
+    if trust == 'curl':
+        monkeypatch.setenv('CURL_CA_BUNDLE', '/private/curl-ca.pem')
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[:2] == ['/usr/bin/curl', '--disable']
+        assert '--insecure' not in command and '--retry' not in command
+        assert command[command.index('--proto') + 1] == '=https'
+        assert command[command.index('--proto-redir') + 1] == '=https'
+        if trust in ('explicit', 'curl'):
+            assert command[command.index('--cacert')+1] == ('/private/ca.pem' if trust == 'explicit' else '/private/curl-ca.pem')
+        else:
+            assert '--cacert' not in command and 'SSL_CERT_FILE' not in kwargs['env']
+        Path(command[command.index('--output')+1]).write_bytes(b'fixture')
+        return SimpleNamespace(returncode=0, stderr='')
+    monkeypatch.setattr(g.subprocess, 'run', run)
+    destination = tmp_path / 'archive'
+    g._download(g.ARCHIVE_URL, destination)
+    assert destination.read_bytes() == b'fixture' and len(calls) == 1
+    with pytest.raises(ValueError, match='Unexpected Glulxe'):
+        g._download('http://registry.npmjs.org/', destination)
+    def failed(*args, **kwargs):
+        return SimpleNamespace(returncode=60, stderr='certificate verification failed')
+    monkeypatch.setattr(g.subprocess, 'run', failed)
+    with pytest.raises(RuntimeError, match='curl exit 60.*certificate verification failed'):
+        g._download(g.METADATA_URL, destination)
+
+
 def test_glulxe_real_prebuilt_input_output(tmp_path):
     """Execute the actual pinned VM and shared headless JS adapter, not a stub.
 

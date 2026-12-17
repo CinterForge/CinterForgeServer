@@ -12,6 +12,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import ssl
+import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -27,9 +30,39 @@ REQUIRED = ('package/build/glulxe.js', 'package/build/glulxe.wasm',
             'package/build/asyncglk.js', 'package/package.json')
 
 
+def _mac_download_environment() -> tuple[dict, str]:
+    # A relocated Python CA bundle is not the macOS system trust store.
+    # Preserve an explicitly configured private CA, but do not force the
+    # automatically selected toolchain CA onto the system HTTPS client.
+    env = dict(os.environ)
+    ca = env.get('SSL_CERT_FILE', '')
+    managed = env.pop('CINTERFORGE_MANAGED_CA_FILE', '')
+    if ca and ca == managed:
+        env.pop('SSL_CERT_FILE', None)
+        ca = ''
+    ca = env.get('CURL_CA_BUNDLE') or ca
+    return env, ca
+
+
 def _download(url: str, destination: Path) -> None:
+    if url not in (METADATA_URL, ARCHIVE_URL):
+        raise ValueError('Unexpected Glulxe acquisition URL')
+    if sys.platform == 'darwin':
+        env, ca = _mac_download_environment()
+        command = ['/usr/bin/curl', '--disable', '--fail', '--silent', '--show-error',
+                   '--location', '--proto', '=https', '--proto-redir', '=https',
+                   '--connect-timeout', '20', '--max-time', '120']
+        if ca:
+            command += ['--cacert', ca]
+        command += ['--output', str(destination), url]
+        result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+        if result.returncode:
+            raise RuntimeError(f'macOS HTTPS download failed (curl exit {result.returncode}): '
+                               f'{result.stderr.strip()}; trust: {ca or "system default"}')
+        return
     with urllib.request.urlopen(url, timeout=60) as response, destination.open('wb') as output:
         shutil.copyfileobj(response, output, 1024 * 1024)
+
 
 
 def _integrity(metadata: Path) -> str:
@@ -85,6 +118,11 @@ def acquire_glulxe_prebuilt(cache: Path, report=print) -> dict:
         report(f'[Cinter setup] Glulxe verified cached prebuilt: {archive}')
     except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError):
         report(f'[Cinter setup] Acquiring Glulxe prebuilt: {ARCHIVE_URL}')
+        if sys.platform == 'darwin':
+            _, ca = _mac_download_environment()
+            report(f'[Cinter setup] Glulxe HTTPS: /usr/bin/curl; trust: {ca or "macOS system default"}; Python: {sys.executable}')
+        else:
+            report(f'[Cinter setup] Glulxe HTTPS: {sys.executable}; CA: {ssl.get_default_verify_paths().cafile}')
         with tempfile.TemporaryDirectory(prefix='acquire-', dir=cache) as tmp:
             pending = Path(tmp)
             try:
