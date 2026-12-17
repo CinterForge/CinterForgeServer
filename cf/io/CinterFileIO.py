@@ -2763,6 +2763,12 @@ def cinterforgeRuntimeAssetPath(relative_path, must_exist=False):
   if storage_rel.lower().startswith("builds/"):
     storage_rel = storage_rel[len("Builds/"):]
 
+  desktop_root = os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+  if desktop_root and storage_rel.split("/", 1)[0] in ("Cards", "Catalog", "PlugIns"):
+    from cf.io.CinterIO import native_collection_asset_path
+    candidate = native_collection_asset_path(desktop_root, storage_rel, must_exist=must_exist)
+    return str(candidate) if candidate is not None else ""
+
   candidates = []
   storage_root = os.path.realpath(cinterforgeInstallStorageRootPath())
   if storage_rel.split("/", 1)[0] in ("Catalog", "PlugIns"):

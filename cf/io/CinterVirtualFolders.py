@@ -21,8 +21,13 @@ from cf.io.CinterLog import print_log
 def get_virtual_folder_storage_path(base_dir=None):
     """Get the path to the virtual folders JSON storage directory."""
     if base_dir is None:
-        from cf.io.CinterFileIO import cinterforgeDocumentsPath
-        base_dir = Path(cinterforgeDocumentsPath()) / "Collections"
+        native_root = os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+        if native_root:
+            from cf.io.CinterIO import application_root
+            base_dir = application_root(native_root) / "Collections"
+        else:
+            from cf.io.CinterFileIO import cinterforgeDocumentsPath
+            base_dir = Path(cinterforgeDocumentsPath()) / "Collections"
     path = Path(base_dir)
     path.mkdir(parents=True, exist_ok=True)
     return path

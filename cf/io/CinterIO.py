@@ -231,3 +231,23 @@ def cinterforgeApplicationRootPath(*, required=False):
     if required:
         raise FileNotFoundError(f'CinterForge application root missing: {root}')
     return None
+
+
+
+def native_collection_asset_path(native_root, relative, *, must_exist=True):
+    """Resolve only the installed native Card/Catalog/PlugIns authorities."""
+    root = application_root(native_root)
+    parts = relative.split('/')
+    if (len(parts) < 2 or parts[0] not in ('Cards', 'Catalog', 'PlugIns')
+            or any(not part or part in ('.', '..') or part.startswith('.')
+                   or '\\' in part or ':' in part or '\x00' in part for part in parts)):
+        return None
+    candidate = root.joinpath(*parts)
+    if any(p.is_symlink() for p in (candidate, *candidate.parents)
+           if p == root or root in p.parents):
+        return None
+    if not candidate.resolve().is_relative_to(root):
+        return None
+    if must_exist and not candidate.is_file():
+        return None
+    return candidate
