@@ -418,7 +418,8 @@ def _safe_filename(value: str) -> str:
 
 
 def _root() -> str:
-    return os.path.realpath(cinterforgeDocumentsPath())
+    native_root = os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+    return os.path.realpath(native_root or cinterforgeDocumentsPath())
 
 
 def conversations_dir() -> str:
@@ -1128,7 +1129,9 @@ def _template_image_path(conv_type: str) -> str:
     cfg = conv_type_config(conv_type)
     # Runtime consumes built template cards only. Source plugin folders are build
     # inputs and must not be read by the shipping Cinter path.
-    path = Path(_root()).resolve() / "Templates" / f"{cfg.conv_type}.jpg"
+    root = (Path(cinterforgeTemplatesPath()) if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+            else Path(_root()).resolve() / "Templates")
+    path = root / f"{cfg.conv_type}.jpg"
     return str(path) if path.is_file() else ""
 
 
@@ -1417,8 +1420,9 @@ def _materialize_installed_pack_conv_cards() -> list[str]:
     exact child CONV card written by Update Artwork.  Materialize those child
     cards into a deterministic cache so normal card readers can inspect them.
     """
-    models_root = cinterforgeDLCInstallPath()
-    cache_root = os.path.join(cinterforgeInstallStorageRootPath(), "Intermediates", "RuntimeRAGCards")
+    native_root = os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+    models_root = os.path.join(native_root, "PlugIns", "Packs") if native_root else cinterforgeDLCInstallPath()
+    cache_root = os.path.join(native_root or cinterforgeInstallStorageRootPath(), "Intermediates", "RuntimeRAGCards")
     out: list[str] = []
     if not os.path.isdir(models_root):
         return out
@@ -3295,6 +3299,9 @@ def _app_generative_models_candidates() -> list[Path]:
     # Mutable install storage can retain files from an older build (especially
     # when Steam installs the app on another drive/volume), so it is fallback
     # data only and must never override the running app's bundled manifest.
+    site = os.environ.get("CINTERFORGE_DESKTOP_SITE_ROOT")
+    if site:
+        candidates.append(Path(site) / "Code/Workspaces/Collection/generative_models.json")
     candidates.extend([
         app_root / "Templates" / "generative_models.json",
         app_root / "Data" / "generative_models.json",
@@ -3346,7 +3353,11 @@ def _load_app_pack_catalog() -> list[dict[str, Any]]:
 
 
 def _installed_pack_card_names() -> set[str]:
-    manifest_path = Path(cinterforgeInstallStorageRootPath()).resolve() / "PlugIns" / "cinterforge_installed_plugins.json"
+    from cf.io.CinterIO import application_root
+    root = (application_root(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])
+            if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+            else Path(cinterforgeInstallStorageRootPath()).resolve())
+    manifest_path = root / "PlugIns" / "cinterforge_installed_plugins.json"
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except Exception:
@@ -4074,6 +4085,55 @@ def _apply_text_model_contract(cinter, form: dict[str, str], conv_type: str, mod
     model_state["model_id"] = model_id
     model_state["model_name"] = model_name
     model_state["model_path"] = model_path
+
+
+def desktop_feature_inventory() -> dict[str, Any]:
+    """Project the verified native installation into the shared workspace contract.
+
+    Runtime definitions alone do not establish installation. Only installed
+    template Cards enable assistants; RAG and models use their existing owners.
+    """
+    if not os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT"):
+        raise RuntimeError("Native Desktop inventory requires native user storage")
+    from cf.io.CinterIO import application_root
+    root = application_root(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])
+    templates = Path(cinterforgeTemplatesPath())
+    installed = json.loads((root / "PlugIns" / "cinterforge_installed_plugins.json").read_text(encoding="utf-8"))
+    if installed.get("schema") != "cinterforge.installed_plugins.v2":
+        raise RuntimeError("Invalid native installed plugin inventory")
+    models = model_manifest_response()
+    packs = discover_rag_packs()
+    selected = set(installed.get("selected_templates", []))
+    for entry in installed.get("entries", []):
+        if entry.get("payload_installed") is True:
+            selected.update(entry.get("template_dests", []))
+    assistants = []
+    for key, cfg in CONV_TYPES.items():
+        if key == "CONV-HOPE" and os.environ.get("CINTERFORGE_BUILD_MODE") != "Debug":
+            continue
+        card = templates / (key + ".jpg")
+        if card.name not in selected or not card.is_file() or card.is_symlink():
+            continue
+        rag_available = any(pack.get("rag_pack_id") == cfg.default_pack for pack in packs)
+        assistants.append({
+            "assistant_id": cfg.game if key != "CONV-HOPE" else "hope",
+            "name": cfg.title.removesuffix(" Conversation"),
+            "installed": True, "visible": True, "rag_available": rag_available,
+            "runtime": {"conv_type": key, "title": cfg.title,
+                        "label": cfg.title.removesuffix(" Conversation"),
+                        "rag": cfg.rag_publisher, "data": cfg.data_code,
+                        "game": cfg.game, "rag_required": cfg.default_rag_enabled,
+                        "rag_pack": cfg.default_pack},
+        })
+    types = [entry["runtime"]["conv_type"] for entry in assistants]
+    payloads = [entry["pack_dest"] for entry in installed.get("entries", [])
+                if entry.get("payload_installed") is True and entry.get("pack_dest")]
+    return {"ok": True, "schema": "cinterforge.native-feature-inventory.v1",
+            "mode": "Terminal", "assistants": assistants,
+            "conversation_types": types, "payload_cards": payloads,
+            "model_manifest": models["manifest"],
+            "cinter_visible": "CONV-CINTER" in types,
+            "cinter_available": "CONV-CINTER" in types and bool(models["llm_models"])}
 
 
 def model_manifest_response(conv_type: str = "CONV-CINTER") -> dict[str, Any]:

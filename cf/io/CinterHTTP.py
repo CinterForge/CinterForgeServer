@@ -558,6 +558,16 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
         # In Cinter mode, reject HTTP path to avoid duplicate job.
         return web.json_response({"ok": False, "error": "Use cinter.command for /image"}, status=409)
 
+    if request.path == "/native/feature-inventory":
+        if not os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
+            return web.json_response({"ok": False, "error": "Native Desktop only"}, status=403)
+        try:
+            from cf.ai.CinterBrain import desktop_feature_inventory
+            return web.json_response(desktop_feature_inventory())
+        except Exception as exc:
+            print_log(f"[Native inventory] {exc!r}")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
     if request.path == "/automation/installed-plugins":
         try:
             import json as _json
@@ -569,7 +579,11 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
             force_rebuild = str(request.query.get("force", "")).strip().lower() in ("1", "true", "yes", "on")
             if force_rebuild:
                 cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
-            manifest_path = _Path(cinterforgeInstallStorageRootPath()) / "PlugIns" / "cinterforge_installed_plugins.json"
+            root = _Path(cinterforgeInstallStorageRootPath())
+            if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT"):
+                from cf.io.CinterIO import application_root
+                root = application_root(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])
+            manifest_path = root / "PlugIns" / "cinterforge_installed_plugins.json"
             if not manifest_path.is_file():
                 return web.json_response({"ok": True, "entries": [], "manifest_path": str(manifest_path), "missing": True})
             data = _json.loads(manifest_path.read_text(encoding="utf-8"))

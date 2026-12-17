@@ -26,8 +26,22 @@ def cinterforgeSourceRootPath(repo_root=None):
     packaged = os.environ.get("CINTERFORGE_IF_TOOLCHAIN_ROOT", "").strip()
     if packaged:
         source = Path(packaged).expanduser().resolve() / "CinterForgeServer"
-        if (source / "cf/io/CinterIO.py").is_file() and source == Path(__file__).resolve().parents[2]:
+        imported = Path(__file__).resolve().parents[2]
+        if (source / "cf/io/CinterIO.py").is_file() and source == imported:
             return source
+        # The Plugins local development producer deliberately uses the current
+        # sibling Server source with sealed RuntimeEnv native tools. Keep the
+        # installed/release source binding strict outside this explicit mode.
+        if os.environ.get("CINTERFORGE_LOCAL_DEV") == "1":
+            storage = os.environ.get("CINTERFORGE_STORAGE_ROOT", "").strip()
+            if storage:
+                builds = Path(storage).expanduser()
+                if (builds.is_absolute() and builds.name == "Builds"
+                        and imported == builds.resolve().parent / "CinterForgeServer"
+                        and (imported / "CinterCore.py").is_file()
+                        and (source / "cf/io/CinterIO.py").is_file()
+                        and (source.parent / "Tools/manifest.json").is_file()):
+                    return imported
         raise RuntimeError("Invalid packaged IF toolchain root")
     starts = [repo_root, os.environ.get("CINTER_REPO_ROOT"),
               os.environ.get("CINTER_HOPE_ROOT"), __file__]

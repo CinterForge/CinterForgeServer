@@ -2074,11 +2074,8 @@ async def initializeServer(cinter):
   source_checkout_root = "" if native_desktop else _cinterforgeSourceCheckoutRootPath(
     os.path.dirname(os.path.realpath(__file__)), cinterforgeAppRootPath(), os.getcwd())
   production_packaged_build = not bool(source_checkout_root)
-  if _cinterforgeIsDebugStorageMode():
-    psd_src_path = cinterforgeTemplateSourcePath() + separator
-    print_log("psd_src_path = " + psd_src_path)
-  else:
-    print_log("[CinterForgeStorage] Release/Production startup skips editable template-source lookup")
+  # Both Debug and Release consume the generated Card catalog. Runtime
+  # initialization does not resolve or access editable PSD/SVG authoring sources.
   placeholder_image_path = os.path.realpath(resource_path("Assets/Images/ArtworkPlaceHolder.png"))
   templates_dest_path = os.path.realpath(cinterforgeTemplatesPath()) + separator
   print_log("templates_dest_path = " + templates_dest_path)
@@ -2144,8 +2141,9 @@ async def initializeServer(cinter):
     # This private desktop development build stages every bundled product.
     # Development access is not a purchased entitlement or hosted account grant.
     parsed_data["entitlements"] = []
-    if native_desktop:
+    if native_desktop and parsed_data["build_mode"] == "Debug":
       parsed_data["entitlement_policy"] = "developer"
+      parsed_data["workspace_access"] = "Full"
     parsed_data["workspace_buttons"] = True
     parsed_data["status_bar"] = True
     parsed_data["help_button"] = False
@@ -2621,6 +2619,8 @@ def cinterforgeDLCInstallPath():
   #   Source:     <Cinter>/../Builds/Packs/Built/<DLC>/...
   #   Production: <install>/Models/<DLC>/...
   # Packs and PlugIns are sibling DLC roots and are not model DLCs.
+  if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT"):
+    return cinterforgePersistentUserDataPath("Models")
   root = cinterforgeInstallStorageRootPath()
   if Path(root).name == "Builds":
     return os.path.realpath(os.path.join(root, "Packs", "Built"))
