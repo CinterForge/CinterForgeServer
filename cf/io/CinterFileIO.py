@@ -2141,8 +2141,11 @@ async def initializeServer(cinter):
   elif app_host == "Desktop":
     parsed_data["app_mode"] = "Desktop"
     parsed_data["default_workspace"] = "Terminal"
-    # No paid capability is exposed until the hosted account authority supplies grants.
+    # This private desktop development build stages every bundled product.
+    # Development access is not a purchased entitlement or hosted account grant.
     parsed_data["entitlements"] = []
+    if native_desktop:
+      parsed_data["entitlement_policy"] = "developer"
     parsed_data["workspace_buttons"] = True
     parsed_data["status_bar"] = True
     parsed_data["help_button"] = False
@@ -3126,7 +3129,7 @@ def _cinterforge_is_pack_or_mod_listing_card(card_path, blobs):
     return True
   return False
 
-def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates):
+def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates, *, strict=False):
   """Extract Templates/* assets embedded in one Pack payload card.
 
   Pack payload cards are JPEG cards with the Pack archive embedded by writeEXIF.
@@ -3157,6 +3160,8 @@ def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates):
         continue
       result = get_embedded_asset_from_card(str(pack_card_path), asset_path)
       if not result:
+        if strict:
+          raise RuntimeError(f"Pack template asset missing: {pack_card_path} :: {asset_path}")
         print_log(f"[CinterForgeStorage] WARNING: Pack template asset missing: {pack_card_path} :: {asset_path}")
         continue
       data, _mime = result
@@ -3182,9 +3187,13 @@ def _cinterforge_extract_pack_templates(pack_card_path, plugins_templates):
           print_log(f"[CinterForgeStorage] skipped non-template Pack/MOD card embedded under Templates/: {pack_card_path} :: {asset_path}")
           continue
       except Exception as inspect_exc:
+        if strict:
+          raise
         print_log(f"[CinterForgeStorage] WARNING: could not validate extracted template card {dest}: {inspect_exc}")
       extracted.append(dest.name)
   except Exception as exc:
+    if strict:
+      raise
     print_log(f"[CinterForgeStorage] WARNING: failed to extract Pack templates from {pack_card_path}: {exc}")
   return extracted
 
@@ -3212,7 +3221,7 @@ def cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=False):
 
   _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = False
   runtime_sync(storage, packaged, pack_metadata=pack_metadata,
-               extract_templates=_cinterforge_extract_pack_templates)
+               extract_templates=lambda card, folder: _cinterforge_extract_pack_templates(card, folder, strict=packaged is not None))
   _CINTERFORGE_PLUGIN_TEMPLATE_SYNC_DONE = True
   print_log(f"[CinterForgeStorage] verified Catalog and installed PlugIns: {storage}")
 

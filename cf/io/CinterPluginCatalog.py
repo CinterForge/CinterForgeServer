@@ -201,8 +201,8 @@ def sync_catalog(root: Path, manifest: dict, fetch) -> None:
 
 
 def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path | None = None,
-                   pack_metadata, extract_templates) -> dict:
-    """Refresh installed selections only; never install catalog Pack faces.
+                   pack_metadata, extract_templates, install_all=False) -> dict:
+    """Reconcile selected payloads, or all bundled payloads for native startup.
 
     An installed Card is the payload itself. The manifest retains selected
     standalone templates and Pack-owned extracted template identities.
@@ -214,7 +214,15 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
     packs.mkdir(parents=True, exist_ok=True)
     templates.mkdir(parents=True, exist_ok=True)
     installed_path = plugins / INSTALLED_NAME
-    old = json.loads(installed_path.read_text()) if installed_path.is_file() else {}
+    try:
+        old = json.loads(installed_path.read_text()) if installed_path.is_file() else {}
+        if not isinstance(old, dict) or (old and old.get('schema') != 'cinterforge.installed_plugins.v2'):
+            raise ValueError('Invalid installed receipt')
+    except (ValueError, UnicodeError) as error:
+        if not install_all:
+            raise
+        print(f'[Plugins] Repairing damaged managed installation receipt: {error}', flush=True)
+        old = {}
     old_entries = {entry['pack_dest']: entry for entry in old.get('entries', []) if entry.get('payload_installed') is True}
     previous_children = {name for entry in old_entries.values() for name in entry.get('template_dests', [])}
     if any(not isinstance(name, str) or Path(name).name != name or not name.endswith('.jpg') for name in previous_children):
@@ -227,6 +235,9 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
         if bundled_templates and bundled_templates.is_dir():
             selected_templates.update(path.name for path in bundled_templates.glob('*.jpg') if not path.name.startswith('.'))
     selected_packs = set(old_entries)
+    if install_all:
+        selected_templates.update(Path(path).name for path in records if path.startswith('Templates/'))
+        selected_packs.update(Path(path).name for path in records if path.startswith('Packs/'))
     stale_faces = []
     for path in packs.glob('*.jpg'):
         if path.name.startswith('.'):
@@ -261,19 +272,27 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
                 raise RuntimeError(f'Installed Pack missing from Catalog and disk: {name}')
             checksum = record['sha256'] if record else digest(current)
             children = previous.get('template_dests', [])
+            child_hashes = previous.get('template_hashes', {})
             if (previous.get('sha256') != checksum or current != target or
-                    any(not _target(root, 'PlugIns/Templates/' + child).is_file() for child in children)):
+                    any(not _target(root, 'PlugIns/Templates/' + child).is_file() or
+                        (('Templates/' + child) not in records and
+                         digest(_target(root, 'PlugIns/Templates/' + child)) != child_hashes.get(child))
+                        for child in children)):
                 metadata = pack_metadata(current)
                 if not metadata:
                     raise RuntimeError(f'Installed Card has no Pack payload: {name}')
                 child_root = scratch / 'Children' / name
                 child_root.mkdir(parents=True)
                 children = extract_templates(current, child_root)
+                child_hashes = {}
                 for child in children:
                     if Path(child).name != child:
                         raise RuntimeError(f'Invalid extracted template: {child}')
                     source = child_root / child
+                    child_hashes[child] = digest(source)
                     dest = _target(root, 'PlugIns/Templates/' + child)
+                    if install_all and 'Templates/' + child in records:
+                        continue
                     if dest in changes and digest(changes[dest]) != digest(source):
                         raise RuntimeError(f'Conflicting installed template payloads: {child}')
                     if not dest.is_file() or digest(dest) != digest(source):
@@ -284,7 +303,7 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
             entries.append(dict(metadata, content_id=Path(name).stem, pack_dest=name,
                                 pack_runtime_ref=ref, source=ref, source_card_name=name,
                                 size=current.stat().st_size, sha256=checksum, payload_installed=True,
-                                template_dests=children))
+                                template_dests=children, template_hashes=child_hashes))
         for name in sorted(selected_templates):
             if Path(name).name != name or not name.endswith('.jpg'):
                 raise RuntimeError(f'Invalid installed template identity: {name}')
@@ -315,62 +334,109 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
     return result
 
 
-def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_templates) -> None:
-    """Use the same verified beta manifest with existing authorized R2 access.
+def stage_builtin_model(root: Path, manifest: dict, card: Path) -> None:
+    """Stream the original native v3 payload member, never acquire a model at launch."""
+    import struct
+    model = manifest.get('catalog', {}).get('builtin_model')
+    if not model:
+        raise RuntimeError('Bundled catalog is missing Cinter built-in model metadata')
+    asset = model.get('asset', '')
+    parts = asset.split('/')
+    if (model.get('id') != 'pleias-rag-1b-q4_k_m' or model.get('card') != 'Templates/CONV-CINTER.jpg'
+            or len(parts) != 2 or parts[0] != 'Models' or not re.fullmatch(r'[A-Za-z0-9_-]+\.gguf', parts[1])
+            or type(model.get('bytes')) is not int or model['bytes'] <= 0
+            or not re.fullmatch(r'[0-9a-f]{64}', str(model.get('sha256', '')))):
+        raise RuntimeError('Invalid bundled Cinter model metadata')
+    relative = f'Models/BuiltIn/{model["id"]}/{parts[1]}'
+    target = _target(root, relative)
+    if not matches(target, model):
+        # Read only the native manifest and selected member, not the entire Card into RAM.
+        with card.open('rb') as stream:
+            marker = re.search(rb'AI Control Data: (\d{16})', stream.read(1024 * 1024))
+            if not marker:
+                raise RuntimeError(f'Missing embedded model payload: {card}')
+            offset = int(marker.group(1))
+            stream.seek(offset)
+            header = stream.read(28)
+            if len(header) != 28 or header[:8] != b'04200420':
+                raise RuntimeError(f'Invalid native Card payload: {card}')
+            size, version, _, _, table_size = struct.unpack('<IIIII', header[8:])
+            if size != 28 or version != 3 or table_size < 32 or table_size > 800000 or table_size % 8:
+                raise RuntimeError(f'Invalid native Card offset table: {card}')
+            offsets = struct.unpack('<' + 'Q' * (table_size // 8), stream.read(table_size))
+            if (offsets[0] < 28 + table_size or offsets[-1] != card.stat().st_size - offset
+                    or any(a >= b for a, b in zip(offsets, offsets[1:]))
+                    or offsets[2] - offsets[1] > 16 * 1024 * 1024):
+                raise RuntimeError(f'Invalid native Card block boundaries: {card}')
+            stream.seek(offset + offsets[1])
+            inventory = json.loads(stream.read(offsets[2] - offsets[1]))
+            entries = [entry for entry in inventory.get('assets', []) if entry.get('path') == asset]
+            if inventory.get('format') != 'cinterforge.payload.assets' or len(entries) != 1:
+                raise RuntimeError(f'Missing exact Cinter model member: {asset}')
+            block = entries[0].get('block')
+            if type(block) is not int or not 2 <= block < len(offsets) - 1 or offsets[block + 1] - offsets[block] != model['bytes']:
+                raise RuntimeError(f'Cinter model block size mismatch: {asset}')
+            with tempfile.TemporaryDirectory(prefix='builtin-', dir=_scratch(root)) as work:
+                candidate = Path(work) / parts[1]
+                stream.seek(offset + offsets[block])
+                remaining = model['bytes']
+                checksum = hashlib.sha256()
+                with candidate.open('wb') as out:
+                    while remaining:
+                        data = stream.read(min(remaining, 4 * 1024 * 1024))
+                        if not data:
+                            raise RuntimeError(f'Truncated Cinter model: {asset}')
+                        checksum.update(data)
+                        out.write(data)
+                        remaining -= len(data)
+                if checksum.hexdigest() != model['sha256']:
+                    raise RuntimeError(f'Cinter model checksum mismatch: {asset}')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(candidate, target)
+    write_manifest(_target(root, str(Path(relative).parent / 'cinterforge-model.json').replace('\\', '/')),
+                   dict(model, filename=parts[1], precision='q4_k_m', size=model['bytes'], builtin_owner='Cinter'))
 
-    No dev credentials are bundled. Offline/native installs without a private
-    transport use their verified local/bundled catalog and bundled base Cards.
-    An explicit HTTPS distribution endpoint can supply authorized downloads.
+
+def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_templates) -> None:
+    """Reconcile all bundled content on every native launch, entirely offline.
+
+    Distribution transport is an explicit Setup/installer action, never startup.
+    The sealed application catalog is authoritative even when a stale local
+    catalog or developer R2 credentials exist.
     """
-    from urllib.request import urlopen
-    from urllib.parse import urlsplit, quote
-    channel = os.environ.get('CINTERFORGE_PLUGIN_CHANNEL', 'beta')
-    if channel not in ('beta', 'internal'):
-        raise RuntimeError(f'Unsupported Plugins channel: {channel}')
-    prefix = f'CinterForgePlugins/Distribution/{channel}/Native/'
-    url = os.environ.get('CINTERFORGE_PLUGIN_DISTRIBUTION_URL', '').rstrip('/')
-    config = Path(os.environ.get('CINTERFORGE_CLOUDFLARE_CONFIG') or os.environ.get('CINTER_CLOUDFLARE_CONFIG') or Path.home() / 'cfdev/config.json')
-    transport = None
-    if url:
-        parsed = urlsplit(url)
-        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise RuntimeError('Plugins distribution requires an authorized HTTPS endpoint')
-        with urlopen(url + '/manifest.json', timeout=30) as response:
-            manifest = json.load(response)
-    elif config.is_file():
-        from cf.build_cinterforge.publishing import cloudflare_r2_sync as transport
-        cfg = transport._load_config(config, 'auto', required_bucket='cdn-assets-dev')
-        _, _, body = transport._request(cfg, 'GET', key=prefix + 'manifest.json')
-        manifest = json.loads(body)
-    else:
-        local = root / 'Catalog' / MANIFEST_NAME
-        bundled = packaged / MANIFEST_NAME if packaged else None
-        manifest_path = local if local.is_file() else bundled
-        if not manifest_path or not manifest_path.is_file():
-            raise RuntimeError('Plugins distribution manifest not installed; run Plugins Setup or use an authorized distribution')
-        manifest = json.loads(manifest_path.read_text())
-    if manifest.get('channel') != channel:
-        raise RuntimeError('Plugins distribution channel mismatch')
-    base_templates = packaged.parent / 'PlugIns/Templates' if packaged else None
+    local = root / 'Catalog'
+    source_root = packaged if packaged is not None else local
+    manifest_path = source_root / MANIFEST_NAME
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise RuntimeError(f'Missing verified local Plugins catalog: {manifest_path}')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    records = distribution_records(manifest)
 
     def fetch(record, target):
         relative = record['path']
-        source = None
-        if packaged and relative.startswith('Catalog/'):
-            source = packaged / relative.removeprefix('Catalog/')
-        elif base_templates and relative.startswith('Templates/'):
-            source = base_templates / Path(relative).name
-        if source and matches(source, record):
-            shutil.copyfile(source, target)
-        elif url:
-            suffix = record['key'].removeprefix(prefix)
-            with urlopen(url + '/' + quote(suffix, safe='/'), timeout=120) as response, target.open('wb') as output:
-                shutil.copyfileobj(response, output)
-        elif transport:
-            transport._get_file(cfg, record['key'], target, expected_size=record['bytes'])
-        else:
-            raise RuntimeError(f'Installed Plugins update requires authorized download: {relative}')
+        if not relative.startswith(('Catalog/', 'Packs/', 'Templates/')):
+            raise RuntimeError(f'Optional payload cannot be installed at startup: {relative}')
+        source = source_root / relative.removeprefix('Catalog/')
+        if not matches(source, record):
+            raise RuntimeError(f'Local bundled payload missing or damaged: {source}; launch intact installation media')
+        shutil.copyfile(source, target)
 
-    sync_catalog(root, manifest, fetch)
-    sync_installed(root, manifest, fetch, bundled_templates=base_templates,
+    if packaged is not None:
+        verified = {}
+        for relative, record in records.items():
+            if not relative.startswith(('Catalog/', 'Packs/', 'Templates/')):
+                continue
+            source = source_root / relative.removeprefix('Catalog/')
+            identity = (record['bytes'], record['sha256'])
+            if source in verified:
+                if verified[source] != identity:
+                    raise RuntimeError(f'Conflicting bundled aliases: {source}')
+                continue
+            if not matches(source, record):
+                raise RuntimeError(f'Local bundled payload missing or damaged: {source}; launch intact installation media')
+            verified[source] = identity
+        sync_catalog(root, manifest, fetch)
+    sync_installed(root, manifest, fetch, install_all=packaged is not None,
                    pack_metadata=pack_metadata, extract_templates=extract_templates)
+    if packaged is not None:
+        stage_builtin_model(root, manifest, source_root / 'Templates/CONV-CINTER.jpg')

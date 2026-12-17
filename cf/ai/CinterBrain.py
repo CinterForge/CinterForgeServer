@@ -3479,6 +3479,25 @@ def _json_from_app_manifest() -> dict[str, Any] | None:
 
 def _load_generative_models_manifest_from_app(form: dict[str, str] | None = None) -> dict[str, Any]:
     manifest = _json_from_app_manifest()
+    # The desktop bundle already verified and staged the designated Cinter model.
+    # Project that same catalog identity into the existing model selector.
+    if os.environ.get("CINTERFORGE_DESKTOP_CATALOG_ROOT"):
+        from cf.io.CinterPluginCatalog import MANIFEST_NAME
+        from cf.io.CinterIO import application_root
+        root = application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None)
+        catalog = json.loads((root / "Catalog" / MANIFEST_NAME).read_text(encoding="utf-8"))
+        model = catalog["catalog"]["builtin_model"]
+        model_id = model["id"]
+        relative = f'BuiltIn/{model_id}/{Path(model["asset"]).name}'
+        manifest = manifest or {"buckets": [], "defaults": {}}
+        for bucket in manifest["buckets"]:
+            bucket["models"] = [row for row in bucket.get("models", [])
+                                if row.get("id") != model_id]
+        manifest["buckets"].append({"name": "Cinter", "models": [{
+            "id": model_id, "name": "Pleias-RAG-1B Q4_K_M", "selection_kind": "llm",
+            "runtime": "gguf", "model_file_path": relative, "size_bytes": model["bytes"],
+            "built_in": True}]})
+        manifest.setdefault("defaults", {})["llm_model_id"] = model_id
     if manifest is not None:
         return manifest
     searched = ", ".join(str(p) for p in _app_generative_models_candidates())

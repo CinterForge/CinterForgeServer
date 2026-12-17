@@ -623,6 +623,9 @@ def main(args):
           if owner_watch is not None:
               owner_watch.result()
           return 0
+      if args.native_session:
+          from cf.io.CinterFileIO import cinterforgeSyncPluginTemplatesFromInstalledDLCModels
+          cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
       start_http_server(native_token=native_token)
       if stop_event.is_set():
           if owner_watch is not None:
