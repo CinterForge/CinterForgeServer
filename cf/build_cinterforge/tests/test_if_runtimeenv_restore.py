@@ -3669,3 +3669,77 @@ def test_shared_story_production_reuses_receipt_across_interpreters(tmp_path, mo
     assert i.ensure_story_production('server-python', lambda _: None) is False
     assert len(calls) == 4
     assert compiled.read_text() == 'changed'
+
+
+def test_if_pack_context_uses_producer_not_host_python(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+    # This runtime stand-in exercises the actual subprocess/result boundary,
+    # not a mocked import into the lightweight host interpreter.
+    runtime = tmp_path/'producer.py'
+    assets = tmp_path/'Assets'
+    url = 'https://public.example/assets'
+    runtime.write_text('import json, os, sys\n'
+        'assert sys.argv[1:] == ["-B", "-m", "cf.build_cinterforge.interactiveFiction.lifecycle", "pack-context"]\n'
+        'print("[Cinter IF pack context] " + json.dumps([os.environ["TEST_ASSETS"], os.environ["TEST_PUBLIC_URL"]]))\n')
+    real_run = subprocess.run
+    calls = []
+    def run(cmd, **kw):
+        assert cmd[0] == 'verified-runtime-python'
+        assert kw['cwd'] == i.SERVER
+        calls.append(cmd)
+        return real_run([sys.executable, str(runtime), *cmd[1:]], **kw)
+    monkeypatch.setattr(i.subprocess, 'run', run)
+    monkeypatch.setattr(i, '_pack_context', lambda: pytest.fail('runtime imported into build controller'))
+    env = {'TEST_ASSETS': str(assets), 'TEST_PUBLIC_URL': url}
+    context = i._pack_context_in_runtime('verified-runtime-python', lambda _:None, env)
+    assert context == (str(assets), url)
+    assert len(calls) == 1
+    monkeypatch.setattr(i, '_build_projects', lambda: [])
+    monkeypatch.setattr(i, '_catalog_outputs', lambda _: 'catalog-hash')
+    signatures = []
+    def signature(paths, hashes, **kwargs):
+        signatures.append(paths)
+        return 'input-hash'
+    monkeypatch.setattr(i, 'build_signature', signature)
+    assert i._pack_signature(None, context=context) == ['catalog-hash', 'input-hash', 'input-hash', url]
+    assert assets in signatures[0]
+
+
+def test_if_pack_context_failure_surfaces_runtime_error(monkeypatch):
+    import subprocess
+    messages = []
+    monkeypatch.setattr(i.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout='ModuleNotFoundError: runtime dependency\n'))
+    with pytest.raises(RuntimeError, match='packaging context failed'):
+        i._pack_context_in_runtime('runtime-python', messages.append, {})
+    assert 'ModuleNotFoundError: runtime dependency' in messages
+
+
+def test_if_packaging_failure_preserves_production_receipt(tmp_path, monkeypatch):
+    import json
+    receipts = tmp_path/'Intermediates/RuntimeEnvIF'
+    receipts.mkdir(parents=True)
+    monkeypatch.setattr(i, 'root', lambda: tmp_path)
+    monkeypatch.setattr(i, '_require_production_setup', lambda: receipts)
+    monkeypatch.setattr(i, '_validate_tools', lambda *a: {})
+    monkeypatch.setattr(i, '_environment', lambda _: {})
+    monkeypatch.setattr(i, '_pack_context_in_runtime', lambda *a: (str(tmp_path/'Assets'), 'https://example.invalid/assets'))
+    production = receipts/'story-production.json'
+    calls = []
+    def produce(*a, **k):
+        i._build_phase(production, lambda: 'authored', lambda: 'verified',
+                       lambda: calls.append('production'), lambda _:None, 'production')
+    monkeypatch.setattr(i, 'ensure_story_production', produce)
+    monkeypatch.setattr(i, '_pack_signature', lambda h, **k: 'pack-inputs')
+    monkeypatch.setattr(i, '_pack_outputs', lambda h: 'pack-outputs')
+    def run(*a, **k):
+        calls.append('package')
+        raise RuntimeError('packaging failed')
+    monkeypatch.setattr(i, '_run', run)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match='packaging failed'):
+            i.build('runtime-python', lambda _:None)
+        assert json.loads(production.read_text())['outputs'] == 'verified'
+        assert not (receipts/'story-packaging.json').exists()
+    assert calls == ['production', 'package', 'package']

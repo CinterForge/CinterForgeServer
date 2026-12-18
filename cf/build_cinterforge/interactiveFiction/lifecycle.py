@@ -715,17 +715,54 @@ def _catalog_outputs(hashes):
         return None
 
 
-def _pack_signature(hashes):
+def _pack_context():
+    # Asset management imports the full runtime (including openpyxl and the
+    # Card image dependencies). Only invoke this in the verified RuntimeEnv.
     from cf.ifserver.assets.asset_management import assets_root
     from .stage_if_story_products import _public_asset_base_url
+    return str(assets_root()), _public_asset_base_url()
+
+
+def _pack_context_in_runtime(python, report, env):
+    # The outer Server lifecycle runs on the lightweight build Python. Resolve
+    # packaging authority under the very same interpreter and environment as
+    # the packaging commands, rather than importing the runtime into the host.
+    cmd = [str(python), '-B', '-m',
+           'cf.build_cinterforge.interactiveFiction.lifecycle', 'pack-context']
+    report('[Cinter IF] ' + ' '.join(cmd))
+    proc = subprocess.run(cmd, cwd=SERVER, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace')
+    prefix = '[Cinter IF pack context] '
+    context = []
+    for line in proc.stdout.splitlines():
+        if line.startswith(prefix):
+            context.append(line[len(prefix):])
+        else:
+            report(line)
+    if proc.returncode:
+        raise RuntimeError(f'IF RuntimeEnv packaging context failed (exit {proc.returncode})')
+    if len(context) != 1:
+        raise RuntimeError('IF RuntimeEnv did not return one packaging context')
+    result = json.loads(context[0])
+    if (not isinstance(result, list) or len(result) != 2
+            or not all(isinstance(value, str) and value for value in result)
+            or not Path(result[0]).is_absolute()):
+        raise RuntimeError('Invalid IF RuntimeEnv packaging context')
+    return tuple(result)
+
+
+def _pack_signature(hashes, *, context=None):
+    # Plugins already runs inside its verified RuntimeEnv; Server supplies
+    # the context from its separate producer Python explicitly.
+    assets, public_url = _pack_context() if context is None else context
     authored = [p for project in _build_projects() for p in _project_inputs(project)]
     recipes = [SERVER/'cf/build_cinterforge/interactiveFiction',
                SERVER/'cf/ifserver/maintenance/runtime_staging.py',
                SERVER/'cf/ifserver/data/project_catalog.py', browser_root(),
-               root().parent/'Assets', assets_root(), root()/'Glulxe/Runtime']
+               root().parent/'Assets', Path(assets), root()/'Glulxe/Runtime']
     return [_catalog_outputs(hashes), build_signature(recipes, hashes),
             build_signature(authored, hashes, ignore=_AUTHORED_IGNORE),
-            _public_asset_base_url()]
+            public_url]
 
 
 def _pack_outputs(hashes):
@@ -842,8 +879,9 @@ def build(python, report):
         _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
 
     try:
+        context = _pack_context_in_runtime(python, report, env)
         ensure_story_production(python, report, env=env, hashes=hashes)
-        _build_phase(receipts/'story-packaging.json', lambda: _pack_signature(hashes),
+        _build_phase(receipts/'story-packaging.json', lambda: _pack_signature(hashes, context=context),
                      lambda: _pack_outputs(hashes), package, report, 'story packaging')
     finally:
         hashes.save()
@@ -1114,6 +1152,9 @@ def publish(python, channel, report):
     _run(python,'cf.build_cinterforge.interactiveFiction.publish_interactive_fiction',report,_environment(),'--repo-root',WORKSPACE,'--config',config,'--channel',channel,expected_publish_route=route)
 
 def main():
+    if sys.argv[1:]==['pack-context']:
+        print('[Cinter IF pack context] ' + json.dumps(_pack_context()))
+        return 0
     if sys.argv[1:]==['browser-inputs']:
         from cf.ifserver.maintenance.install.bocfel_wasm_install import ensure_bocfel_wasm
         ensure_bocfel_wasm(WORKSPACE, acquire_missing=True)
