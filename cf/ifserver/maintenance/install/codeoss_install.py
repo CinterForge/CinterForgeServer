@@ -7,6 +7,7 @@ third-party-web-tool package and never require Git, Node, npm, or node_modules.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import errno
 import hashlib
 import html
@@ -145,15 +146,45 @@ def codeoss_is_installed(repo_root: Path | None = None) -> bool:
         return False
 
 
+@contextmanager
+def _build_process_environment(env: dict[str, str] | None):
+    """Keep deep build temp roots usable by macOS Unix-domain IPC clients.
+
+    tsx appends a uid directory and a pid-based socket name to os.tmpdir().
+    Darwin's sockaddr_un.sun_path has only 104 bytes, including the NUL.
+    Preserve the build's real scratch location; expose it to this child and
+    descendants through a private, short-lived alias, not a second temp store.
+    """
+    if env is None or platform.system().lower() != "darwin":
+        yield env
+        return
+    temp_root = next((env[key] for key in ("TMPDIR", "TMP", "TEMP") if env.get(key)), "/tmp")
+    # Reserve room for the socket's directory and filename (including uid/pid).
+    if len(os.fsencode(temp_root)) <= 64:
+        yield env
+        return
+    real_root = Path(temp_root).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="codeoss-", dir=real_root) as scratch:
+        # mkdtemp creates a mode-0700 directory; no shared predictable symlink.
+        # Only this alias is outside Intermediates; all child files are inside it.
+        with tempfile.TemporaryDirectory(prefix="cf-", dir="/tmp") as alias_dir:
+            alias = Path(alias_dir) / "t"
+            alias.symlink_to(scratch, target_is_directory=True)
+            child_env = dict(env, TMPDIR=str(alias), TMP=str(alias), TEMP=str(alias))
+            _log(f"short macOS IPC temp path: {alias} -> {scratch}")
+            yield child_env
+
+
 def _run_checked(
     args: list[str], *, cwd: Path | None = None, timeout: int = 3600, env: dict[str, str] | None = None
 ) -> None:
-    completed = run_process(
-        args, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, env=env
-    )
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()
-        raise RuntimeError(f"Code - OSS command failed ({' '.join(args)}): {detail[-4000:]}")
+    with _build_process_environment(env) as child_env:
+        completed = run_process(
+            args, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, env=child_env
+        )
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip()
+            raise RuntimeError(f"Code - OSS command failed ({' '.join(args)}): {detail[-4000:]}")
 
 
 def _sync_checkout(source: Path, *, refresh: bool, ref: str) -> str:

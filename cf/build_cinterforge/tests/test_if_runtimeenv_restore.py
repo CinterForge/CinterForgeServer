@@ -385,6 +385,74 @@ def test_ifplayer_codeoss_reuses_legacy_archive_without_touching_terminal(tmp_pa
     assert {p.relative_to(terminal):p.read_bytes() for p in terminal.rglob('*') if p.is_file()} == before
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_codeoss_deep_mac_build_temp_supports_real_node_ipc(tmp_path, monkeypatch, fail):
+    import os
+    import shutil
+    import socket
+    import sys
+    from cf.ifserver.maintenance.install import codeoss_install as code
+
+    if not hasattr(socket, "AF_UNIX") or sys.platform == "win32":
+        pytest.skip("requires Unix-domain sockets")
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("requires real Node.js")
+    root = tmp_path / "deep developer checkout" / ("a" * 55) / "Builds/Applications/CinterForgeServer/Intermediates/Temp"
+    root.mkdir(parents=True)
+    original = dict(os.environ, TMPDIR=str(root), TMP=str(root), TEMP=str(root))
+    sock = root / "tsx-501/990.pipe"
+    sock.parent.mkdir()
+    assert len(os.fsencode(sock)) > 104
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        with pytest.raises(OSError):
+            listener.bind(str(sock))
+    monkeypatch.setattr(code.platform, "system", lambda: "Darwin")
+    evidence = tmp_path / "evidence.json"
+    script = """
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net');
+const temp = os.tmpdir();
+const dir = path.join(temp, 'tsx-501'); fs.mkdirSync(dir);
+const pipe = path.join(dir, '990.pipe');
+const server = net.createServer();
+server.listen(pipe, () => {
+  fs.writeFileSync(process.argv[1], JSON.stringify({temp, real: fs.realpathSync(temp), pipe, aliases: [process.env.TMPDIR, process.env.TMP, process.env.TEMP]}));
+  server.close(() => { if (process.argv[2] === 'fail') { console.error('intentional failure'); process.exitCode = 1; } });
+});
+"""
+    cmd = [node, '-e', script, str(evidence), 'fail' if fail else 'pass']
+    if fail:
+        with pytest.raises(RuntimeError, match='intentional failure'):
+            code._run_checked(cmd, env=original, timeout=10)
+    else:
+        code._run_checked(cmd, env=original, timeout=10)
+    import json
+    result = json.loads(evidence.read_text())
+    alias = Path(result['temp'])
+    real = Path(result['real'])
+    assert len(os.fsencode(result['pipe'])) < 104
+    assert result['aliases'] == [str(alias)] * 3
+    assert real.parent == root.resolve()
+    assert not alias.parent.exists()
+    assert not real.exists()
+    assert original['TMPDIR'] == str(root)
+    assert sorted(p.name for p in root.iterdir()) == ['tsx-501']
+
+
+def test_codeoss_temp_environment_leaves_short_and_non_mac_paths_unchanged(monkeypatch):
+    from cf.ifserver.maintenance.install import codeoss_install as code
+    short = {'TMPDIR': '/tmp'}
+    long = {'TMPDIR': '/tmp/' + 'x' * 120}
+    monkeypatch.setattr(code.platform, 'system', lambda: 'Darwin')
+    with code._build_process_environment(short) as child:
+        assert child is short
+    monkeypatch.setattr(code.platform, 'system', lambda: 'Linux')
+    with code._build_process_environment(long) as child:
+        assert child is long
+    with code._build_process_environment(None) as child:
+        assert child is None
+
+
 def test_ifplayer_codeoss_refuses_foreign_checkout_without_mutating_it(tmp_path):
     import shutil
     import subprocess
