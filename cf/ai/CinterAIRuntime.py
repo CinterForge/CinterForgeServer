@@ -1346,6 +1346,12 @@ class CinterTextRequest:
     temperature: float = 0.6
     top_p: float = 0.95
     selected_model: CinterAIModel | None = None
+    # Server-owned retrieval context. Never infer sources from a formatted chat prompt.
+    rag_query: str | None = None
+    rag_sources: tuple[str, ...] = ()
+    # Explicit server-owned chat intent; other text tasks retain their native protocol.
+    conversation_mode: str = ""
+    conversation_history: tuple[str, ...] = ()
 
     @classmethod
     # Build a text request from explicit hidden fields without backend guessing.
@@ -2347,9 +2353,11 @@ class CinterGGUFTextRuntime:
         fast = PreTrainedTokenizerFast(tokenizer_file=str(target), clean_up_tokenization_spaces=False,
                                       unk_token='[UNK]', eos_token='<|end_of_text|>', bos_token='<|begin_of_text|>', pad_token='[PAD]')
         vocab = fast.get_vocab()
-        required = ('<|query_start|>', '<|query_end|>', '<|answer_start|>', '<|answer_end|>')
-        if any(token not in vocab for token in required):
-            raise ValueError('Pleias tokenizer lacks required query/answer controls')
+        required = ('<|query_start|>', '<|query_end|>', '<|source_start|>', '<|source_id|>',
+                    '<|source_end|>', '<|language_start|>', '<|answer_start|>', '<|answer_end|>')
+        if any(token not in vocab or fast.encode(token, add_special_tokens=False) != [vocab[token]]
+               for token in required):
+            raise ValueError('Pleias tokenizer lacks single-token query/source/answer controls')
         return LlamaHFTokenizer(fast), vocab
 
     @staticmethod
@@ -2519,10 +2527,38 @@ class CinterGGUFTextRuntime:
         """
         system = request.system_prompt or "You are Cinter. Be brief."
         if self._is_pleias(request):
-            # Pleias is a query/source reasoning model, not a ChatML model.
-            # Preserve the actual conversation and grounding instructions inside
-            # the query; never fabricate retrieved source IDs.
-            return "<|query_start|>" + system.strip() + "\n" + request.prompt.strip() + "<|query_end|><|answer_start|>"
+            # The original Pleias-RAG-1B tokenizer/library uses source_id and
+            # answer_start (not the incompatible names in some GGUF readmes).
+            # Preserve native controls. Conversational style belongs inside the
+            # query; only actual retrieved evidence belongs in source passages.
+            def content(value):
+                return re.sub(r"<\|[^|]*\|>", "", str(value or "")).strip()
+            query = content(request.rag_query if request.rag_query is not None else request.prompt)
+            if not query:
+                raise ValueError("Pleias query is empty")
+            if request.conversation_mode == "direct":
+                # The plain-chat caller supplies a concise identity/style prompt.
+                # Recent chat is context, never evidence or artificial sources.
+                history = "\n".join(content(item)[:500] for item in request.conversation_history[-8:])
+                query = (content(system) + "\n"
+                         "Reply in natural conversation, directly to the current message. "
+                         "Use first person when speaking about yourself. "
+                         "If you don't know, say so briefly. "
+                         "Give an answer in your own words without citations.\n"
+                         + ("Recent conversation:\n" + history + "\n" if history else "")
+                         + "Current message: " + query)
+            elif request.conversation_mode == "grounded":
+                query = (content(system) + "\nRespond in friendly, natural conversation. "
+                         "Use the supplied passages for factual claims; acknowledge unknowns briefly.\n"
+                         "Current question: " + query)
+            parts = ["<|query_start|>" + query + "<|query_end|>"]
+            for index, text in enumerate((content(item) for item in request.rag_sources), 1):
+                if text:
+                    parts.append(f"<|source_start|><|source_id|>{index} {text}<|source_end|>")
+            # Grounded turns follow the original library's reasoning format.
+            # Source-free direct mode is experimental; no artificial sources.
+            parts.append("<|language_start|>" if len(parts) > 1 else "<|answer_start|>")
+            return "\n".join(parts)
         return (
             "<|im_start|>system\n" + system.strip() + "<|im_end|>\n"
             "<|im_start|>user\n" + request.prompt.strip() + "<|im_end|>\n"
@@ -2536,18 +2572,68 @@ class CinterGGUFTextRuntime:
 
     def generate(self, request: CinterTextRequest) -> str:
         llama = self._load_llama(request)
-        result = llama(
-            self._format_prompt(request),
-            max_tokens=request.max_tokens,
-            temperature=request.temperature,
-            top_p=request.top_p,
-            stop=(['<|answer_end|>', '<|query_start|>', '</s>'] if self._is_pleias(request)
-                  else ["<|im_end|>", "<|im_start|>", "<|user|>", "<|system|>", "</s>"]),
-        )
-        choices = result.get("choices") if isinstance(result, dict) else None
-        if choices:
-            return str(choices[0].get("text") or "").strip()
-        return str(result or "").strip()
+        pleias = self._is_pleias(request)
+        formatted = self._format_prompt(request)
+        if pleias:
+            # llama-cpp-python's ordinary completion API decodes with
+            # skip_special_tokens=True for an HF tokenizer. Generate token IDs
+            # explicitly, so the answer boundary and stopping controls survive.
+            tokenizer = llama.tokenizer_.hf_tokenizer
+            vocab = tokenizer.get_vocab()
+            prompt = tokenizer.encode(formatted, add_special_tokens=False)
+            limit = min(request.max_tokens, llama.n_ctx() - len(prompt))
+            if limit <= 0:
+                raise ValueError("Pleias query and sources exceed the local context window")
+            stops = {llama.token_eos(), vocab["<|answer_end|>"], vocab["<|query_start|>"]}
+            if "<|end_of_text|>" in vocab:
+                stops.add(vocab["<|end_of_text|>"])
+            from itertools import islice
+            tokens = []
+            stream = llama.generate(prompt, temp=request.temperature, top_p=request.top_p, repeat_penalty=1.0, reset=True)
+            try:
+                for token in islice(stream, limit):
+                    if token in stops:
+                        break
+                    tokens.append(token)
+            finally:
+                stream.close()
+            text = tokenizer.decode(tokens, skip_special_tokens=False).strip()
+        else:
+            result = llama(formatted, max_tokens=request.max_tokens, temperature=request.temperature,
+                           top_p=request.top_p, stop=["<|im_end|>", "<|im_start|>", "<|user|>", "<|system|>", "</s>"])
+            choices = result.get("choices") if isinstance(result, dict) else None
+            text = str(choices[0].get("text") or "").strip() if choices else str(result or "").strip()
+        if pleias:
+            marker = "<|answer_start|>"
+            if marker in text:
+                text = text.split(marker, 1)[1].strip()
+            elif formatted.endswith("<|language_start|>") or re.search(r"<\|(?:language|query_analysis|query_report|source_analysis|source_report|draft)_", text):
+                # Never expose the reasoning/draft sequence as the answer.
+                raise RuntimeError("Pleias did not generate a final answer; check model/tokenizer compatibility or increase Max Tokens")
+            text = text.split("<|answer_end|>", 1)[0].strip()
+            # The public chat bubble displays the answer, not Pleias XML-like
+            # control syntax. Preserve the quoted text for the existing RAG
+            # grounding validator. In direct chat there are deliberately no
+            # sources: an emitted reference wrapper is formatting, not evidence.
+            # Keep the generated prose, log the discarded ungrounded reference,
+            # and never promote it to a verified answer. Grounded requests retain
+            # strict reference validation, even when retrieval found nothing.
+            def clean_reference(match):
+                if request.conversation_mode == "direct" and not request.rag_sources:
+                    print_log("[Pleias] discarded ungrounded reference in direct conversation")
+                    return match.group(2)
+                if not 1 <= int(match.group(1)) <= len(request.rag_sources):
+                    raise RuntimeError("Pleias answer referenced a source that was not supplied")
+                return match.group(2)
+            text = re.sub(r'<ref\s+name="<\|source_id\|>(\d+)">(.*?)</ref>', clean_reference, text, flags=re.S)
+            if re.search(r"<\|[^|]*\|>|</?ref\b", text):
+                raise RuntimeError("Pleias returned incomplete answer control syntax")
+            # Detect the observed Stack Exchange/web continuation, not ordinary
+            # markdown tables. Surface a model failure rather than fake a reply.
+            lower = text.lower()
+            if ("improve this answer" in lower and ("your answer" in lower or "up vote" in lower)) or not text:
+                raise RuntimeError("Pleias returned a web-text continuation instead of an answer; use Local RAG or a conversational instruction model")
+        return text
 
 
 

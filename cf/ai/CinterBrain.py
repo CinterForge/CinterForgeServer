@@ -4841,12 +4841,13 @@ async def _plain_chat_answer(
             continue
         history.append(f"{role}: {text}")
 
+    identity = ("You are Cinter, CinterForge's friendly AI ambassador and local assistant."
+                if cfg.conv_type == "CONV-CINTER" else f"You are the friendly chat voice for {card_scope}.")
+    style = "Warm, lightly playful" if personality_id == "playful_light" else "Friendly and clear"
     system_prompt = (
-        f"You are the friendly chat voice for {card_scope}. "
-        "Answer the user's current message normally. Do not use retrieval, memory-bank, source, "
-        "verified, clarification, or function language. If the user asks for a creative idea, name, "
-        "joke, or banter, answer creatively. If the user asks for exact factual data and you are not sure, "
-        "say that briefly instead of inventing details. Keep it kid-safe and concise."
+        f"{identity} {style}. Talk naturally to the user. "
+        "Answer questions, offer creative ideas and tell jokes when asked. "
+        "Be honest about what you do not know. Keep replies kid-safe and concise."
     )
     chat_prompt = (
         "Same-mode recent chat:\n"
@@ -4858,7 +4859,9 @@ async def _plain_chat_answer(
     try:
         cinter.form = generation_form
         cinter.form["prompt"] = chat_prompt
-        response = await processPromptText(chat_prompt, cinter, "local", system_prompt=system_prompt, be_silent=True)
+        response = await processPromptText(chat_prompt, cinter, "local", system_prompt=system_prompt, be_silent=True,
+                                           rag_query=_safe_text(prompt), conversation_mode="direct",
+                                           conversation_history=tuple(history))
         response = _clean_model_response(response)
         response = _public_friendly_table_text(_strip_user_visible_source_prose(response))
         if strict:
@@ -8805,7 +8808,10 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
         print_log(f"[CinterRAG] direct curated plugin answer conv_type={cfg.conv_type} hits={len(rag_hits)} title={direct_title!r}")
         response = direct_response
     elif not clarification:
-        response = await processPromptText(augmented, cinter, "local", system_prompt=system_prompt, be_silent=True)
+        response = await processPromptText(augmented, cinter, "local", system_prompt=system_prompt, be_silent=True,
+                                           rag_query=prompt_for_rag,
+                                           rag_sources=tuple(_safe_text(hit.get("text")) for hit in rag_hits if _safe_text(hit.get("text"))),
+                                           conversation_mode="grounded")
         response = _clean_model_response(response)
         ok, reason = _verify_rag_grounded_answer(response, rag_hits, prompt=prompt_for_rag, cfg=cfg)
         grounded_model_response = bool(ok and rag_hits)

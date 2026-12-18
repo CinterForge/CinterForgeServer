@@ -109,6 +109,7 @@ TEXT_CONTRACT_FIELDS = {
     "max_tokens",
     "n_predict",
     "llm_output_kind",
+    "temperature", "llm_temperature", "top_p", "llm_top_p",
 }
 
 
@@ -118,7 +119,7 @@ def _field_value(source, key: str) -> str:
         return ""
     value = source.get(key)
     value = getattr(value, "value", value)
-    return str(value or "").strip()
+    return str(value if value is not None else "").strip()
 
 
 # Read one hidden text-model contract field from cf.form.
@@ -295,6 +296,8 @@ def _text_request_from_contract(prompt: str, system_prompt: str, cinter, query_c
         model_path=model_path,
         model_runtime=runtime,
         max_tokens=max_tokens,
+        temperature=_optional_contract_value(cinter, query_contract, "llm_temperature", "temperature") or 0.6,
+        top_p=_optional_contract_value(cinter, query_contract, "llm_top_p", "top_p") or 0.95,
     )
 
 
@@ -550,7 +553,8 @@ async def summarizePrompt(prompt, cinter, user_name):
 #############################################################
 
 # Generate prompt/chat text using the strict LLM runtime contract.
-async def processPromptText(prompt, cinter, user_name, system_prompt, be_silent):
+async def processPromptText(prompt, cinter, user_name, system_prompt, be_silent, *, rag_query=None, rag_sources=(),
+                            conversation_mode="", conversation_history=()):
     """
     Generate a chat-style response through CinterAIRuntime.
 
@@ -574,6 +578,11 @@ async def processPromptText(prompt, cinter, user_name, system_prompt, be_silent)
         query_contract=query_contract,
     )
 
+    request.rag_query = rag_query
+    request.rag_sources = tuple(rag_sources)
+    request.conversation_mode = conversation_mode
+    request.conversation_history = tuple(conversation_history)
+
     print_log(
         "Text runtime selection: "
         + f"runtime={request.model_runtime}, id={request.model_id}, name={request.model_name}, path={request.model_path}"
@@ -583,7 +592,10 @@ async def processPromptText(prompt, cinter, user_name, system_prompt, be_silent)
     raw_for_log = generated_text if len(generated_text) <= 1000 else (generated_text[:1000] + "... [truncated]")
     print_log("Raw generated text: " + raw_for_log)
 
-    generated_text = _clean_helper_output(generated_text, output_kind)
+    # Conversation prose is not an image-prompt or title helper result. Preserve
+    # punctuation and formatting (including quoted dialogue).
+    generated_text = (_strip_model_control_tokens(generated_text) if conversation_mode
+                      else _clean_helper_output(generated_text, output_kind))
 
     string_chunks = chunk_string(generated_text)
 
