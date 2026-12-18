@@ -571,7 +571,7 @@ def test_mac_llama_policy_is_targeted_and_receipted(tmp_path):
     prefix = ['/path/python']
     command = d._wheel_python_command(prefix, args, 'mac', mac_llama=True)
     assert command == [
-        'env', 'CMAKE_ARGS=-DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF',
+        'env', 'CMAKE_ARGS=-DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF',
         *prefix, '-B', '-I', '-m', *args]
     assert d._wheel_python_command(prefix, args, 'mac') == [
         *prefix, '-B', '-I', '-m', *args]
@@ -587,6 +587,13 @@ def test_mac_llama_policy_is_targeted_and_receipted(tmp_path):
     common = {'sha256': 'hash', 'arch': 'arm64', 'python': '3.11.18'}
     assert d._environment_inputs(dict(common, platform='mac'), producer, requirements)['llama_cpp_cmake_args'] == d._MAC_LLAMA_CMAKE_ARGS
     assert 'llama_cpp_cmake_args' not in d._environment_inputs(dict(common, platform='linux', arch='x64'), producer, requirements)
+    # The changed native wheel policy invalidates the full Mac wheelhouse,
+    # not the independently acquired RuntimeEnv or other platform policies.
+    mac = dict(common, platform='mac')
+    assert '-DGGML_OPENMP=OFF' in d._environment_inputs(mac, producer, requirements)['llama_cpp_cmake_args']
+    assert 'llama_cpp_cmake_args' not in d._runtime_only_inputs(mac, producer, requirements)
+    assert '-DGGML_METAL=OFF' not in d._MAC_LLAMA_CMAKE_ARGS
+    assert '-DGGML_ACCELERATE=OFF' not in d._MAC_LLAMA_CMAKE_ARGS
 
 
 def test_completed_environment_cleanup_preserves_sealed_output(tmp_path, monkeypatch):
