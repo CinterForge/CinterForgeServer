@@ -2543,13 +2543,15 @@ class CinterGGUFTextRuntime:
                 query = (content(system) + "\n"
                          "Reply in natural conversation, directly to the current message. "
                          "Use first person when speaking about yourself. "
-                         "If you don't know, say so briefly. "
+                         "Stay on the current topic; explain in detail when helpful. "
+                         "If you don't know, say so. "
                          "Give an answer in your own words without citations.\n"
                          + ("Recent conversation:\n" + history + "\n" if history else "")
                          + "Current message: " + query)
             elif request.conversation_mode == "grounded":
                 query = (content(system) + "\nRespond in friendly, natural conversation. "
-                         "Use the supplied passages for factual claims; acknowledge unknowns briefly.\n"
+                         "Use the supplied passages for factual claims; acknowledge unknowns. "
+                         "Stay on the current question and use as much detail as warranted.\n"
                          "Current question: " + query)
             parts = ["<|query_start|>" + query + "<|query_end|>"]
             for index, text in enumerate((content(item) for item in request.rag_sources), 1):
@@ -2570,6 +2572,21 @@ class CinterGGUFTextRuntime:
         return (request.model_id.lower().startswith('pleias-') or
                 Path(request.model_path).name.lower().startswith('pleias-rag-'))
 
+    @staticmethod
+    def _direct_pleias_control_filter(vocab, stops):
+        # Direct chat starts inside the answer section. Prevent the specialized
+        # RAG model from reopening query/source/reasoning sections mid-answer.
+        # Leave every ordinary text token and all legitimate EOS tokens intact.
+        blocked = tuple(sorted({index for token, index in vocab.items()
+                                if re.fullmatch(r"<\|[^|]+\|>", token) and index not in stops}))
+
+        def filter_controls(input_ids, scores):
+            for index in blocked:
+                scores[index] = float("-inf")
+            return scores
+
+        return filter_controls
+
     def generate(self, request: CinterTextRequest) -> str:
         llama = self._load_llama(request)
         pleias = self._is_pleias(request)
@@ -2589,14 +2606,27 @@ class CinterGGUFTextRuntime:
                 stops.add(vocab["<|end_of_text|>"])
             from itertools import islice
             tokens = []
-            stream = llama.generate(prompt, temp=request.temperature, top_p=request.top_p, repeat_penalty=1.0, reset=True)
+            direct = request.conversation_mode == "direct" and not request.rag_sources
+            options = dict(temp=request.temperature, top_p=request.top_p, repeat_penalty=1.0, reset=True)
+            if direct:
+                # llama-cpp-python 0.3.19 runs these processors before sampling.
+                # The normal grounded RAG protocol is deliberately unaffected.
+                options["logits_processor"] = [self._direct_pleias_control_filter(vocab, stops)]
+            stream = llama.generate(prompt, **options)
+            finish_reason = "token_limit"
             try:
                 for token in islice(stream, limit):
                     if token in stops:
+                        finish_reason = "stop"
                         break
                     tokens.append(token)
+                else:
+                    if len(tokens) < limit:
+                        finish_reason = "stream_end"
             finally:
                 stream.close()
+            print_log(f"[Pleias] mode={request.conversation_mode or 'structured'} prompt_tokens={len(prompt)} "
+                      f"generated_tokens={len(tokens)} budget={limit} finish={finish_reason}")
             text = tokenizer.decode(tokens, skip_special_tokens=False).strip()
         else:
             result = llama(formatted, max_tokens=request.max_tokens, temperature=request.temperature,
@@ -2607,9 +2637,10 @@ class CinterGGUFTextRuntime:
             marker = "<|answer_start|>"
             if marker in text:
                 text = text.split(marker, 1)[1].strip()
-            elif formatted.endswith("<|language_start|>") or re.search(r"<\|(?:language|query_analysis|query_report|source_analysis|source_report|draft)_", text):
-                # Never expose the reasoning/draft sequence as the answer.
-                raise RuntimeError("Pleias did not generate a final answer; check model/tokenizer compatibility or increase Max Tokens")
+            elif formatted.endswith("<|language_start|>") or (
+                    not direct and re.search(r"<\|(?:language|query_analysis|query_report|source_analysis|source_report|draft)_", text)):
+                # Never expose a structured reasoning/draft sequence as an answer.
+                raise RuntimeError(f"Pleias did not generate a final answer (finish={finish_reason}, generated={len(tokens)}, budget={limit})")
             text = text.split("<|answer_end|>", 1)[0].strip()
             # The public chat bubble displays the answer, not Pleias XML-like
             # control syntax. Preserve the quoted text for the existing RAG

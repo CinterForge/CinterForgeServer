@@ -4847,7 +4847,8 @@ async def _plain_chat_answer(
     system_prompt = (
         f"{identity} {style}. Talk naturally to the user. "
         "Answer questions, offer creative ideas and tell jokes when asked. "
-        "Be honest about what you do not know. Keep replies kid-safe and concise."
+        "Be honest about what you do not know. Keep replies kid-safe and on-topic. "
+        "Use as much detail as the current question warrants."
     )
     chat_prompt = (
         "Same-mode recent chat:\n"
