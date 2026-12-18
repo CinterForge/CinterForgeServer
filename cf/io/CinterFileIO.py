@@ -38,7 +38,7 @@ _CINTERFORGE_TEMPLATE_TOKEN_TYPE_CODES = (
 
 _CINTERFORGE_TEMPLATE_PREFIX_TYPE_CODES = (
   (("SOURCE-TIMESTAMP", "SOURCE-IMAGE", "IMPORT-"), "SRCI"),
-  (("UCREG-SCRY", "SCRY-", "SCRY_", "UCREG-PTCG", "PTCG-", "PTCG_", "UCREG-YGDB", "YGDB-", "YGDB_"), "VLTI"),
+  (("UCREG-MAGIC", "UCREG-SCRY", "SCRY-", "SCRY_", "UCREG-POKEMON", "UCREG-PTCG", "PTCG-", "PTCG_", "UCREG-YUGIOH", "UCREG-YGDB", "YGDB-", "YGDB_"), "VLTI"),
   (("WORKSHOP-",), "WRKS"),
   (("AICTRL-",), "CRTL"),
   (("CRAFTMASTER-SKIN",), "SKIN"),
@@ -1172,6 +1172,11 @@ def cinterforge_user_display_folder_name(display_name, publisher_id):
 
 def cinterforge_generated_publisher_storage_folder_from_cinter(cinter=None, publisher_id=""):
   publisher = ensure_six_characters(publisher_id or cinterforge_generated_publisher_from_cinter(cinter))
+  if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT"):
+    from cf.io.CinterIO import local_card_identity
+    identity = local_card_identity(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])
+    if publisher == identity["active_publisher_code"]:
+      return identity["collection_owner_folder"]
   candidates = []
   if cinter is not None:
     candidates.extend([
@@ -1268,6 +1273,9 @@ def cinterforge_generated_publisher_from_cinter(cinter):
   handlers still have the initialized publisher even if they are holding an
   older/minimal Cinter object reference.
   """
+  if os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT"):
+    from cf.io.CinterIO import local_card_identity
+    return local_card_identity(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])["active_publisher_code"]
   candidates = []
   if cinter is not None:
     candidates.extend([
@@ -1286,7 +1294,7 @@ def cinterforge_generated_publisher_from_cinter(cinter):
     attrs = sorted([k for k in vars(cinter).keys() if 'steam' in k.lower() or 'hash' in k.lower()])
   except Exception:
     attrs = []
-  cinterforge_fail(f"missing six-character hashed Steam publisher id on Cinter state/session candidates={ [str(v) for v in candidates if str(v or '').strip()] } attrs={attrs}")
+  cinterforge_fail(f"missing six-character publisher id on Cinter state/session candidates={ [str(v) for v in candidates if str(v or '').strip()] } attrs={attrs}")
 
 
 def cinterforge_registry_publisher_identifier(value):
@@ -2153,12 +2161,12 @@ async def initializeServer(cinter):
   print(f"cinter.machineName: {parsed_data['machine_name']}")
   cinter.machineName = parsed_data["machine_name"]
   if native_desktop:
-    # No hosted account authority is connected yet. A local browsing session
-    # must not invent a publisher or depend on a Steam login. Existing Cards
-    # remain readable; generating a UCI requires a real publisher grant.
-    global _cinterforge_session_publisher_id, _cinterforge_session_publisher_display_name
-    _cinterforge_session_publisher_id = ""
-    _cinterforge_session_publisher_display_name = ""
+    # Local identity is independent of linked providers and hosted entitlements.
+    from cf.io.CinterIO import local_card_identity
+    identity = local_card_identity(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None)
+    cinterforge_set_session_publisher_id(identity["active_publisher_code"])
+    cinterforge_set_session_publisher_display_name("Local")
+    parsed_data.update(identity)
     parsed_data.update({
       "steam_user": "Signed out", "steam_display_name": "Signed out",
       "steam_name": "Signed out", "steam_id_64": 0, "steam_id": 0,
@@ -3257,8 +3265,8 @@ def cinterforgeProgressImagesPath():
     return path
 
 def cinterforgeProgressPath():
-    path = os.path.join(cinterforgeDocumentsPath(),"Progress")
-    return path
+    from cf.io.CinterIO import native_progress_root
+    return str(native_progress_root(create=True))
 
 def cinterforgeApplicationRootPath():
     from cf.io.CinterIO import application_root
@@ -3492,13 +3500,13 @@ def cinterforgeCardSectionAndFolderForTemplate(template_name):
         folder = parts[1] if len(parts) >= 2 else "World"
         return "CraftMaster", cinterforgeSafeCardFolderName(folder)
 
-    if upper_name.startswith(("SCRY-", "SCRY_", "UCREG-SCRY")):
+    if upper_name.startswith(("SCRY-", "SCRY_", "UCREG-SCRY", "UCREG-MAGIC")):
         return "Registry", "SCRY"
 
-    if upper_name.startswith(("PTCG-", "PTCG_", "UCREG-PTCG")):
+    if upper_name.startswith(("PTCG-", "PTCG_", "UCREG-PTCG", "UCREG-POKEMON")):
         return "Registry", "PTCG"
 
-    if upper_name.startswith(("YGDB-", "YGDB_", "UCREG-YGDB")):
+    if upper_name.startswith(("YGDB-", "YGDB_", "UCREG-YGDB", "UCREG-YUGIOH")):
         return "Registry", "YGDB"
 
     template_type_hint = cinterforge_template_type_code_hint(upper_name)

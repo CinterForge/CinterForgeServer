@@ -210,9 +210,8 @@ def assets_root() -> Path:
 
 
 def _log_path() -> Path:
-    storage = os.environ.get("CINTERFORGE_STORAGE_ROOT", "").strip()
-    base = Path(storage).expanduser() if storage else interactive_fiction_root().parent
-    path = base / "Progress" / "ifplayer.log"
+    from cf.io.CinterIO import application_root
+    path = application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None) / "Logs" / "CinterForgeServer" / "ifplayer.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 

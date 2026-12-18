@@ -224,6 +224,58 @@ def application_root(explicit=None, *, create=False):
     return root.resolve()
 
 
+def native_progress_root(*, create=False):
+    """Runtime scratch belongs to the native user root, never Build output."""
+    root = application_root(os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT') or None, create=create)
+    path = root / 'Progress'
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f'Unsafe CinterForge Progress directory: {path}')
+    if create:
+        path.mkdir(exist_ok=True)
+    return path
+
+
+def local_card_identity(root=None):
+    """Immutable local Card identity; not an authenticated hosted account grant."""
+    import json
+    import os
+    import re
+    import secrets
+    import string
+    import tempfile
+    root = application_root(root, create=True)
+    settings = root / 'Settings'
+    if settings.is_symlink():
+        raise RuntimeError('Unsafe local identity settings directory')
+    settings.mkdir(exist_ok=True)
+    path = settings / 'Identity.json'
+    if path.is_symlink():
+        raise RuntimeError('Unsafe local identity file')
+    if not path.exists():
+        code = secrets.choice(string.ascii_uppercase) + ''.join(
+            secrets.choice(string.ascii_uppercase + string.digits) for _ in range(5))
+        # Publish the complete identity atomically without overwriting a concurrent first launch.
+        fd, temporary = tempfile.mkstemp(prefix='Identity-', suffix='.json', dir=settings)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump({'schema': 'cinterforge.local-identity.v1', 'cinterforge_id': code}, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(temporary)
+    if path.is_symlink():
+        raise RuntimeError('Unsafe local identity file')
+    identity = json.loads(path.read_text(encoding='utf-8'))
+    code = identity.get('cinterforge_id', '')
+    if identity.get('schema') != 'cinterforge.local-identity.v1' or not re.fullmatch(r'[A-Z][A-Z0-9]{5}', code):
+        raise RuntimeError('Invalid persisted CinterForge identity; refusing to regenerate it')
+    return {'cinterforge_id': code, 'active_publisher_code': code, 'collection_owner_folder': f'Local ({code})'}
+
+
 def cinterforgeApplicationRootPath(*, required=False):
     root = application_root()
     if root.is_dir():

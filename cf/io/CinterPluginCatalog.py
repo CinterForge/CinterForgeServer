@@ -440,3 +440,130 @@ def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_te
                    pack_metadata=pack_metadata, extract_templates=extract_templates)
     if packaged is not None:
         stage_builtin_model(root, manifest, source_root / 'Templates/CONV-CINTER.jpg')
+
+
+# Runtime model menu projection. Native local models are installed separately
+# from Catalog listing Cards; do not require a retired Steam Pack receipt.
+def native_generation_model(models_root: Path, model: dict) -> dict | None:
+    """Return the declared model at its actual native path, or no usable row.
+
+    This is a bounded lookup over the two native model collections and the
+    catalog's explicit model paths, never a recursive search for checkpoints.
+    """
+    models_root = models_root.resolve()
+    model_id = str(model.get('id') or '')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', model_id):
+        return None
+    if model.get('selection_kind') != 'sd_model':
+        return None
+    runtime = str(model.get('model_runtime') or model.get('runtime') or '').lower()
+    family = str(model.get('model_family') or '').lower()
+    if runtime not in ('diffusers', 'torch', 'diffusers-single-file', 'safetensors', 'onnx'):
+        return None
+
+    def safe_relative(raw):
+        if not isinstance(raw, str) or not raw or '\\' in raw or ':' in raw:
+            return None
+        parts = raw.split('/')
+        if any(not part or part.startswith('.') for part in parts):
+            return None
+        return Path(*parts)
+
+    def usable(relative, *, directory=False):
+        if relative is None:
+            return False
+        path = models_root / relative
+        if not path.resolve().is_relative_to(models_root):
+            return False
+        return path.is_dir() if directory else path.is_file() and path.stat().st_size > 0
+
+    # Exact manifest paths, including native collection prefixes, and the
+    # direct installer's stable model-ID folder. Preserve declared filenames.
+    fields = ('baked_diffusers_dir', 'model_baked_diffusers_dir', 'model_path', 'onnx_dir', 'model_onnx_dir')
+    declared = [safe_relative(model.get(key)) for key in fields]
+    folders = [Path(section) / model_id for section in ('Downloaded', 'BuiltIn')]
+    for relative in declared:
+        if relative is None:
+            continue
+        if relative.parts[0] not in ('Downloaded', 'BuiltIn'):
+            folders.extend(Path(section) / relative for section in ('Downloaded', 'BuiltIn'))
+        folders.append(relative)
+    folders = list(dict.fromkeys(folders))
+    required_sd15 = ('model_index.json', 'scheduler/scheduler_config.json',
+                     'tokenizer/vocab.json', 'tokenizer/merges.txt',
+                     'text_encoder/config.json', 'text_encoder/model.safetensors',
+                     'unet/config.json', 'unet/diffusion_pytorch_model.safetensors',
+                     'vae/config.json', 'vae/diffusion_pytorch_model.safetensors')
+    selected = None
+    for folder in folders:
+        if not usable(folder, directory=True):
+            continue
+        if model_id == 'mitsua-diffusion-one':
+            receipt_path = models_root / folder / 'cinterforge-model.json'
+            if receipt_path.is_symlink() or not receipt_path.is_file():
+                continue
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            sizes = receipt.get('sizes')
+            if (receipt.get('sha') != model.get('revision') or receipt.get('repo_id') != model.get('repository') or
+                    not isinstance(sizes, dict) or not sizes or set(required_sd15) - sizes.keys()):
+                continue
+            if not all(safe_relative(name) is not None and usable(folder / name) and type(size) is int and (models_root / folder / name).stat().st_size == size for name, size in sizes.items()):
+                continue
+        if runtime in ('diffusers', 'torch'):
+            # SD1.5 needs its complete offline component layout. SDXL folder
+            # installs are not projected from an unverified single file.
+            required = required_sd15 if family == 'sd15' else ()
+            if not required or not all(usable(folder / filename) for filename in required):
+                continue
+            selected = dict(model, model_path=folder.as_posix(), baked_diffusers_dir=folder.as_posix(),
+                            model_baked_diffusers_dir=folder.as_posix(), model_file_path='', base_path='')
+        elif runtime in ('diffusers-single-file', 'safetensors'):
+            filename = safe_relative(model.get('model_file_path'))
+            if not filename or family != 'sdxl' or filename.suffix.lower() != '.safetensors':
+                continue
+            target = folder / filename.name
+            if not usable(target):
+                continue
+            selected = dict(model, model_path=folder.as_posix(), model_file_path=target.as_posix(),
+                            base_path='', baked_diffusers_dir='')
+        else:
+            if not usable(folder / 'model_index.json'):
+                continue
+            if not any(p.is_file() and p.stat().st_size > 0 and p.resolve().is_relative_to(models_root)
+                       for p in (models_root / folder).rglob('*.onnx')):
+                continue
+            selected = dict(model, model_path=folder.as_posix(), onnx_dir=folder.as_posix(),
+                            model_onnx_dir=folder.as_posix(), model_file_path='', base_path='')
+        selected.update(dlc_path=folder.as_posix(), model_output_path=selected.get('model_file_path') or folder.as_posix(),
+                        local_available=True, installed=True)
+        return selected
+    return None
+
+
+# Generation compatibility is a separate runtime contract from acquisition.
+# The model ID and revision come from the staged Plugins source catalog.
+def desktop_forge_generation_models() -> list[dict]:
+    import csv
+    catalog = Path(__file__).resolve().parents[2] / 'PluginsModelAcquisition/pipeline/build/models/input/HuggingFace.csv'
+    if not catalog.is_file():
+        raise FileNotFoundError(f'Missing staged Plugins model catalog: {catalog}')
+    with catalog.open(encoding='utf-8-sig', newline='') as stream:
+        rows = [row for row in csv.DictReader(stream) if row['ID'] == 'mitsua-diffusion-one']
+    if len(rows) != 1 or not re.fullmatch(r'[0-9a-f]{40}', rows[0]['Revision']):
+        raise RuntimeError('Mitsua requires a pinned Plugins source revision')
+    row = rows[0]
+    folder = 'Downloaded/' + row['ID']
+    return [dict(id=row['ID'], name=row['Name'], selection_kind='sd_model',
+                 runtime='diffusers', model_runtime='diffusers', model_family='sd15',
+                 model_path=folder, baked_diffusers_dir=folder,
+                 repository=row['HuggingFace Repo'], revision=row['Revision'])]
+
+
+def desktop_forge_model_status(root: Path) -> list[dict]:
+    result = []
+    for row in desktop_forge_generation_models():
+        installed = native_generation_model(root / 'Models', row)
+        result.append(dict(id=row['id'], name=row['name'], installed=installed is not None,
+                           revision=row['revision'], acquisition='direct',
+                           inference_verified=False))
+    return result

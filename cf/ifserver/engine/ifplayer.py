@@ -333,13 +333,8 @@ _IF_LOG_FDS: list[int] = []
 
 def _ifplayer_log_path() -> Path:
     """Return the dedicated IFPlayer progress log path for source or packaged runs."""
-    for name in ("CINTERFORGE_INSTALL_STORAGE_ROOT", "CINTERFORGE_STORAGE_ROOT"):
-        value = str(os.environ.get(name, "") or "").strip()
-        if value:
-            return Path(value).expanduser().resolve() / "Progress" / "ifplayer.log"
-    from cf.ifserver.engine.build_layout import builds_root
-
-    return builds_root(_repo_root()) / "Progress" / "ifplayer.log"
+    from cf.io.CinterIO import application_root
+    return application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None) / "Logs" / "CinterForgeServer" / "ifplayer.log"
 
 
 def _start_ifplayer_process_log() -> Path | None:

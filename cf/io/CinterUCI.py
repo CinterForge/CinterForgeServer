@@ -2350,10 +2350,8 @@ def _delete_consumed_generated_asset_files(consumed_paths):
     into later normal SD cards.  It intentionally does not remove folders and it
     only touches paths under the CinterForge Progress directory.
     """
-    try:
-        progress_root = os.path.realpath(os.path.join(os.path.expanduser("~/Library/Application Support/CinterForge"), "Progress"))
-    except Exception:
-        progress_root = ""
+    from cf.io.CinterIO import native_progress_root
+    progress_root = str(native_progress_root().resolve())
     removed = 0
     for raw_path in consumed_paths or []:
         try:
@@ -2941,6 +2939,8 @@ def _parse_embedded_json_blobs_from_card(card_jpeg_path):
                 basename = os.path.basename(path).lower()
                 if role in ('card_json', 'template_json', 'package_manifest'):
                     blobs.setdefault(role, parsed)
+                elif role == 'conversation-json':
+                    blobs.setdefault('conversation_json', parsed)
                 if basename == 'card_json.json':
                     blobs.setdefault('card_json', parsed)
                 elif basename == 'template_json.json':

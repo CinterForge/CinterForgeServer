@@ -448,3 +448,33 @@ def test_static_handler_range_transport(tmp_path):
         finally:
             server.shutdown()
             worker.join(timeout=5)
+
+
+def test_native_progress_paths_are_independent_of_builds(tmp_path, monkeypatch):
+    import ast
+    from cf.io.CinterIO import native_progress_root
+    native = tmp_path / "CinterForge"
+    builds = tmp_path / "Builds"
+    builds.mkdir()
+    monkeypatch.setenv("CINTERFORGE_ROOT", str(native))
+    monkeypatch.setenv("CINTERFORGE_STORAGE_ROOT", str(builds))
+    monkeypatch.setenv("CINTERFORGE_INSTALL_STORAGE_ROOT", str(builds))
+    monkeypatch.delenv("CINTERFORGE_DESKTOP_USER_DATA_ROOT", raising=False)
+    assert native_progress_root() == native / "Progress"
+    assert not native.exists()
+    for source in (SERVER_ROOT / "cf/io/CinterFileIO.py", SERVER_ROOT.parent / "CinterForgeWebApp/runtime/CinterRuntime.py"):
+        tree = ast.parse(source.read_text())
+        funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("cinterforgeProgressPath", "cinterforgeProgressImagesPath")]
+        assert len(funcs) == 2
+        ns = {"os": os}
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), str(source), "exec"), ns)
+        assert Path(ns["cinterforgeProgressImagesPath"]()) == native / "Progress/Images"
+        assert (native / "Progress").is_dir()
+    assert not (builds / "Progress").exists()
+    monkeypatch.setenv("CINTERFORGE_DESKTOP_USER_DATA_ROOT", str(tmp_path / "DesktopUser"))
+    assert native_progress_root(create=True) == tmp_path / "DesktopUser/Progress"
+    (native / "Progress").rmdir()
+    (native / "Progress").symlink_to(builds, target_is_directory=True)
+    monkeypatch.delenv("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+    with pytest.raises(ValueError, match="Unsafe CinterForge Progress"):
+        native_progress_root(create=True)

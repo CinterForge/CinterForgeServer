@@ -809,6 +809,7 @@ class CinterImageRequest:
             windows_directml_prefers_onnx()
             and runtime in {"diffusers", "diffusers-single-file", "safetensors", "torch"}
             and not is_workflow_request
+            and model_id != "mitsua-diffusion-one"
         ):
             fallback_onnx = _directml_onnx_fallback_path(model_id, model_name, family, model_path, base_path or file_path)
             if fallback_onnx:
@@ -1471,6 +1472,8 @@ class CinterDiffusersImageRuntime:
         kwargs: dict[str, Any] = {"torch_dtype": dtype}
         if not is_sdxl:
             kwargs["safety_checker"] = None
+        if request.model_id == "mitsua-diffusion-one":
+            kwargs["use_safetensors"] = True
 
         print_log(f"CinterDiffusersImageRuntime loading {load_path}")
         lower_load_path = load_path.lower()
@@ -1725,27 +1728,18 @@ class CinterDiffusersImageRuntime:
             num_inference_steps=effective_steps,
             generator=self._generator(request),
         )
-        # Some local custom pipelines accept match_amount; stock Diffusers often does not.
-        common_kwargs["match_amount"] = request.match_amount
+        # This adapter owns stock StableDiffusion/SDXL pipelines. The request
+        # stores the legacy 0..20 normalized match slider; map it to a useful
+        # classifier-free guidance range rather than silently dropping it.
+        common_kwargs["guidance_scale"] = 1.0 + 11.0 * max(0.0, min(20.0, float(request.match_amount))) / 20.0
+        print_log(f"CinterDiffusersImageRuntime guidance_scale={common_kwargs['guidance_scale']:.2f}")
         common_kwargs = {k: v for k, v in common_kwargs.items() if v is not None}
 
-        try:
-            if request.use_img2img:
-                init_image = prepare_init_image(request.source_image_path, request.width, request.height)
-                images = img2img_pipe(image=init_image, strength=request.source_strength, **common_kwargs).images
-            else:
-                images = pipe(**common_kwargs).images
-        except TypeError as exc:
-            # Retry without non-standard kwargs for stock Diffusers/Optimum compatibility.
-            if "match_amount" in str(exc):
-                common_kwargs.pop("match_amount", None)
-                if request.use_img2img:
-                    init_image = prepare_init_image(request.source_image_path, request.width, request.height)
-                    images = img2img_pipe(image=init_image, strength=request.source_strength, **common_kwargs).images
-                else:
-                    images = pipe(**common_kwargs).images
-            else:
-                raise
+        if request.use_img2img:
+            init_image = prepare_init_image(request.source_image_path, request.width, request.height)
+            images = img2img_pipe(image=init_image, strength=request.source_strength, **common_kwargs).images
+        else:
+            images = pipe(**common_kwargs).images
         image = images[0]
         if request.use_img2img:
             image = crop_img2img_output_to_source_aspect(image, request.source_image_path, request.width, request.height)
@@ -2325,8 +2319,83 @@ class CinterRyzenAIImageRuntime:
         return Image.open(image_path).convert("RGB")
 
 
+import threading as _gguf_threading
+_GGUF_NATIVE_LOAD_LOCK = _gguf_threading.RLock()
+
 # llama.cpp GGUF runtime used for local SmolLM text models.
 class CinterGGUFTextRuntime:
+    @staticmethod
+    def _pleias_tokenizer(model_file):
+        """Use the original tokenizer for the custom GGUF pre-tokenizer.
+
+        The native metadata override only enables vocabulary initialization.
+        Actual input tokenization uses the pinned upstream tokenizer, and its
+        vocabulary must match the GGUF before a single completion is allowed.
+        """
+        import hashlib
+        from transformers import PreTrainedTokenizerFast
+        from llama_cpp.llama_tokenizer import LlamaHFTokenizer
+        target = model_file.parent / 'tokenizer.json'
+        receipt = model_file.parent / 'tokenizer-receipt.json'
+        if not target.is_file() or not receipt.is_file():
+            raise FileNotFoundError('Official Pleias tokenizer missing; run Plugins: ./Cinter setup models --model pleias-rag-1b-q4_k_m')
+        raw = target.read_bytes()
+        meta = json.loads(receipt.read_text(encoding='utf-8'))
+        if (meta.get('source') != 'PleIAs/Pleias-RAG-1B@c2903193af5f76e28adc52850ca3e1a1b5dbfa9d' or
+                meta.get('bytes') != len(raw) or meta.get('sha256') != hashlib.sha256(raw).hexdigest()):
+            raise ValueError('Official Pleias tokenizer receipt mismatch')
+        fast = PreTrainedTokenizerFast(tokenizer_file=str(target), clean_up_tokenization_spaces=False,
+                                      unk_token='[UNK]', eos_token='<|end_of_text|>', bos_token='<|begin_of_text|>', pad_token='[PAD]')
+        vocab = fast.get_vocab()
+        required = ('<|query_start|>', '<|query_end|>', '<|answer_start|>', '<|answer_end|>')
+        if any(token not in vocab for token in required):
+            raise ValueError('Pleias tokenizer lacks required query/answer controls')
+        return LlamaHFTokenizer(fast), vocab
+
+    @staticmethod
+    def _validate_pleias_vocab(llama, vocab):
+        if len(vocab) != llama._model.n_vocab():
+            raise ValueError('Official Pleias vocabulary size differs from GGUF')
+        for token, index in vocab.items():
+            if llama._model.token_get_text(index) != token:
+                raise ValueError(f'Official Pleias tokenizer differs from GGUF at token {index}')
+
+    @staticmethod
+    def _load_native_with_diagnostics(loader, kwargs):
+        # llama.cpp's logger is process-wide. Serialize model initialization and
+        # restore the exact pinned wrapper callback even if loading fails.
+        with _GGUF_NATIVE_LOAD_LOCK:
+            try:
+                import llama_cpp
+                from llama_cpp._logger import llama_log_callback as original
+                import ctypes
+            except ImportError:
+                # Unit tests may provide only the Llama constructor.
+                return loader(**kwargs)
+            errors = []
+            @llama_cpp.llama_log_callback
+            def capture(level, text, user_data):
+                original(level, text, user_data)
+                # The bundled wrapper's level mapping differs from its newer
+                # native library. Capture warning/error candidates and prefer
+                # explicit loader failures over unrelated device diagnostics.
+                if level in (3, 4, 5) and text:
+                    value = text.decode('utf-8', errors='replace').strip()
+                    if value:
+                        errors.append(value)
+                        del errors[:-80]
+            llama_cpp.llama_log_set(capture, ctypes.c_void_p(0))
+            try:
+                return loader(**kwargs)
+            except Exception as error:
+                fatal = [value for value in errors if any(marker in value.lower() for marker in ('error loading', 'failed to load', 'unknown pre-tokenizer', 'failed to initialize', 'failed to create'))]
+                detail = ' | '.join(fatal or errors[-12:])
+                if detail:
+                    raise RuntimeError(f"{error}; llama.cpp: {detail[:4000]}") from error
+                raise
+            finally:
+                llama_cpp.llama_log_set(original, ctypes.c_void_p(0))
+
     # Load/cache a local GGUF model with no network fallback.
     def _load_llama(self, request: CinterTextRequest):
         reject_remote_model_reference(request.model_path, "GGUF text runtime")
@@ -2377,11 +2446,34 @@ class CinterGGUFTextRuntime:
         except Exception as exc:
             raise RuntimeError("GGUF text runtime requires llama-cpp-python, already listed in requirements.") from exc
 
-        print_log(f"CinterGGUFTextRuntime loading {model_path}")
+        model_file = Path(model_path)
+        receipt_path = model_file.parent / "cinterforge-model.json"
+        if receipt_path.is_file():
+            import hashlib
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if receipt.get("builtin_owner") == "Cinter":
+                if receipt.get("filename") != model_file.name or receipt.get("size") != model_file.stat().st_size:
+                    raise ValueError(f"Cinter GGUF does not match its installation receipt: {model_file}")
+                expected = receipt.get("sha256")
+                if not isinstance(expected, str) or len(expected) != 64:
+                    raise ValueError(f"Missing Cinter GGUF SHA-256: {receipt_path}")
+                with model_file.open("rb") as stream:
+                    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                if actual != expected:
+                    raise ValueError(f"Cinter GGUF SHA-256 mismatch: {model_file}; expected={expected}; actual={actual}")
+                print_log(f"CinterGGUFTextRuntime verified native model receipt: {actual}")
+        with model_file.open("rb") as stream:
+            header = stream.read(8)
+        if len(header) != 8 or header[:4] != b"GGUF":
+            raise ValueError(f"Invalid GGUF header: {model_path} ({model_file.stat().st_size} bytes; magic={header[:4].hex()})")
+        version = int.from_bytes(header[4:], "little")
+        print_log(f"CinterGGUFTextRuntime loading {model_path}; bytes={model_file.stat().st_size}; GGUF version={version}; platform={platform_module.system()}/{platform_module.machine()}")
         kwargs = {
             "model_path": model_path,
             "n_ctx": 4096,
-            "verbose": False,
+            # llama.cpp writes the actual model loader error to stderr. Keep
+            # that stream enabled during initialization, including failures.
+            "verbose": True,
             # CinterForge calls llama.cpp as a plain completion runtime after
             # formatting its own prompt.  Some GGUFs ship tokenizer.chat_template
             # metadata containing newer Jinja tags unsupported by the bundled
@@ -2393,10 +2485,27 @@ class CinterGGUFTextRuntime:
             # is unchanged.
             "chat_format": "chatml",
         }
+        pleias_vocab = None
+        if self._is_pleias(request):
+            tokenizer, pleias_vocab = self._pleias_tokenizer(model_file)
+            kwargs.update(tokenizer=tokenizer, kv_overrides={'tokenizer.ggml.pre': 'gpt-2'})
         # llama.cpp can offload when available; safe default keeps CPU compatibility.
         if has_nvidia_gpu():
             kwargs["n_gpu_layers"] = -1
-        llama = Llama(**kwargs)
+        try:
+            llama = self._load_native_with_diagnostics(Llama, kwargs)
+            if pleias_vocab is not None:
+                try:
+                    self._validate_pleias_vocab(llama, pleias_vocab)
+                except Exception:
+                    llama.close()
+                    raise
+        except Exception as exc:
+            print_log(f"[CinterGGUFTextRuntime] native loader failed: {exc!r}; see preceding llama.cpp stderr; model={model_path}; bytes={model_file.stat().st_size}; version={version}")
+            raise
+        # Keep ordinary inference quiet, as before. Do not retry with other
+        # models or suppress any failure from native initialization.
+        llama.verbose = False
         CinterRuntimeCache.text_models[key] = llama
         return llama
 
@@ -2409,13 +2518,22 @@ class CinterGGUFTextRuntime:
         and generic refusal text.
         """
         system = request.system_prompt or "You are Cinter. Be brief."
+        if self._is_pleias(request):
+            # Pleias is a query/source reasoning model, not a ChatML model.
+            # Preserve the actual conversation and grounding instructions inside
+            # the query; never fabricate retrieved source IDs.
+            return "<|query_start|>" + system.strip() + "\n" + request.prompt.strip() + "<|query_end|><|answer_start|>"
         return (
             "<|im_start|>system\n" + system.strip() + "<|im_end|>\n"
             "<|im_start|>user\n" + request.prompt.strip() + "<|im_end|>\n"
             "<|im_start|>assistant\n"
         )
 
-    # Run Diffusers image generation, including LoRA injection and img2img step compensation.
+    @staticmethod
+    def _is_pleias(request: CinterTextRequest) -> bool:
+        return (request.model_id.lower().startswith('pleias-') or
+                Path(request.model_path).name.lower().startswith('pleias-rag-'))
+
     def generate(self, request: CinterTextRequest) -> str:
         llama = self._load_llama(request)
         result = llama(
@@ -2423,7 +2541,8 @@ class CinterGGUFTextRuntime:
             max_tokens=request.max_tokens,
             temperature=request.temperature,
             top_p=request.top_p,
-            stop=["<|im_end|>", "<|im_start|>", "<|user|>", "<|system|>", "</s>"],
+            stop=(['<|answer_end|>', '<|query_start|>', '</s>'] if self._is_pleias(request)
+                  else ["<|im_end|>", "<|im_start|>", "<|user|>", "<|system|>", "</s>"]),
         )
         choices = result.get("choices") if isinstance(result, dict) else None
         if choices:

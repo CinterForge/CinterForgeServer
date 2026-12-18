@@ -532,6 +532,186 @@ async def handle_virtual_folder_delete(request: web.Request) -> web.StreamRespon
         return web.json_response({"ok": False, "error": str(e)}, status=500)
 
 
+_forge_model_jobs: dict[str, dict] = {}
+
+
+def _forge_model_native_root():
+    from cf.io.CinterIO import application_root
+    return application_root(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"])
+
+
+async def _acquire_forge_model(model_id: str, root: Path, job: dict):
+    import sys
+    from cf.io.CinterPluginCatalog import desktop_forge_model_status
+    script = Path(__file__).resolve().parents[2] / 'PluginsModelAcquisition/pipeline/build/models/model_pipeline.py'
+    try:
+        if not script.is_file():
+            raise FileNotFoundError(f'Missing staged Plugins model acquisition: {script}')
+        env = dict(os.environ, HF_HUB_OFFLINE='0', TRANSFORMERS_OFFLINE='0', HF_HUB_DISABLE_IMPLICIT_TOKEN='1')
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, '-u', '-B', str(script), 'install-forge', '--model', model_id,
+            '--application-root', str(root), env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            while line := await process.stdout.readline():
+                text = line.decode('utf-8', errors='replace').strip()
+                if text:
+                    job['message'] = text[-600:]
+                    print_log(f'[Forge.ModelAcquisition] {text}')
+            status = await process.wait()
+        except BaseException:
+            if process.returncode is None:
+                process.terminate()
+                await process.wait()
+            raise
+        if status:
+            raise RuntimeError(f'Acquisition exit={status}: {job.get("message", "")}')
+        row = next(item for item in desktop_forge_model_status(root) if item['id'] == model_id)
+        if not row['installed']:
+            raise RuntimeError('Downloaded model is not a complete supported Diffusers layout')
+        job.update(state='complete', message='Downloaded and layout verified; inference not yet tested')
+    except asyncio.CancelledError:
+        job.update(state='failed', message='Acquisition cancelled')
+        raise
+    except Exception as exc:
+        print_log(f'[Forge.ModelAcquisition] {exc!r}')
+        job.update(state='failed', message=str(exc))
+
+
+async def handle_forge_models(request: web.Request) -> web.StreamResponse:
+    if not os.environ.get('CINTERFORGE_DESKTOP_APP_ROOT') or not os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT'):
+        return web.json_response({'ok': False, 'error': 'Native Desktop only'}, status=403)
+    try:
+        from cf.io.CinterPluginCatalog import desktop_forge_model_status
+        root = _forge_model_native_root()
+        rows = desktop_forge_model_status(root)
+        if request.method == 'POST':
+            body = await request.json()
+            model_id = body.get('model_id') if isinstance(body, dict) else None
+            row = next((item for item in rows if item['id'] == model_id), None)
+            if row is None:
+                return web.json_response({'ok': False, 'error': 'Unknown Forge generation model'}, status=400)
+            if row['installed']:
+                return web.json_response({'ok': False, 'error': 'Model already installed'}, status=409)
+            if _forge_model_jobs.get(model_id, {}).get('state') == 'running':
+                return web.json_response({'ok': False, 'error': 'Model acquisition already running'}, status=409)
+            job = {'state': 'running', 'message': 'Resolving pinned model revision'}
+            _forge_model_jobs[model_id] = job
+            # Explicit user-started download. No automatic retry or fallback.
+            task = asyncio.create_task(_acquire_forge_model(model_id, root, job))
+            job['_task'] = task
+        return web.json_response({'ok': True, 'models': [dict(row, job={k: v for k, v in _forge_model_jobs.get(row['id'], {}).items() if k != '_task'}) for row in rows]})
+    except Exception as exc:
+        print_log(f'[Forge.ModelAcquisition] {exc!r}')
+        return web.json_response({'ok': False, 'error': str(exc)}, status=500)
+
+
+_forge_generation_job: dict = {}
+
+
+def _native_generation_form(body, root):
+    from cf.io.CinterPluginCatalog import desktop_forge_generation_models, native_generation_model
+    if not isinstance(body, dict):
+        raise ValueError('Expected a generation request object')
+    row = next((row for row in desktop_forge_generation_models() if row['id'] == body.get('model_id')), None)
+    model = native_generation_model(root / 'Models', row) if row else None
+    if not model:
+        raise ValueError('Select an installed native generation model')
+    for field in ('source_image_uri', 'model_lora_path', 'model_lora_model_id', 'workflow_path', 'workflow', 'style_lora_id'):
+        if body.get(field) not in (None, '', 'none'):
+            raise ValueError('Native Mitsua currently supports prompt-to-image without source images, LoRAs or workflows')
+    if body.get('model_loras_json') not in (None, '', '[]'):
+        raise ValueError('Native Mitsua currently supports prompt-to-image without LoRAs')
+    prompt = body.get('prompt_text') or body.get('prompt')
+    negative = body.get('avoid_text') or ''
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 8192 or not isinstance(negative, str) or len(negative) > 8192:
+        raise ValueError('Invalid image prompt')
+    steps = int(body.get('steps_amount') or 20)
+    seed = int(body.get('seed_value') or 0)
+    width, height = int(body.get('width') or 512), int(body.get('height') or 512)
+    match = float(body.get('match_amount') or 100)
+    if not (1 <= steps <= 100 and 0 <= seed <= 2**32-1 and 64 <= width <= 1024 and 64 <= height <= 1024 and not width % 8 and not height % 8 and 0 <= match <= 100):
+        raise ValueError('Invalid image generation parameters')
+    # Paths always come from the verified local catalog, never from the client.
+    return dict(prompt_text=prompt, avoid_text=negative, steps_amount=str(steps), seed_value=str(seed), width=str(width), height=str(height), match_amount=str(match), model_id=model['id'], model_name=model['name'], model_runtime=model['model_runtime'], model_family=model['model_family'], model_path=model['model_path'], model_baked_diffusers_dir=model['model_baked_diffusers_dir'])
+
+
+async def _run_native_forge_generation(form, job):
+    from types import SimpleNamespace
+    try:
+        from cf.ai.CinterDraw import generate_image
+        def run():
+            return asyncio.run(generate_image(SimpleNamespace(form=form, generation_cancel_event=job['_cancel'], generation_step=lambda step: job.update(step=step, message='Diffusion'), generation_phase=lambda phase: job.update(message=phase))))
+        result = await asyncio.to_thread(run)
+        if job['_cancel'].is_set():
+            job.update(state='cancelled', message='Generation cancelled')
+        elif not Path(result).is_file() or Path(result).stat().st_size == 0:
+            raise RuntimeError('Image engine did not produce a save-ready JPEG')
+        else:
+            job.update(state='complete', message='Generation complete')
+    except Exception as exc:
+        print_log(f'[Native Forge generation] {exc!r}')
+        job.update(state='cancelled' if job['_cancel'].is_set() else 'failed', message=str(exc))
+
+
+async def handle_native_forge_generation(request):
+    import threading
+    import uuid
+    if not os.environ.get('CINTERFORGE_DESKTOP_APP_ROOT') or not os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT'):
+        return web.json_response({'ok': False, 'error': 'Native Desktop only'}, status=403)
+    try:
+        if request.method == 'POST':
+            body = await request.json()
+            if isinstance(body, dict) and body.get('action') == 'cancel':
+                if _forge_generation_job.get('state') != 'running' or body.get('job_id') != _forge_generation_job.get('id'):
+                    return web.json_response({'ok': False, 'error': 'No matching active generation'}, status=409)
+                _forge_generation_job['_cancel'].set()
+                _forge_generation_job['message'] = 'Cancellation requested'
+            else:
+                if _forge_generation_job.get('state') == 'running':
+                    return web.json_response({'ok': False, 'error': 'Generation already running'}, status=409)
+                form = _native_generation_form(body, _forge_model_native_root())
+                from cf.io.CinterFileIO import cinterforgeDLCAssetPath
+                upscaler = Path(cinterforgeDLCAssetPath('Downloaded/realesrgan-x4plus/RealESRGAN_x4plus.pth'))
+                if not upscaler.is_file():
+                    raise ValueError(f'Required RealESRGAN upscaler model not found: {upscaler}')
+                _forge_generation_job.clear()
+                _forge_generation_job.update(id=uuid.uuid4().hex, state='running', step=0, steps=int(form['steps_amount']), message='Loading model', _cancel=threading.Event())
+                _forge_generation_job['_task'] = asyncio.create_task(_run_native_forge_generation(form, _forge_generation_job))
+        return web.json_response({'ok': True, 'job': {k: v for k, v in _forge_generation_job.items() if not k.startswith('_')}})
+    except (ValueError, TypeError, OverflowError) as exc:
+        return web.json_response({'ok': False, 'error': str(exc)}, status=400)
+    except Exception as exc:
+        print_log(f'[Native Forge generation] {exc!r}')
+        return web.json_response({'ok': False, 'error': str(exc)}, status=500)
+
+
+async def handle_native_forge_image(request):
+    if not os.environ.get('CINTERFORGE_DESKTOP_APP_ROOT') or not os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT'):
+        return web.json_response({'error': 'Native Desktop only'}, status=403)
+    names = {'current_image': 'current_image.jpg', 'current_image_depth_uint16.png': 'current_image_depth_uint16.png', 'current_image_depth_preview.jpg': 'current_image_depth_preview.jpg'}
+    key = request.query_string.split('&', 1)[0]
+    if key == 'preview':
+        if request.query.get('job_id') != _forge_generation_job.get('id') or _forge_generation_job.get('state') != 'running':
+            return web.json_response({'error': 'No matching active generation'}, status=404)
+        step = int(_forge_generation_job.get('step') or 0)
+        if step < 1:
+            return web.json_response({'error': 'Preview not ready'}, status=404)
+        # Preview is produced every second callback, with zero-based filenames.
+        path = Path(cinterforgeProgressImagesPath()) / f'step_{((step - 1) // 2) * 2:04d}.jpg'
+        if path.is_symlink() or not path.is_file():
+            return web.json_response({'error': 'Preview not ready'}, status=404)
+        return web.FileResponse(path, headers={'Cache-Control': 'no-store'})
+    if key not in names:
+        return web.json_response({'error': 'Unknown native Forge image'}, status=400)
+    if _forge_generation_job.get('state') != 'complete':
+        return web.json_response({'error': 'No completed native Forge image'}, status=404)
+    path = Path(cinterforgeProgressImagesPath()) / names[key]
+    if path.is_symlink() or not path.is_file():
+        return web.json_response({'error': 'Image not found'}, status=404)
+    return web.FileResponse(path)
+
+
 async def handle_get(request: web.Request) -> web.StreamResponse:
     global gCinter
     cmd = unquote(request.path_qs.lstrip("/"))
@@ -557,6 +737,36 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
     if cmd.startswith("image?") or cmd.startswith("image%3F") or cmd.startswith("image?{"):
         # In Cinter mode, reject HTTP path to avoid duplicate job.
         return web.json_response({"ok": False, "error": "Use cinter.command for /image"}, status=409)
+
+    if request.path == "/identifire/registry":
+        from cf.io.CinterIdentifire import developer_registry_archive
+        try:
+            path = developer_registry_archive(request.query.get("publisher", ""))
+        except PermissionError as error:
+            return web.json_response({"ok": False, "error": str(error)}, status=403)
+        except FileNotFoundError as error:
+            return web.json_response({"ok": False, "error": str(error)}, status=404)
+        except (ValueError, OSError, zipfile.BadZipFile) as error:
+            return web.json_response({"ok": False, "error": str(error)}, status=400)
+        return web.FileResponse(path, headers={"Content-Type": "application/zip", "Cache-Control": "no-store"})
+
+    if request.path == "/identifire/image":
+        import re
+        name = request.query.get("name", "")
+        if not os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT") or not re.fullmatch(r"step_identifire_native_[a-f0-9]{32}\.png", name):
+            return web.json_response({"ok": False, "error": "Invalid native scan image"}, status=403)
+        path = Path(cinterforgeProgressImagesPath()) / name
+        if path.is_symlink() or not path.is_file():
+            return web.json_response({"ok": False, "error": "Scan image missing"}, status=404)
+        return web.FileResponse(path)
+
+    if request.path == "/native/forge-generation":
+        return await handle_native_forge_generation(request)
+    if request.path == "/native/forge-image":
+        return await handle_native_forge_image(request)
+
+    if request.path == "/native/forge-models":
+        return await handle_forge_models(request)
 
     if request.path == "/native/feature-inventory":
         if not os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
@@ -655,6 +865,16 @@ async def handle_get(request: web.Request) -> web.StreamResponse:
         template = str(request.query.get("template", "") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", template):
             return web.Response(status=400, text="Invalid plugin template name")
+
+        if os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
+            from cf.io.CinterPluginScripts import resolve_host_script
+            try:
+                script = resolve_host_script(Path(__file__).resolve().parents[2] / "PluginCode", template)
+            except (ValueError, FileNotFoundError) as error:
+                print_log(f"[CinterHTTP.Plugin] {error}")
+                return web.Response(status=404, text=str(error))
+            print_log(f"[CinterHTTP.Plugin] loading {template} from {script}")
+            return web.FileResponse(script, headers={"Content-Type": "text/javascript", "Cache-Control": "no-store"})
 
         builds_root = Path(cinterforgeInstallStorageRootPath()).resolve()
         roots = [builds_root / "Assistants", builds_root / "DLC" / "Assistants"]
@@ -1031,19 +1251,19 @@ async def handle_save_card(request: web.Request) -> web.StreamResponse:
         temp_paths.append(artwork_temp_path)
 
     try:
-        # Save main card jpeg
+        # The client exports an upright Card face, independent of the GPU
+        # texture coordinate system. Preserve JPEG pixels through EXIF packing;
+        # do not apply a second vertical flip or a lossy JPEG re-encode.
         print_log(f"handle_save_card saving card to {jpeg_path}")
+        with Image.open(io.BytesIO(image_data)) as img:
+            img.load()
+            if img.format != "JPEG":
+                converted = io.BytesIO()
+                img.convert("RGB").save(converted, format="JPEG", quality=95, subsampling=0)
+                image_data = converted.getvalue()
         with open(jpeg_path, "wb") as f:
             f.write(image_data)
             f.flush()
-
-        try:
-            with Image.open(jpeg_path) as img:
-                flipped = img.transpose(Image.FLIP_TOP_BOTTOM)
-                flipped.save(jpeg_path, format="JPEG", quality=95, subsampling=0)
-        except Exception as e:
-            print_log(f"Image post-process failed: {e!r}")
-            raise
 
         if artwork_path_for_exif:
             if not os.path.exists(artwork_path_for_exif):
@@ -1415,9 +1635,27 @@ async def handle_registry_artwork_cache(request: web.Request) -> web.StreamRespo
         if not image_url.lower().startswith(("http://", "https://")):
             return web.Response(status=400, text="registry cache image_url must be http(s)", content_type="text/plain")
         try:
-            response = requests.get(image_url, timeout=20)
-            response.raise_for_status()
-            image_data = response.content
+            if os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
+                # Desktop is an authenticated local service, not an arbitrary URL proxy.
+                from urllib.parse import urlsplit
+                parts = urlsplit(image_url)
+                allowed_hosts = {"images.ygoprodeck.com", "images.scryfall.io", "cards.scryfall.io", "images.pokemontcg.io"}
+                if (parts.scheme != "https" or parts.hostname not in allowed_hosts or parts.username
+                        or parts.password or parts.port not in (None, 443)):
+                    raise ValueError("Unsupported registry artwork origin")
+                with requests.get(image_url, timeout=20, allow_redirects=False, stream=True) as response:
+                    if response.status_code != 200:
+                        raise ValueError(f"Registry artwork HTTP {response.status_code}")
+                    chunks = bytearray()
+                    for chunk in response.iter_content(65536):
+                        chunks.extend(chunk)
+                        if len(chunks) > 16 * 1024 * 1024:
+                            raise ValueError("Registry artwork exceeds size limit")
+                    image_data = bytes(chunks)
+            else:
+                response = requests.get(image_url, timeout=20)
+                response.raise_for_status()
+                image_data = response.content
             print_log(f"[RegistryCache] downloaded artwork uci={uci} url={image_url} bytes={len(image_data or b'')}")
         except Exception as e:
             print_log(f"[RegistryCache][FATAL] failed downloading artwork uci={uci!r} url={image_url!r}: {e!r}")
@@ -1427,6 +1665,17 @@ async def handle_registry_artwork_cache(request: web.Request) -> web.StreamRespo
         return web.Response(status=400, text="registry cache missing image", content_type="text/plain")
 
     try:
+        if os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
+            import io
+            from PIL import Image
+            if len(image_data) > 16 * 1024 * 1024:
+                raise ValueError("Registry artwork exceeds size limit")
+            with Image.open(io.BytesIO(image_data)) as artwork:
+                if artwork.width * artwork.height > 32_000_000:
+                    raise ValueError("Registry artwork exceeds pixel limit")
+                encoded = io.BytesIO()
+                artwork.convert("RGB").save(encoded, format="JPEG", quality=95)
+                image_data = encoded.getvalue()
         cache_path = cinterforgeRegistryArtworkCachePathForUCI(uci)
         os.makedirs(os.path.dirname(cache_path), exist_ok=True)
         tmp_path = cache_path + ".tmp"
@@ -1628,6 +1877,22 @@ async def handle_post(request: web.Request) -> web.StreamResponse:
     path = request.path.lstrip("/")  # "saveCard" / "saveExport" / etc.
     print_log(f"handle_post path={path!r} Content-Type={content_type}")
     # Dispatch by route before generic multipart handling.
+
+    if path == "native/forge-generation":
+        return await handle_native_forge_generation(request)
+
+    if path == "native/forge-models":
+        return await handle_forge_models(request)
+
+    if path == "identifire/native-operation":
+        if not os.environ.get("CINTERFORGE_DESKTOP_APP_ROOT"):
+            return web.json_response({"ok": False, "error": "Native Desktop only"}, status=403)
+        try:
+            from cf.io.CinterIdentifire import execute
+            return web.json_response(await asyncio.to_thread(execute, await request.json()))
+        except Exception as exc:
+            print_log(f"[Identifire] {exc!r}")
+            return web.json_response({"ok": False, "error": str(exc)}, status=400 if isinstance(exc, ValueError) else 500)
 
     if path == "identifire/native-cache":
         return await handle_identifire_native_cache(request)
@@ -1834,6 +2099,8 @@ def _make_app(native_token: str | None = None) -> web.Application:
     app.router.add_route("GET", "/creative-suite/{tail:.*}", creative_suite_handle)
     app.router.add_route("POST", "/creative-suite/{tail:.*}", creative_suite_handle)
     app.router.add_route("HEAD", "/cinter/file", handle_get)
+    app.router.add_route("HEAD", "/identifire/image", handle_get)
+    app.router.add_route("HEAD", "/identifire/registry", handle_get)
     app.router.add_route("GET", "/{tail:.*}", handle_get)
     app.router.add_route("POST", "/{tail:.*}", handle_post)
     app.router.add_route("PUT", "/{tail:.*}", handle_put)

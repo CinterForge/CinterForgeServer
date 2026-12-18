@@ -60,7 +60,7 @@ Object.assign(globalThis, {
 // ---------------------------------------------------------------------------
 // OWB runs inside IFPlayer rather than as a standalone page.  Route all
 // lifecycle diagnostics through CIFPlayerRPG.Log when it is available so the
-// same messages reach both Safari's console and Builds/Progress/ifplayer.log.
+// same messages reach both Safari's console and CinterForge/Logs/CinterForgeServer/ifplayer.log.
 // The helper intentionally serializes Babylon vectors/cameras into plain data;
 // passing Babylon objects themselves to JSON.stringify can recurse or omit the
 // fields we actually need during a remote Mac/Windows diagnosis.

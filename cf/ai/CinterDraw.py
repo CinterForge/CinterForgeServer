@@ -325,7 +325,9 @@ def save_progress_images(pipe, step: int, timestep, callback_kwargs: dict):
         os.makedirs(progress_folder_path, exist_ok=True)
         preview_path = os.path.join(progress_folder_path, f"step_{step:04d}.jpg")
         
-        pil.save(preview_path, quality=85)
+        temporary = preview_path + '.tmp'
+        pil.save(temporary, format='JPEG', quality=85)
+        os.replace(temporary, preview_path)
         print(f"Progress image saved: {preview_path}")
 
     except Exception as e:
@@ -531,10 +533,8 @@ def upscaleImage(cinter, output_path, im1):
   # from the Real-ESRGAN GitHub repository and place it in your working directory,
   # or the library will attempt to download it automatically.
 
-  # RealESRGAN is a required Imaging DLC asset. Resolve it through the
-  # DLC asset resolver so dev/prod layouts both map to:
-  #   DLC/Imaging/Imaging/realesrgan-x4plus/RealESRGAN_x4plus.pth
-  model_path = cinterforgeDLCAssetPath("Imaging/realesrgan-x4plus/RealESRGAN_x4plus.pth")
+  # Plugins installs this exact authored weight under Models/Downloaded.
+  model_path = cinterforgeDLCAssetPath("Downloaded/realesrgan-x4plus/RealESRGAN_x4plus.pth")
   if not os.path.isfile(model_path):
     raise FileNotFoundError(f"Required RealESRGAN upscaler model not found: {model_path}")
 
@@ -1088,7 +1088,20 @@ async def generate_image(cinter):
     if _selected_imaging_operation(form):
         raise RuntimeError("AI image operation was selected but did not produce an output; refusing to fall through to SD generation.")
 
-    request = CinterImageRequest.from_cinter(cinter, callback_on_step_end=save_progress_images)
+    cancel_event = getattr(cinter, 'generation_cancel_event', None)
+    step_report = getattr(cinter, 'generation_step', None)
+    phase_report = getattr(cinter, 'generation_phase', lambda phase: None)
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError('Image generation cancelled')
+    def progress(pipe, step, timestep, callback_kwargs):
+        check_cancel()
+        result = save_progress_images(pipe, step, timestep, callback_kwargs)
+        if step_report is not None:
+            step_report(step + 1)
+        return result
+    check_cancel()
+    request = CinterImageRequest.from_cinter(cinter, callback_on_step_end=progress)
     print_log(
         "Image runtime selection: "
         + f"runtime={request.model_runtime}, family={request.model_family}, "
@@ -1098,6 +1111,7 @@ async def generate_image(cinter):
     image = None
     try:
         image = CinterAIRuntime.generate_image(request)
+        check_cancel()
         if image is None:
             raise RuntimeError("CinterAIRuntime returned no image")
 
@@ -1119,6 +1133,7 @@ async def generate_image(cinter):
         else:
             # Generate depth from the raw model output before RealESRGAN changes
             # resolution.  Forge posts these files as normal card assets on save.
+            phase_report("Generating depth")
             _write_current_image_depth_assets(jpeg_folder_path, image, request)
 
             # Frontend/save contract for every AI generation mode:
@@ -1127,10 +1142,12 @@ async def generate_image(cinter):
             # fails, leave current_image.jpg absent and raise so Forge keeps
             # waiting/fails explicitly instead of saving a low-res card payload.
             try:
+                phase_report("Upscaling image")
                 print_log("Upscale starting before publishing current_image.jpg")
                 upscaleImage(cinter, temp_path, image)
                 if not os.path.exists(temp_path):
                     raise RuntimeError(f"Upscale completed without writing temp output: {temp_path}")
+                check_cancel()
                 os.replace(temp_path, jpeg_path)
                 print_log(f"Saved current image upscaled: {jpeg_path}")
             except Exception as exc:

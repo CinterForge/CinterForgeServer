@@ -1326,7 +1326,7 @@ def _embedded_conversation_data(card_path: str) -> dict[str, Any]:
     """Read the portable conversation JSON from a CONV card when available."""
     try:
         blobs = get_cached_embedded_json_blobs(card_path)
-        for key in ("card_json", "conversation_json", "template_json"):
+        for key in ("conversation_json", "card_json", "template_json"):
             value = blobs.get(key) if isinstance(blobs, dict) else None
             if isinstance(value, dict) and (
                 value.get("card_type") == "CONV"
@@ -1658,6 +1658,21 @@ def _manifest_declares_expected_card_identity(manifest: dict[str, Any], card_pat
     # the authoritative template mapping.  Never override a conflicting value.
     if not publisher and pack_id.startswith("rag.") and game == normalized_expected_game:
         publisher = expected_publisher
+
+    # The previous repository RAG producer used the literal CINTER for both
+    # Cinter and Hope. Recognize that exact previously produced document schema
+    # until its Card is rebuilt; never permit it to claim a different corpus,
+    # game, owner or template. The producer now emits the canonical publisher.
+    if (publisher == "CINTER" and card_template in {"CONV-CINTER", "CONV-HOPE"}
+            and manifest.get("schema") == "cinterforge.rag.manifest.v1"
+            and manifest.get("template_id") == card_template
+            and owner_template == card_template
+            and manifest.get("corpus_id") == "rag.cinter"
+            and manifest.get("rag_pack_id") == pack_id == "rag.cinter"
+            and manifest.get("topic_id") == game == "cinter"):
+        print_log(f"[CinterRAG] legacy repository manifest publisher CINTER; canonical owner {expected_publisher} for {card_template}")
+        publisher = expected_publisher
+        manifest["publisher"] = expected_publisher
 
     if publisher != expected_publisher or game != normalized_expected_game or pack_id not in allowed_pack_ids:
         print_log(
@@ -2019,7 +2034,7 @@ def discover_rag_packs() -> list[dict[str, Any]]:
         return list(_RAG_DISCOVERY_CACHE.get("packs") or [])
 
     packs = []
-    seen_pack_ids: set[str] = set()
+    seen_pack_ids: set[tuple[str, str]] = set()
     for card_path in card_paths:
         if not _is_conv_rag_source_card(card_path):
             continue
@@ -2048,14 +2063,21 @@ def discover_rag_packs() -> list[dict[str, Any]]:
         manifest.setdefault("owner_template", _safe_text(manifest.get("template_id")))
         if not _manifest_declares_expected_card_identity(manifest, card_path, pack_id):
             continue
-        if pack_id in seen_pack_ids:
+        # Cinter and developer-only Hope share the historical corpus ID but
+        # own distinct document collections. Never let one win the other's
+        # first-seen slot. All other corpus IDs retain their existing priority.
+        owner = _rag_owner_template_for_card(card_path)
+        identity = (pack_id, owner if pack_id == "rag.cinter" else "")
+        if identity in seen_pack_ids:
             print_log(
                 f"[CinterRAG] ignored lower-priority duplicate pack id={pack_id} "
                 f"source={os.path.basename(card_path)}"
             )
             continue
-        seen_pack_ids.add(pack_id)
+        seen_pack_ids.add(identity)
         pack = dict(manifest)
+        if owner:
+            pack["owner_template"] = owner
         pack["card_path"] = card_path
         pack["manifest_asset_path"] = _safe_text(manifest.get("_asset_path") or "RAG/manifest.json")
         packs.append(pack)
@@ -2882,7 +2904,13 @@ def _rewrite_prompt_to_function(prompt: str, cfg: ConvType, rag: dict[str, Any],
         "scores": combined,
     }
 
-def retrieve_rag(query: str, pack_ids: list[str] | None = None, game: str = "", limit: int = 6, function_filter: str = "") -> list[dict[str, Any]]:
+def _rag_matches_conversation(pack: dict[str, Any], conv_type: str) -> bool:
+    if pack.get("rag_pack_id") != "rag.cinter":
+        return True
+    return pack.get("owner_template") == (conv_type or "CONV-CINTER").upper()
+
+
+def retrieve_rag(query: str, pack_ids: list[str] | None = None, game: str = "", limit: int = 6, function_filter: str = "", *, conv_type: str = "CONV-CINTER") -> list[dict[str, Any]]:
     wanted = {p for p in (pack_ids or []) if p}
     query_tokens = _rag_expand_compound_query_tokens(query, _tokenize(query))
     if not query_tokens:
@@ -2894,6 +2922,8 @@ def retrieve_rag(query: str, pack_ids: list[str] | None = None, game: str = "", 
     for pack in discover_rag_packs():
         pack_id = pack.get("rag_pack_id", "")
         if wanted and pack_id not in wanted:
+            continue
+        if not _rag_matches_conversation(pack, conv_type):
             continue
         if game and str(pack.get("game", "")).lower() not in ("", game.lower()):
             continue
@@ -3214,7 +3244,8 @@ def rag_status_response(conv_type: str = "CONV-CINTER", pack_ids: list[str] | No
     wanted = [p for p in (pack_ids or [cfg.default_pack]) if p]
     discovered = discover_rag_packs()
     discovered_ids = [str(p.get("rag_pack_id", "")) for p in discovered if p.get("rag_pack_id")]
-    matching = [p for p in discovered if str(p.get("rag_pack_id", "")) in set(wanted)]
+    matching = [p for p in discovered if str(p.get("rag_pack_id", "")) in set(wanted)
+                and _rag_matches_conversation(p, cfg.conv_type)]
 
     base = {
         "ok": True,
@@ -3509,6 +3540,14 @@ def _load_generative_models_manifest_from_app(form: dict[str, str] | None = None
             "runtime": "gguf", "model_file_path": relative, "size_bytes": model["bytes"],
             "built_in": True}]})
         manifest.setdefault("defaults", {})["llm_model_id"] = model_id
+        # A downloaded Forge model is not a DLC. Project the same authored
+        # acquisition identity through the existing installed-layout filter.
+        from cf.io.CinterPluginCatalog import desktop_forge_generation_models
+        forge_models = desktop_forge_generation_models()
+        ids = {row["id"] for row in forge_models}
+        for bucket in manifest["buckets"]:
+            bucket["models"] = [row for row in bucket.get("models", []) if row.get("id") not in ids]
+        manifest["buckets"].insert(0, {"name": "AI Image Generation", "models": forge_models})
     if manifest is not None:
         return manifest
     searched = ", ".join(str(p) for p in _app_generative_models_candidates())
@@ -3845,6 +3884,16 @@ def _image_model_is_installed_and_supported(model: dict[str, Any]) -> bool:
     if _safe_text(model.get("available")).lower() in {"false", "0", "no", "off"}:
         return False
 
+    # Native downloaded generation models are independently installed local
+    # assets. Their verified runtime paths, not legacy DLC Pack membership,
+    # determine whether they can be used by the free Forge workspace.
+    if (kind == "sd_model" and os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT")
+            and runtime in {"diffusers", "torch", "diffusers-single-file", "safetensors", "onnx"}):
+        from cf.io.CinterPluginCatalog import native_generation_model
+        if _is_windows_non_nvidia_for_models() and runtime in {"diffusers", "torch", "diffusers-single-file", "safetensors"}:
+            return False
+        return native_generation_model(Path(cinterforgeDLCInstallPath()), model) is not None
+
     # The installed Pack payload manifest is the product-level install authority.
     # Model files may remain in a shared or legacy model folder after a Pack is
     # removed, so path existence alone must not keep that Pack's model visible.
@@ -3889,7 +3938,7 @@ def _platform_rewrite_image_model(model: dict[str, Any]) -> dict[str, Any]:
     row = dict(model)
     runtime = _safe_text(row.get("model_runtime") or row.get("runtime")).lower()
     kind = _safe_text(row.get("selection_kind")).lower()
-    if kind != "sd_model" or not _is_windows_non_nvidia_for_models():
+    if row.get("id") == "mitsua-diffusion-one" or kind != "sd_model" or not _is_windows_non_nvidia_for_models():
         return row
 
     # Ryzen is still an ONNX/DirectML-capable platform for the normal ONNX DLCs,
@@ -4002,6 +4051,15 @@ def _filter_manifest_for_installed_supported_models(manifest: dict[str, Any]) ->
             if not isinstance(model, dict):
                 continue
             row = _platform_rewrite_image_model(model)
+            if (os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") and
+                    _safe_text(row.get("selection_kind")).lower() == "sd_model" and
+                    _safe_text(row.get("model_runtime") or row.get("runtime")).lower() in
+                    {"diffusers", "torch", "diffusers-single-file", "safetensors", "onnx"}):
+                from cf.io.CinterPluginCatalog import native_generation_model
+                row = native_generation_model(Path(cinterforgeDLCInstallPath()), row)
+                if row is None:
+                    print_log(f"[Forge.ModelInventory] no complete native generation model for {model.get('id')}; expected under {cinterforgeDLCInstallPath()}/Downloaded or BuiltIn")
+                    continue
             if not _manifest_row_is_installed_supported(row):
                 continue
             row = _sanitize_model_manifest_row_for_workspace(row)
@@ -4114,7 +4172,8 @@ def desktop_feature_inventory() -> dict[str, Any]:
         card = templates / (key + ".jpg")
         if card.name not in selected or not card.is_file() or card.is_symlink():
             continue
-        rag_available = any(pack.get("rag_pack_id") == cfg.default_pack for pack in packs)
+        rag_available = any(pack.get("rag_pack_id") == cfg.default_pack
+                            and _rag_matches_conversation(pack, cfg.conv_type) for pack in packs)
         assistants.append({
             "assistant_id": cfg.game if key != "CONV-HOPE" else "hope",
             "name": cfg.title.removesuffix(" Conversation"),
@@ -4128,9 +4187,11 @@ def desktop_feature_inventory() -> dict[str, Any]:
     types = [entry["runtime"]["conv_type"] for entry in assistants]
     payloads = [entry["pack_dest"] for entry in installed.get("entries", [])
                 if entry.get("payload_installed") is True and entry.get("pack_dest")]
+    from cf.io.CinterIdentifire import installed_recognizers
     return {"ok": True, "schema": "cinterforge.native-feature-inventory.v1",
             "mode": "Terminal", "assistants": assistants,
             "conversation_types": types, "payload_cards": payloads,
+            "identifire_plugins": installed_recognizers(templates, installed),
             "model_manifest": models["manifest"],
             "cinter_visible": "CONV-CINTER" in types,
             "cinter_available": "CONV-CINTER" in types and bool(models["llm_models"])}
@@ -4530,6 +4591,7 @@ def _conversation_capability_answer(cfg: ConvType) -> str:
                 cfg.game,
                 limit=8,
                 function_filter="conversation.capability",
+                conv_type=cfg.conv_type,
             )
         except Exception as exc:
             print_log(f"[CinterConversation] capability lookup failed conv_type={cfg.conv_type}: {exc!r}")
@@ -4745,6 +4807,7 @@ async def _plain_chat_answer(
     cinter: Any,
     *,
     reason: str = "",
+    strict: bool = False,
 ) -> str:
     """Run the active local text model as plain chat, with no RAG response type.
 
@@ -4760,6 +4823,8 @@ async def _plain_chat_answer(
         _apply_text_model_contract(cinter, generation_form, cfg.conv_type, model_state)
     except Exception as exc:
         print_log(f"[CinterConversation] plain chat unavailable conv_type={cfg.conv_type}: {exc!r}")
+        if strict:
+            raise
         fallback, _kind = _conversation_fallback_answer(prompt, cfg, personality_id, conv, reason=reason or "plain_chat_unavailable")
         return fallback
 
@@ -4796,11 +4861,18 @@ async def _plain_chat_answer(
         response = await processPromptText(chat_prompt, cinter, "local", system_prompt=system_prompt, be_silent=True)
         response = _clean_model_response(response)
         response = _public_friendly_table_text(_strip_user_visible_source_prose(response))
-        response = _apply_kid_safe_answer_style(response, cfg, prompt, [], clarification=False, personality_id=personality_id, conv=conv, form=form)
+        if strict:
+            response = _kid_safe_filter(response)
+        else:
+            response = _apply_kid_safe_answer_style(response, cfg, prompt, [], clarification=False, personality_id=personality_id, conv=conv, form=form)
         if response:
             return _kid_safe_filter(response)
+        if strict:
+            raise RuntimeError("Local LLM returned no text")
     except Exception as exc:
         print_log(f"[CinterConversation] plain chat failed conv_type={cfg.conv_type}: {exc!r}")
+        if strict:
+            raise
     fallback, _kind = _conversation_fallback_answer(prompt, cfg, personality_id, conv, reason=reason or "plain_chat_failed")
     return fallback
 
@@ -8158,6 +8230,30 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
     personality_id = _select_personality_id(form, conv, cfg)
     print_log(f"[CinterPersonality] selected conv_type={cfg.conv_type} personality={personality_id}")
 
+    response_mode = _safe_text(form.get("response_mode"), "auto").lower()
+    if response_mode not in ("auto", "llm"):
+        raise ValueError(f"Unknown Cinter response mode: {response_mode}")
+    model["response_mode"] = response_mode
+    if response_mode == "llm" or (cfg.conv_type == "CONV-CINTER" and not rag_enabled):
+        rag["enabled"] = False
+        # Explicit developer/user selection (or disabled RAG in general Cinter): invoke the selected model, never a
+        # scripted reply, retrieval result, or fabricated success fallback.
+        await write_event({"type": "status", "text": "generating", "kind": "llm", "rag_skipped": True})
+        response = await _plain_chat_answer(original_prompt, cfg, personality_id, conv, form, cinter,
+                                            reason="explicit_llm", strict=True)
+        await write_event({"type": "text", "text": response, "answer_kind": "llm", "answer_label": "LLM"})
+        conv["conv_type"] = cfg.conv_type
+        conv.setdefault("title", cfg.title)
+        turns = conv.setdefault("conversation", {}).setdefault("messages", [])
+        _conversation_state(conv).pop("pending_clarification", None)
+        turns.append({"role": "user", "text": original_prompt, "created_at": _now_iso(), "conv_type": cfg.conv_type})
+        turns.append({"role": "assistant", "text": response, "created_at": _now_iso(), "conv_type": cfg.conv_type,
+                      "answer_kind": "llm", "answer_label": "LLM", "rag_skipped": True})
+        conv["summary"] = conv.get("summary") or original_prompt[:140]
+        saved = save_conversation(conv, render_card=False)
+        await write_event({"type": "conversation", "conversation": _conversation_summary(saved)})
+        return saved
+
     # Assistant/meta questions are answered from the raw normalized prompt, not
     # the context-resolved prompt.  This is a hard stop against stale active
     # topics turning "what time is it?" or "can you do anything else?" into a
@@ -8325,7 +8421,7 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
     # Non-RAG cards should not answer unsupported factual/domain questions
     # from model memory. This catches wrong-card selection before the local LLM
     # can invent a Minecraft/TCG/general fact.
-    if (not rag_enabled or cfg.conv_type == "CONV-CINTER") and _looks_like_external_fact_prompt(original_prompt, cfg):
+    if not rag_enabled and _looks_like_external_fact_prompt(original_prompt, cfg):
         fallback_response, fallback_kind = _conversation_fallback_answer(
             original_prompt,
             cfg,
@@ -8361,7 +8457,7 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
         # off lists such as woods/planks/doors before the curated table or full
         # item family can win.
         prelim_limit = 40 if _query_prefers_aggregate_table(_strip_synthetic_context(prompt_for_rag) or prompt_for_rag) else 8
-        preliminary_hits = retrieve_rag(prompt_for_rag, rag.get("packs") or [], rag.get("game", ""), limit=prelim_limit)
+        preliminary_hits = retrieve_rag(prompt_for_rag, rag.get("packs") or [], rag.get("game", ""), limit=prelim_limit, conv_type=cfg.conv_type)
 
     if rag_enabled and rag_status.get("state") == "loaded" and preliminary_hits:
         low_evidence_response = _low_evidence_non_rag_answer(prompt_for_rag, cfg, personality_id, preliminary_hits)
@@ -8516,7 +8612,7 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
 
     rag_hits = []
     if rag_enabled and rag_status.get("state") == "loaded":
-        rag_hits = retrieve_rag(prompt_for_rag, rag.get("packs") or [], rag.get("game", ""), limit=6, function_filter=function_filter)
+        rag_hits = retrieve_rag(prompt_for_rag, rag.get("packs") or [], rag.get("game", ""), limit=6, function_filter=function_filter, conv_type=cfg.conv_type)
         # If the exact function filter produced no hits, fail closed for the
         # CraftMaster function surface instead of letting a tiny model invent an
         # answer.  The preliminary hits remain in the server log for debugging.
@@ -8693,6 +8789,7 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
 
     await write_event({"type": "status", "text": "retrieved", "rag_hits": len(rag_hits), "rag_status": rag_status, "model": model.get("model_name") or model.get("model_id")})
     direct_response = ""
+    grounded_model_response = False
     if clarification:
         response = _safe_text(clarification.get("text"))
         print_log("[CinterRAG] clarification shown via yellow badge; visible prose kept minimal")
@@ -8711,24 +8808,15 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
         response = await processPromptText(augmented, cinter, "local", system_prompt=system_prompt, be_silent=True)
         response = _clean_model_response(response)
         ok, reason = _verify_rag_grounded_answer(response, rag_hits, prompt=prompt_for_rag, cfg=cfg)
-        if not ok and getattr(cfg, "default_rag_enabled", False):
-            print_log(f"[CinterRAG] draft failed grounding; retrying once reason={reason}")
-            retry_prompt = _build_grounded_retry_prompt(augmented, response, reason)
-            cinter.form["prompt"] = retry_prompt
-            retry_response = await processPromptText(retry_prompt, cinter, "local", system_prompt=system_prompt, be_silent=True)
-            retry_response = _clean_model_response(retry_response)
-            retry_ok, retry_reason = _verify_rag_grounded_answer(retry_response, rag_hits, prompt=prompt_for_rag, cfg=cfg)
-            if retry_ok:
-                print_log("[CinterRAG] retry passed grounding")
-                response = retry_response
-            else:
-                print_log(f"[CinterRAG] retry failed grounding; using insufficient-data response reason={retry_reason}")
-                response = _insufficient_local_answer(prompt_for_rag, rag_hits, reason=retry_reason)
+        grounded_model_response = bool(ok and rag_hits)
+        if not ok:
+            print_log(f"[CinterRAG] draft failed grounding reason={reason}")
+            response = _insufficient_local_answer(prompt_for_rag, rag_hits, reason=reason)
         else:
             response = _ground_short_rag_response(response, rag_hits, prompt=prompt_for_rag, cfg=cfg)
     response = _public_friendly_table_text(_strip_user_visible_source_prose(response))
     response = _apply_kid_safe_answer_style(response, cfg, prompt_for_rag, rag_hits, clarification=bool(clarification), personality_id=personality_id, conv=conv, form=form)
-    answer_kind = "clarification" if clarification else ("verified" if (direct_response or rag_hits) else "conversation")
+    answer_kind = "clarification" if clarification else ("verified" if (direct_response or grounded_model_response) else "conversation")
     answer_label = "Needs clarification" if answer_kind == "clarification" else ("Verified" if answer_kind == "verified" else "Cinter")
     await write_event({"type": "text", "text": response, "answer_kind": answer_kind, "answer_label": answer_label})
 
@@ -8743,7 +8831,7 @@ async def handle_chat_stream(cinter, form: dict[str, str], write_event: Callable
         prompt_for_rag,
         rag_hits,
         response,
-        grounded=bool((direct_response or rag_hits) and not clarification),
+        grounded=bool((direct_response or grounded_model_response) and not clarification),
     )
     if pending_clarification:
         _conversation_state(conv)["pending_clarification"] = pending_clarification
@@ -8818,7 +8906,7 @@ def handle_json_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("enabled", None),
         )
     if action == "rag.retrieve":
-        return {"ok": True, "hits": retrieve_rag(payload.get("query", ""), payload.get("pack_ids") or payload.get("packs") or [], payload.get("game", ""), int(payload.get("limit") or 6), payload.get("function_filter", ""))}
+        return {"ok": True, "hits": retrieve_rag(payload.get("query", ""), payload.get("pack_ids") or payload.get("packs") or [], payload.get("game", ""), int(payload.get("limit") or 6), payload.get("function_filter", ""), conv_type=payload.get("conv_type", "CONV-CINTER"))}
     if action in ("feedback.vote", "feedback.save", "vote"):
         return save_response_feedback(payload)
     if action in ("feedback.correct", "correction.save", "correction.create", "correct"):

@@ -244,69 +244,29 @@ _DEPTH_MODEL_CACHE: dict[tuple[str, str], Any] = {}
 
 
 def infer_depth_anything(image: Image.Image, request: Any | None = None) -> tuple[np.ndarray | None, dict[str, str]]:
-    """Run Depth Anything V2 using the required single-file .pth DLC checkpoint."""
-    found = _resolve_depth_anything_checkpoint()
-    if not found:
-        print_log(
-            "[workflow] Depth Anything V2 unavailable after required DLC checkpoint validation; "
-            f"checkpoint_dlc_relative={DEPTH_ANYTHING_CHECKPOINT_DLC_PATH}"
-        )
+    """Infer depth using the local, commercially usable HF Small model."""
+    root = Path(cinterforgeDLCAssetPath("Downloaded/depth-anything-v2-small"))
+    if not (root / "config.json").is_file() or not (root / "preprocessor_config.json").is_file() or not (root / "model.safetensors").is_file():
+        print_log(f"[workflow] Depth Anything V2 Small required files missing: {root}")
         return None, {}
-
-    encoder, checkpoint = found
-    code_root = _resolve_depth_anything_code_root()
-    if not code_root:
-        print_log(
-            "[workflow] Depth Anything V2 unavailable after required DLC code validation; "
-            f"code_dlc_relative={DEPTH_ANYTHING_CODE_DLC_PATH} "
-            f"checkpoint={checkpoint}"
-        )
-        return None, {}
-
-    try:
-        import torch
-        if code_root not in sys.path:
-            sys.path.insert(0, code_root)
-        from depth_anything_v2.dpt import DepthAnythingV2
-
-        device = _torch_device()
-        cache_key = (encoder, checkpoint)
-        model = _DEPTH_MODEL_CACHE.get(cache_key)
-        if model is None:
-            print_log(
-                f"[workflow] loading Depth Anything V2 {encoder}: "
-                f"checkpoint={checkpoint} device={device}"
-            )
-            model = DepthAnythingV2(**DEPTH_MODEL_CONFIGS[encoder])
-            model.load_state_dict(torch.load(checkpoint, map_location="cpu"))
-            model = model.to(device).eval()
-            _DEPTH_MODEL_CACHE[cache_key] = model
-
-        rgb = ImageOps.exif_transpose(image).convert("RGB")
-        arr_rgb = np.asarray(rgb, dtype=np.uint8)
-        # Depth Anything V2 sample uses cv2.imread(), which supplies BGR.
-        arr_bgr = arr_rgb[:, :, ::-1]
-        with torch.no_grad():
-            depth = model.infer_image(arr_bgr)
-        return np.asarray(depth, dtype=np.float32), {
-            "encoder": encoder,
-            "checkpoint": checkpoint,
-            "code_root": code_root,
-            "device": device,
-        }
-    except ImportError as exc:
-        print_log(
-            "[workflow] Depth Anything Python module import failed; "
-            "expected import='depth_anything_v2.dpt.DepthAnythingV2' "
-            f"code_root={code_root} checkpoint={checkpoint} error={exc}"
-        )
-        return None, {}
-    except Exception as exc:
-        print_log(
-            "[workflow] Depth Anything load/infer failed; "
-            f"checkpoint={checkpoint} encoder={encoder} error={exc}"
-        )
-        return None, {}
+    import torch
+    from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+    device = _torch_device()
+    cache_key = (str(root), device)
+    pair = _DEPTH_MODEL_CACHE.get(cache_key)
+    if pair is None:
+        processor = AutoImageProcessor.from_pretrained(str(root), local_files_only=True)
+        model = AutoModelForDepthEstimation.from_pretrained(str(root), local_files_only=True, use_safetensors=True).to(device).eval()
+        pair = (processor, model)
+        _DEPTH_MODEL_CACHE[cache_key] = pair
+    processor, model = pair
+    rgb = ImageOps.exif_transpose(image).convert("RGB")
+    inputs = processor(images=rgb, return_tensors="pt")
+    inputs = {name: tensor.to(device) for name, tensor in inputs.items()}
+    with torch.no_grad():
+        output = model(**inputs).predicted_depth
+        depth = torch.nn.functional.interpolate(output.unsqueeze(1), size=(rgb.height, rgb.width), mode="bicubic", align_corners=False)[0, 0]
+    return depth.float().cpu().numpy(), {"encoder": "vits", "checkpoint": str(root / "model.safetensors"), "device": device}
 
 
 def derive_rembg_assets(image: Image.Image, out_dir: str) -> dict[str, Any]:
