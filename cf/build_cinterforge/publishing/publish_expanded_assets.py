@@ -244,7 +244,7 @@ def stage_web_catalog(*, repo_root: Path, staged: Path, base_url: str, prefix: s
     replaced by invented Cloudflare URLs. The manifest is published last.
     """
     builds = cinterforgeBuildsRootPath(repo_root)
-    source = repo_root / "CinterForgeWebApp/data/cinterforge_packs.json"
+    source = builds / "Intermediates/Packs/manifest.json"
     if not source.is_file():
         raise FileNotFoundError(f"Missing pack catalog: {source}")
     data = json.loads(source.read_text(encoding="utf-8"))
