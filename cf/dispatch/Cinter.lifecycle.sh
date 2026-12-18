@@ -45,16 +45,27 @@ case "${1:-}" in
         # sibling repository or a directory containing another cf package.
         cd "$CINTER_SERVER_ROOT"
         exec python3 -B -c '
-import os, sys
+import hashlib, importlib, importlib.util, os, sys
 from pathlib import Path
 root = Path(os.environ["CINTER_SERVER_ROOT"]).resolve()
 sys.path.insert(0, str(root))
-from cf.build_cinterforge.runtime import developer_runtime_bundle as lifecycle
-source = Path(lifecycle.__file__).resolve()
+name = "cf.build_cinterforge.runtime.developer_runtime_bundle"
 expected = root / "cf/build_cinterforge/runtime/developer_runtime_bundle.py"
-if source != expected:
-    raise SystemExit(f"[Cinter] Wrong lifecycle module: {source}; expected {expected}")
-print(f"[Cinter] Lifecycle source: {source}", flush=True)
+source = expected.resolve()
+if source != expected or not source.is_file():
+    raise SystemExit(f"[Cinter] Wrong lifecycle source: {source}; expected {expected}")
+# -B prevents writing bytecode, not reading a timestamp-valid stale .pyc.
+# Execute the exact authored producer bytes that this invocation reports.
+parent = importlib.import_module(name.rpartition(".")[0])
+spec = importlib.util.spec_from_file_location(name, source)
+lifecycle = importlib.util.module_from_spec(spec)
+sys.modules[name] = lifecycle
+setattr(parent, name.rpartition(".")[2], lifecycle)
+raw = source.read_bytes()
+print(f"[Cinter] Lifecycle source: {source} sha256={hashlib.sha256(raw).hexdigest()}", flush=True)
+exec(compile(raw, str(source), "exec"), lifecycle.__dict__)
+if sys.argv[-1] in ("mac", "all") or "mac" in sys.argv[1:]:
+    print(f"[Cinter] Mac llama.cpp compiler policy: {lifecycle._MAC_LLAMA_CMAKE_ARGS}", flush=True)
 sys.exit(lifecycle.server_lifecycle(sys.argv[1:]))
 ' "$@" ;;
     esac ;;

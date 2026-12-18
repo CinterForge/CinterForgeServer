@@ -602,7 +602,10 @@ def main(args):
   gCinter.gCinterIsAwake = True
 
   clear_cinterforge_progress_on_launch()
-  log_launch_inventory()
+  if args.startup_inventory:
+      log_launch_inventory()
+  else:
+      print_log(f"[release-startup] runtime={__file__} python={sys.executable}; full inventory disabled")
 
   # Windows Release worker rule:
   #   The supervisor may spawn exactly one worker for a non-empty pending queue.
@@ -675,6 +678,9 @@ parser.add_argument(
     "--native-session", action="store_true",
     help="Require a private native credential read from the launcher stdin pipe",
 )
+
+parser.add_argument("--startup-inventory", action="store_true",
+                    help="Explicit diagnostic: recursively inspect storage before startup")
 
 args = parser.parse_args()
 

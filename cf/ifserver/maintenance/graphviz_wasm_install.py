@@ -15,7 +15,7 @@ from ..engine.build_layout import graphviz_root
 import shutil
 import subprocess
 from typing import Any
-from urllib.request import urlopen
+from cf.io.CinterHTTPS import download as download_https
 
 GRAPHVIZ_WASM_PACKAGE = "@viz-js/viz"
 GRAPHVIZ_WASM_VERSION = "3.30.0"
@@ -105,8 +105,12 @@ def _ensure_license_file(staging: Path, package: dict[str, Any]) -> list[str]:
     target = staging / "LICENSE"
     _log(f"npm payload omitted LICENSE; retrieving pinned upstream license {GRAPHVIZ_WASM_LICENSE_URL}")
     try:
-        with urlopen(GRAPHVIZ_WASM_LICENSE_URL, timeout=30) as response:
-            payload = response.read()
+        # Validate the license before replacing its final staged path.
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="license-acquire-", dir=staging) as scratch:
+            candidate = Path(scratch) / "LICENSE"
+            download_https(GRAPHVIZ_WASM_LICENSE_URL, candidate, timeout=30)
+            payload = candidate.read_bytes()
     except Exception as exc:
         raise RuntimeError(
             f"Graphviz WASM package omitted LICENSE and pinned upstream license retrieval failed: {exc}"
