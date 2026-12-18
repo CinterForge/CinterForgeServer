@@ -82,6 +82,9 @@ def _verify(archive: Path, metadata: Path) -> dict:
         actual = 'sha512-' + base64.b64encode(hashlib.file_digest(stream, 'sha512').digest()).decode('ascii')
     if actual != expected:
         raise RuntimeError('Glulxe package registry SHA-512 mismatch')
+    archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if archive_digest != ARCHIVE_SHA256:
+        raise RuntimeError('Glulxe prebuilt differs from the pinned upstream archive')
     files = {}
     # Inspect only required regular files; do not extract or execute the archive.
     with tarfile.open(archive, 'r:gz') as tar:
@@ -100,7 +103,7 @@ def _verify(archive: Path, metadata: Path) -> dict:
             files[name] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
     return {'schema': 'cinterforge.glulxe-acquisition.v1', 'package': PACKAGE,
             'version': VERSION, 'url': ARCHIVE_URL, 'registry_integrity': expected,
-            'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+            'archive_sha256': archive_digest,
             'members': files, 'redistribution_ready': False, 'runtime_verified': False}
 
 

@@ -1291,6 +1291,7 @@ def test_glulxe_prebuilt_acquisition_integrity_reuse_and_rejection(tmp_path, mon
         }.items():
             info = tarfile.TarInfo(name); info.size = len(data); tar.addfile(info, io.BytesIO(data))
     data = upstream.read_bytes()
+    monkeypatch.setattr(g, 'ARCHIVE_SHA256', hashlib.sha256(data).hexdigest())
     metadata = {'name':g.PACKAGE,'version':g.VERSION,'dist':{'tarball':g.ARCHIVE_URL,'integrity':'sha512-'+base64.b64encode(hashlib.sha512(data).digest()).decode()}}
     calls = []
     def download(url, destination):
@@ -3490,3 +3491,60 @@ def test_standalone_inform6_prebuilt_replaces_old_receipt(tmp_path, monkeypatch,
     standalone.write_bytes(b'damaged')
     with pytest.raises(RuntimeError, match='receipt mismatch'):
         inform.acquire_standalone_inform6(tools, tmp_path/'cache', system)
+
+
+@pytest.mark.parametrize('damage', ['none', 'source', 'output', 'missing'])
+def test_if_build_phase_receipt_reuses_exact_products(tmp_path, damage):
+    source = tmp_path / 'source.ni'
+    source.write_text('authored source')
+    output = tmp_path / 'products'
+    receipt = tmp_path / 'receipt.json'
+    actions = []
+    def inputs(h): return i.build_signature([source], h)
+    def outputs(h): return i.build_signature([output, output/'story.ulx'], h, required=True)
+    def build():
+        actions.append(True)
+        output.mkdir(exist_ok=True)
+        (output/'story.ulx').write_text('compiled product')
+    def run():
+        hashes = i.build_if_packs._PackHashes(tmp_path/'verification.json')
+        try:
+            return i._build_phase(receipt, lambda: inputs(hashes), lambda: outputs(hashes), build, lambda _:None, 'test')
+        finally:
+            hashes.save()
+    assert run() is True
+    if damage == 'source': source.write_text('modified source')
+    elif damage == 'output': (output/'story.ulx').write_text('tampered product')
+    elif damage == 'missing': (output/'story.ulx').unlink()
+    assert run() is (damage != 'none')
+    assert run() is False
+    assert len(actions) == (1 if damage == 'none' else 2)
+
+
+def test_if_build_phase_failed_action_invalidates_receipt(tmp_path):
+    receipt = tmp_path/'receipt.json'
+    assert i._build_phase(receipt, lambda: 'first', lambda: 'product', lambda: None, lambda _:None, 'test')
+    def fail(): raise RuntimeError('producer failure')
+    with pytest.raises(RuntimeError, match='producer failure'):
+        i._build_phase(receipt, lambda: 'changed', lambda: 'product', fail, lambda _:None, 'test')
+    assert not receipt.exists()
+
+
+def test_if_production_recipe_excludes_transport(tmp_path, monkeypatch):
+    # Verify the actual owner recipe separation, not a mocked dirty-check outcome.
+    server = tmp_path/'Server'
+    cf = server/'cf'
+    for directory in ('ifserver/maintenance/install', 'ifserver/resources/Code', 'ifserver/engine', 'io', 'imaging', 'build_cinterforge/common', 'build_cinterforge/input'):
+        (cf/directory).mkdir(parents=True, exist_ok=True)
+    acquire = cf/'ifserver/maintenance/install/glulxe_wasm_install.py'
+    acquire.write_text('transport one')
+    producer = cf/'ifserver/maintenance/update_data.py'
+    producer.write_text('producer one')
+    monkeypatch.setattr(i, 'SERVER', server)
+    h = i.build_if_packs._PackHashes(tmp_path/'hashes.json')
+    fingerprint = lambda: i.build_signature(i._production_recipes(), h)
+    initial = fingerprint()
+    acquire.write_text('transport two')
+    assert fingerprint() == initial
+    producer.write_text('producer two')
+    assert fingerprint() != initial

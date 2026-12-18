@@ -620,25 +620,203 @@ def setup(python, report, *, target):
 
 def project_bundle(): return root()/'ToolBundles/InteractiveFictionStoryPacks'
 
+# Use the existing Pack content-hash memo for lifecycle freshness, too.  A
+# changed download implementation is not a changed compiler or story input.
+_BUILD_IGNORE = build_if_packs.STARTER_IGNORE + ('.git', 'node_modules', '.pytest_cache')
+_AUTHORED_IGNORE = _BUILD_IGNORE + ('Intermediates', 'Build', 'Index', 'Release', 'Validation')
+
+
+def build_signature(paths, hashes, *, ignore=_BUILD_IGNORE, required=False):
+    """Hash names, contents and modes, not timestamps or transient work paths.
+
+    Optional paths record absence (including added/deleted authored inputs).
+    Required output roots must actually exist before a success receipt is issued.
+    Reuse the Pack producer's stat-keyed SHA-256 memo; never trust mtime alone.
+    """
+    rows = []
+    for path in sorted(set(map(Path, paths)), key=str):
+        if path.is_dir():
+            dirs, files = build_if_packs._tree(path, hashes, ignore=ignore)
+            rows.append((str(path), sorted(dirs), sorted(files.items())))
+        elif path.is_file():
+            rows.append((str(path), hashes.digest(path)))
+        elif required:
+            return None
+        else:
+            rows.append((str(path), 'missing'))
+    return hashlib.sha256(json.dumps(rows, separators=(',', ':'), sort_keys=True).encode()).hexdigest()
+
+
+def _build_projects():
+    return sorted(p for p in story_root().glob('STORY-*') if p.is_dir())
+
+
+def _project_inputs(project):
+    # Source, legacy Data and Project metadata are authored. Game, Site, Story,
+    # Play and Validation are producer outputs, never authored invalidators.
+    return [project / name for name in ('Source', 'Data', 'Project',
+            'thumbnail.png', 'thumbnail.jpg', 'thumbnail.jpeg', 'thumbnail.svg')]
+
+
+def _production_recipes():
+    cf = SERVER / 'cf'
+    ifs = cf / 'ifserver'
+    # Acquisition implementations and tests do not change the produced story
+    # bytes. Bind the *actual* prepared tool/browser bytes below instead.
+    return ([p for p in ifs.iterdir() if p.name not in ('maintenance', 'resources', 'tests', '__pycache__')]
+            + [p for p in (ifs / 'maintenance').iterdir()
+               if p.name not in ('install', 'tests', '__pycache__') and not p.name.endswith('_install.py')]
+            + [p for p in (ifs / 'resources').iterdir() if p.name != 'Code']
+            + [cf / 'io', cf / 'imaging', cf / 'build_cinterforge/common',
+               cf / 'build_cinterforge/input', SERVER / 'ServerSDK/Common/InteractiveFiction'])
+
+
+def _production_signature(hashes):
+    from cf.io.CinterIO import application_root
+    paths = _production_recipes() + [root()/'Tools', browser_root(),
+             root()/'GraphViz/Web', root()/'GraphViz/graphviz_wasm.json', root()/'Glulxe/Runtime',
+             application_root()/'Assets/IFArtwork']
+    # Native tools and browser inputs include real content, not Setup's
+    # timestamps, logs, scratch paths or the download transport implementation.
+    authored = [p for project in _build_projects() for p in _project_inputs(project)]
+    return [build_signature(paths, hashes),
+            build_signature(authored, hashes, ignore=_AUTHORED_IGNORE),
+            os.environ.get('CINTERFORGE_IF_ZMACHINE_BACKEND', 'javascript')]
+
+
+def _catalog_outputs(hashes):
+    from cf.ifserver.data.project_paths import project_validation_root
+    intermediate = root()/'Intermediates'
+    payload = intermediate/'ProductStaging/Interactive Fiction Starter Pack'
+    catalog = payload/'interactive_fiction.json'
+    report = story_root()/'validation_report.json'
+    if not catalog.is_file() or not report.is_file():
+        return None
+    try:
+        rows = json.loads(catalog.read_text())['items']
+        proofs = json.loads(report.read_text())
+        if not rows or not proofs['all_passed']:
+            return None
+        paths = [catalog, report, payload/'Cards', payload/'Stories', payload/'Artwork',
+                 payload/'Graphs', payload/'Runtime']
+        for row in rows:
+            sid = row['story_id']
+            paths.extend((payload/'Cards'/f'{sid}.jpg', payload/row['runtime_relative_path']))
+            if row.get('source_candidate'):
+                paths.append(intermediate/'SourceStoryCandidates'/sid/row['source_candidate'])
+        for proof in proofs['stories']:
+            folder = project_validation_root(story_root()/proof['story_id'])/'Solution'
+            paths.extend(folder/name for name in ('solution.json','solution.commands',
+                         'solution.transcript.txt','verified_replay.jsonl'))
+        # Capture generated graphs/plans as well as the compiled products.
+        paths += [p for p in payload.iterdir() if p.name != 'Products']
+        return build_signature(paths, hashes, required=True)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _pack_signature(hashes):
+    from cf.ifserver.assets.asset_management import assets_root
+    from .stage_if_story_products import _public_asset_base_url
+    authored = [p for project in _build_projects() for p in _project_inputs(project)]
+    recipes = [SERVER/'cf/build_cinterforge/interactiveFiction',
+               SERVER/'cf/ifserver/maintenance/runtime_staging.py',
+               SERVER/'cf/ifserver/data/project_catalog.py', browser_root(),
+               root().parent/'Assets', assets_root(), root()/'Glulxe/Runtime']
+    return [_catalog_outputs(hashes), build_signature(recipes, hashes),
+            build_signature(authored, hashes, ignore=_AUTHORED_IGNORE),
+            _public_asset_base_url()]
+
+
+def _pack_outputs(hashes):
+    from cf.ifserver.data.project_paths import project_game_root, project_semantic_root
+    intermediate = root()/'Intermediates'
+    payload = intermediate/'ProductStaging/Interactive Fiction Starter Pack'
+    catalog = payload/'interactive_fiction.json'
+    if not catalog.is_file():
+        return None
+    try:
+        rows = json.loads(catalog.read_text())['items']
+        if not rows:
+            return None
+        paths = [payload/'Products', intermediate/'Interactive Fiction Starter Pack',
+                 project_bundle(), root()/'ToolBundles/InteractiveFictionStarterResources',
+                 root()/'Runtime']
+        for row in rows:
+            project = story_root()/row['story_id']
+            source_backed = bool(row.get('source_candidate'))
+            paths += [project_game_root(project, source_backed=source_backed),
+                      project_semantic_root(project, source_backed=source_backed)]
+            if source_backed:
+                paths.append(project/'Site')
+        # Test owns Validation independently; a new proof must not invalidate
+        # the generated Game/Site/semantic products on the next Build.
+        return build_signature(paths, hashes, ignore=_BUILD_IGNORE+('Validation',), required=True)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _build_phase(receipt, inputs, outputs, action, report, label):
+    source = inputs()
+    result = outputs()
+    try:
+        previous = json.loads(receipt.read_text())
+    except (FileNotFoundError, ValueError):
+        previous = None
+    if not isinstance(previous, dict):
+        previous = None
+    if result is not None and previous == {'schema': 1, 'inputs': source, 'outputs': result}:
+        report(f'[Cinter IF] CURRENT {label}; verified unchanged inputs and products')
+        return False
+    reason = ('no prior receipt' if not previous else 'inputs changed'
+              if previous.get('inputs') != source else 'output missing or changed')
+    report(f'[Cinter IF] BUILD {label}: {reason}')
+    receipt.unlink(missing_ok=True)
+    action()
+    result = outputs()
+    if result is None:
+        raise RuntimeError(f'Incomplete IF {label} outputs; no success receipt')
+    # Some producer operations update retained authored map/thumbnail inputs.
+    # Record their final identities rather than forcing a second build.
+    _record(receipt, {'schema': 1, 'inputs': inputs(), 'outputs': result})
+    return True
+
+
 def build(python, report):
-    receipt=root()/'Intermediates/RuntimeEnvIF/setup.json'
+    receipts = root()/'Intermediates/RuntimeEnvIF'
+    receipt = receipts/'setup.json'
     if not receipt.is_file() or json.loads(receipt.read_text()).get('phase')!='dependency-preparation':
         raise RuntimeError('Run RuntimeEnv Setup to prepare IF dependencies first')
     tools=_validate_tools(root()/'Tools',*native_target()); env=_environment(tools)
-    _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--produce-only')
-    _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE)
-    # Stage the original product trees before constructing project-owned Play.
-    _run(python,'cf.build_cinterforge.interactiveFiction.stage_if_story_products',report,env,'--repo-root',WORKSPACE)
-    _run(python,'cf.build_cinterforge.interactiveFiction.build_if_packs',report,env,'--repo-root',WORKSPACE)
-    # Preserve the original shared playable runtime staging, including Collaboration.
-    _run(python,'cf.build_cinterforge.interactiveFiction.lifecycle',report,env,'runtime-staging')
+    # Refresh authored thumbnail authority before either receipt is computed.
+    # The Pack producer retains its existing check; it will be a no-op here.
+    from cf.ifserver.data.project_catalog import sync_authored_thumbnails
+    sync_authored_thumbnails()
+    hashes=build_if_packs._PackHashes(receipts/'build-verification.json')
     starter=root()/'Intermediates/Interactive Fiction Starter Pack'
     catalog=root()/'Intermediates/ProductStaging/Interactive Fiction Starter Pack/interactive_fiction.json'
-    _run(python,'cf.build_cinterforge.interactiveFiction.build_if_product_bundle',report,env,'--root',starter,'--write-manifest','--stage-shared-runtime')
-    _run(python,'cf.build_cinterforge.interactiveFiction.build_if_story_pack_bundle',report,env,'build','--root',story_root(),'--starter-root',starter,'--output-root',project_bundle(),'--catalog',catalog)
-    build_if_story_pack_bundle.validate_bundle(project_bundle())
-    # Keep full independent starter-resource publication, not merely the zcode files.
-    _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
+
+    def produce():
+        _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--produce-only')
+        _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE)
+
+    def package():
+        # The existing owners generate Project semantics, Game, Site and Packs.
+        _run(python,'cf.build_cinterforge.interactiveFiction.stage_if_story_products',report,env,'--repo-root',WORKSPACE)
+        _run(python,'cf.build_cinterforge.interactiveFiction.build_if_packs',report,env,'--repo-root',WORKSPACE)
+        _run(python,'cf.build_cinterforge.interactiveFiction.lifecycle',report,env,'runtime-staging')
+        _run(python,'cf.build_cinterforge.interactiveFiction.build_if_product_bundle',report,env,'--root',starter,'--write-manifest','--stage-shared-runtime')
+        _run(python,'cf.build_cinterforge.interactiveFiction.build_if_story_pack_bundle',report,env,'build','--root',story_root(),'--starter-root',starter,'--output-root',project_bundle(),'--catalog',catalog)
+        build_if_story_pack_bundle.validate_bundle(project_bundle())
+        _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
+
+    try:
+        _build_phase(receipts/'story-production.json', lambda: _production_signature(hashes),
+                     lambda: _catalog_outputs(hashes), produce, report, 'story production and solution proofs')
+        _build_phase(receipts/'story-packaging.json', lambda: _pack_signature(hashes),
+                     lambda: _pack_outputs(hashes), package, report, 'story packaging')
+    finally:
+        hashes.save()
     report('[Cinter build] PASS: original IF solutions, story products and complete project packs')
 
 def test(python, report):
