@@ -2626,6 +2626,23 @@ class CinterGGUFTextRuntime:
                     raise RuntimeError("Pleias answer referenced a source that was not supplied")
                 return match.group(2)
             text = re.sub(r'<ref\s+name="<\|source_id\|>(\d+)">(.*?)</ref>', clean_reference, text, flags=re.S)
+            if request.conversation_mode == "direct" and not request.rag_sources:
+                # Pleias may emit a dangling ref or a source ID without a matching
+                # closing tag. Direct dialogue has no citations: preserve prose
+                # and remove only reference markup, not arbitrary model controls.
+                text = re.sub(r"<ref\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", "", text, flags=re.I)
+                text = re.sub(r"</ref\s*>", "", text, flags=re.I)
+                text = re.sub(r"<\|source_id\|>\s*\d*", "", text)
+                text = re.sub(r"<\|source_(?:start|end)\|>", "", text)
+                # A truncated opening citation at the end carries no answer text.
+                text = re.sub(r"\s*</?ref\b[^>]*$", "", text, flags=re.I).strip()
+                # An answer followed by unexpected control syntax is still an
+                # answer. Stop displaying at that boundary, never expose a new
+                # reasoning or source segment as conversational prose.
+                boundary = re.search(r"<\|[^|]*\|>|</?ref\b", text)
+                if boundary and text[:boundary.start()].strip():
+                    print_log("[Pleias] direct answer ended at unexpected control: " + boundary.group(0)[:80])
+                    text = text[:boundary.start()].strip()
             if re.search(r"<\|[^|]*\|>|</?ref\b", text):
                 raise RuntimeError("Pleias returned incomplete answer control syntax")
             # Detect the observed Stack Exchange/web continuation, not ordinary
