@@ -11,7 +11,7 @@ if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
 import hashlib, json
 from pathlib import Path
-from urllib.request import urlopen
+from cf.io.CinterHTTPS import download as download_https
 VERSION='9.26.1'
 FILES={
  'babylon.js':f'https://cdn.jsdelivr.net/npm/babylonjs@{VERSION}/babylon.js',
@@ -31,7 +31,7 @@ def ensure(repo:Path):
   p=root/name
   if not p.is_file():
    print(f'[vendor] download pinned {url}',flush=True)
-   with urlopen(url,timeout=120) as r: p.write_bytes(r.read())
+   download_https(url, p, timeout=120)
   if p.stat().st_size<=0: raise RuntimeError(f'empty pinned browser library: {p}')
   rec.append({'file':name,'url':url,'bytes':p.stat().st_size,'sha256':sha(p)})
  m={'schema':'cinterforge.ifplayer-browser-libs.v1','babylon_version':VERSION,'files':rec}

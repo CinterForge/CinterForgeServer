@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import time
 from typing import Any
-from urllib.request import urlopen
+from cf.io.CinterHTTPS import download as download_https
 import zipfile
 
 from ...engine.process_launch import run_process
@@ -371,8 +371,7 @@ def _node_dist_platform() -> tuple[str, str, str]:
 
 def _download(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with urlopen(url, timeout=120) as response, destination.open("wb") as output:
-        shutil.copyfileobj(response, output)
+    download_https(url, destination, timeout=120)
 
 
 def _ensure_pinned_node(source: Path, root: Path) -> tuple[Path, Path, str]:

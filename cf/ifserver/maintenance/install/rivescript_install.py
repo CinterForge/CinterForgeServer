@@ -6,10 +6,9 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
-import shutil
 import tarfile
 import tempfile
-import urllib.request
+from cf.io.CinterHTTPS import download as download_https
 
 VERSION = '2.2.1'
 NPM = 'https://registry.npmjs.org/rivescript'
@@ -19,9 +18,8 @@ SCHEMA = 'cinterforge.dialogue.standard.v1'
 
 
 def _get(url, path):
-    request = urllib.request.Request(url, headers={'User-Agent': 'CinterForgeServer-Dialogue'})
-    with urllib.request.urlopen(request, timeout=90) as response, path.open('wb') as output:
-        shutil.copyfileobj(response, output, 1024*1024)
+    download_https(url, path, timeout=90,
+                   headers={'User-Agent': 'CinterForgeServer-Dialogue'})
 
 
 def _sha(path):

@@ -1343,7 +1343,8 @@ def test_glulxe_macos_https_transport(tmp_path, monkeypatch, trust):
             assert '--cacert' not in command and 'SSL_CERT_FILE' not in kwargs['env']
         Path(command[command.index('--output')+1]).write_bytes(b'fixture')
         return SimpleNamespace(returncode=0, stderr='')
-    monkeypatch.setattr(g.subprocess, 'run', run)
+    from cf.io import CinterHTTPS
+    monkeypatch.setattr(CinterHTTPS.subprocess, 'run', run)
     destination = tmp_path / 'archive'
     g._download(g.ARCHIVE_URL, destination)
     assert destination.read_bytes() == b'fixture' and len(calls) == 1
@@ -1351,7 +1352,7 @@ def test_glulxe_macos_https_transport(tmp_path, monkeypatch, trust):
         g._download('http://registry.npmjs.org/', destination)
     def failed(*args, **kwargs):
         return SimpleNamespace(returncode=60, stderr='certificate verification failed')
-    monkeypatch.setattr(g.subprocess, 'run', failed)
+    monkeypatch.setattr(CinterHTTPS.subprocess, 'run', failed)
     with pytest.raises(RuntimeError, match='curl exit 60.*certificate verification failed'):
         g._download(g.METADATA_URL, destination)
 
@@ -3548,3 +3549,49 @@ def test_if_production_recipe_excludes_transport(tmp_path, monkeypatch):
     assert fingerprint() == initial
     producer.write_text('producer two')
     assert fingerprint() != initial
+
+
+@pytest.mark.parametrize('owner', ['rivescript', 'codeoss', 'babylon'])
+def test_shared_https_clean_mac_acquisition(tmp_path, monkeypatch, owner):
+    """All three owners use the same verified system HTTPS client on macOS."""
+    from types import SimpleNamespace
+    from cf.io import CinterHTTPS as https
+    from cf.ifserver.maintenance.install import rivescript_install as rs, codeoss_install as code
+    from cf.build_cinterforge.runtime import pin_ifplayer_browser_libs as browser
+    monkeypatch.setattr(https.sys, 'platform', 'darwin')
+    monkeypatch.setenv('SSL_CERT_FILE', '/managed/cacert.pem')
+    monkeypatch.setenv('CINTERFORGE_MANAGED_CA_FILE', '/managed/cacert.pem')
+    monkeypatch.delenv('CURL_CA_BUNDLE', raising=False)
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[:2] == ['/usr/bin/curl', '--disable']
+        assert '--insecure' not in command and '--retry' not in command
+        assert '--cacert' not in command and 'SSL_CERT_FILE' not in kwargs['env']
+        assert command[command.index('--proto-redir')+1] == '=https'
+        Path(command[command.index('--output')+1]).write_bytes(b'fixture')
+        return SimpleNamespace(returncode=0, stderr='')
+    monkeypatch.setattr(https.subprocess, 'run', run)
+    target = tmp_path / 'download'
+    if owner == 'rivescript':
+        rs._get(rs.NPM+'/'+rs.VERSION, target)
+        rs._get(rs.NPM_ARCHIVE, target)
+        rs._get('https://codeload.github.com/aichaos/rivescript-js/tar.gz/'+'1'*40, target)
+        assert len(calls)==3 and all('User-Agent: CinterForgeServer-Dialogue' in c for c in calls)
+    elif owner == 'codeoss':
+        code._download('https://nodejs.org/dist/v22.0.0/SHASUMS256.txt', target)
+        assert len(calls)==1
+    else:
+        monkeypatch.setattr(browser, 'if_browser_code_root', lambda _: tmp_path)
+        browser.ensure(tmp_path)
+        assert len(calls)==len(browser.FILES)
+        target = tmp_path/'Libs/Babylon'/browser.VERSION/'babylon.js'
+    assert target.read_bytes()==b'fixture'
+    def fail(command, **kwargs):
+        Path(command[command.index('--output')+1]).write_bytes(b'partial')
+        return SimpleNamespace(returncode=60, stderr='certificate verify failed')
+    monkeypatch.setattr(https.subprocess, 'run', fail)
+    with pytest.raises(RuntimeError, match='curl exit 60.*certificate verify failed'):
+        https.download('https://registry.npmjs.org/rivescript', target)
+    assert target.read_bytes()==b'fixture'
+    assert not list(target.parent.glob('https-acquire-*'))

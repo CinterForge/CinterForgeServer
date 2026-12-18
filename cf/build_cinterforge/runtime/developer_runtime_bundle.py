@@ -19,6 +19,7 @@ _SERVER_ROOT = _BUILD_CINTERFORGE_ROOT.parents[1]
 if str(_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_SERVER_ROOT))
 from cf.io.CinterIO import application_root, cinterforgeBuildsRootPath, cinterforgeServerBuildsRootPath
+from cf.io.CinterHTTPS import download as download_https, retrieve as retrieve_https
 
 
 def _builds(repo: Path) -> Path:
@@ -41,7 +42,7 @@ def _download(url: str, destination: Path) -> None:
  temporary=destination.with_suffix(destination.suffix+'.download')
  temporary.unlink(missing_ok=True)
  print(f'[developer-runtime] downloading Windows consumer prerequisite: {url}', flush=True)
- urllib.request.urlretrieve(url, temporary)
+ retrieve_https(url, temporary)
  temporary.replace(destination)
 
 
@@ -705,8 +706,7 @@ def _acquire_windows_llama(work, release, report):
     with _environment_scratch(directory, report, prefix='wheel-download-', label='Windows llama.cpp acquisition') as scratch:
         attempt = scratch / path.name
         report('[Cinter setup] Acquiring exact upstream Windows llama.cpp CPU wheel: ' + release['url'])
-        with urllib.request.urlopen(release['url'], timeout=120) as source, attempt.open('xb') as destination:
-            shutil.copyfileobj(source, destination, length=1024*1024)
+        download_https(release['url'], attempt, timeout=600)
         if _runtime_digest(attempt) != release['sha256']:
             raise RuntimeError('Windows llama.cpp upstream SHA-256 mismatch')
         attempt.replace(path)
@@ -1281,7 +1281,7 @@ def _recover_mac_leptonica_notice(keg, destination):
     with tempfile.TemporaryDirectory(prefix='leptonica-notice-', dir=destination.parent) as scratch:
         source = Path(scratch) / 'release.tar.gz'
         print('[Cinter setup] Recovering Leptonica notice from verified release ' + release, flush=True)
-        urllib.request.urlretrieve(expected_url, source)
+        retrieve_https(expected_url, source)
         if _runtime_digest(source) != match.group(2):
             raise RuntimeError('Leptonica source archive SHA-256 mismatch')
         with tarfile.open(source, 'r:gz') as archive:
@@ -1330,7 +1330,7 @@ def _acquire_mac_glib_source_notices(keg, destination):
     with tempfile.TemporaryDirectory(prefix='glib-notices-', dir=destination.parent) as scratch:
         source = Path(scratch) / 'release.tar.xz'
         print('[Cinter setup] Acquiring GLib notices from verified release ' + release, flush=True)
-        urllib.request.urlretrieve(expected_url, source)
+        retrieve_https(expected_url, source)
         if _runtime_digest(source) != match.group(2):
             raise RuntimeError('GLib source archive SHA-256 mismatch')
         with tarfile.open(source, 'r:xz') as archive:
@@ -2808,6 +2808,7 @@ def _verify_environment_archive(path, data, profile):
         # The exact incoming source remains compatible subject to all existing
         # input, native closure and member checks below.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                'c15993058fe8f12242e66c0fdfc438f1e834a6a8849000173b8693f328b8c1ed',  # Verified predecessor: HTTPS transport only; identical environment assembly
                                 '086754acabc523dec2623c0684e9cf8eda437a49df5858e38c4da2fee9428895',  # Drop 48: unchanged Python assembly
                                 '5939acbdc7e92f6aaf635b404d21c5f976ab3f2afda0caa52d5118d86146808c',  # Drop 47: identical Python assembly recipe
                                 '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d',
@@ -3476,7 +3477,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data, *, requi
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d', 'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), 'c15993058fe8f12242e66c0fdfc438f1e834a6a8849000173b8693f328b8c1ed', '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d', 'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
                                 '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):

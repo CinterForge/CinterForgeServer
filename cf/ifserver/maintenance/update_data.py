@@ -28,6 +28,7 @@ import tempfile
 import unicodedata
 import urllib.parse
 import urllib.request
+from cf.io.CinterHTTPS import download as download_https
 import zipfile
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -218,9 +219,13 @@ def download(url: str, destination: Path, force: bool = False) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_path = destination.with_suffix(destination.suffix + ".download")
     temp_path.unlink(missing_ok=True)
-    request = urllib.request.Request(request_url(url), headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=120) as response, temp_path.open("wb") as target:
-        shutil.copyfileobj(response, target)
+    normalized = request_url(url)
+    if urllib.parse.urlsplit(normalized).scheme == "https":
+        download_https(normalized, temp_path, timeout=120, headers={"User-Agent": USER_AGENT})
+    else:
+        request = urllib.request.Request(normalized, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=120) as response, temp_path.open("wb") as target:
+            shutil.copyfileobj(response, target)
     if not temp_path.is_file() or temp_path.stat().st_size <= 0:
         raise RuntimeError(f"empty download: {url}")
     temp_path.replace(destination)
