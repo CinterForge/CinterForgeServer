@@ -6,6 +6,7 @@ Neither mode authenticates a hosted account.
 from __future__ import annotations
 
 import asyncio
+from http.server import SimpleHTTPRequestHandler
 import os
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -23,6 +24,67 @@ from cf.io.CinterLog import print_log
 LOOPBACK_HOST = "127.0.0.1"
 NATIVE_TOKEN_HEADER = "X-CPH-Token"
 _NATIVE_TOKEN = web.AppKey("native_http_token", str)
+
+
+class RangeStaticHandler(SimpleHTTPRequestHandler):
+    """Serve bounded single-byte ranges from the existing static path resolver."""
+    def end_headers(self):
+        self.send_header('Accept-Ranges', 'bytes')
+        super().end_headers()
+
+    def send_head(self):
+        self._range_count = None
+        requested = self.headers.get('Range') if self.command == 'GET' and not self.headers.get('If-Range') else None
+        path = self.translate_path(self.path)
+        if requested is None or not os.path.isfile(path):
+            return super().send_head()
+        try:
+            stream = open(path, 'rb')
+        except OSError:
+            self.send_error(404, 'File not found')
+            return None
+        try:
+            info = os.fstat(stream.fileno())
+            size = info.st_size
+            match = re.fullmatch(r'bytes=([0-9]*)-([0-9]*)', requested)
+            start, end = size, size - 1
+            if match and any(match.groups()):
+                first, last = match.groups()
+                try:
+                    start = int(first) if first else max(0, size - int(last))
+                    end = min(size - 1, int(last)) if first and last else size - 1
+                except ValueError:
+                    start = size
+            if start >= size or end < start:
+                stream.close()
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{size}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return None
+            stream.seek(start)
+            self._range_count = end - start + 1
+            self.send_response(206)
+            self.send_header('Content-Type', self.guess_type(path))
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            self.send_header('Content-Length', str(self._range_count))
+            self.send_header('Last-Modified', self.date_time_string(info.st_mtime))
+            self.end_headers()
+            return stream
+        except BaseException:
+            stream.close()
+            raise
+
+    def copyfile(self, source, outputfile):
+        remaining = self._range_count
+        if remaining is None:
+            return super().copyfile(source, outputfile)
+        while remaining:
+            data = source.read(min(remaining, 65536))
+            if not data:
+                raise OSError('Static file truncated during range response')
+            outputfile.write(data)
+            remaining -= len(data)
 
 
 def validate_native_token(token: str) -> str:

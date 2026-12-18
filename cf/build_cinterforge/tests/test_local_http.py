@@ -415,3 +415,36 @@ def test_terminal_card_service_rejects_child_failure_before_readiness():
         module.CinterForgeCardService(
             [sys.executable, '-u', '-c', 'import sys; sys.stdin.readline(); sys.exit(7)'],
             cwd=SERVER_ROOT, env=os.environ.copy(), startup_timeout=5)
+
+
+def test_static_handler_range_transport(tmp_path):
+    from functools import partial
+    from http.server import ThreadingHTTPServer
+    from cf.io.CinterLocalHTTP import RangeStaticHandler
+
+    (tmp_path / 'card.jpg').write_bytes(b'0123456789')
+    with ThreadingHTTPServer(('127.0.0.1', 0), partial(RangeStaticHandler, directory=str(tmp_path))) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            for method, value, status, content_range, body in (
+                ('GET', 'bytes=2-4', 206, 'bytes 2-4/10', b'234'),
+                ('GET', 'bytes=-3', 206, 'bytes 7-9/10', b'789'),
+                ('GET', 'bytes=8-99', 206, 'bytes 8-9/10', b'89'),
+                ('GET', 'bytes=10-', 416, 'bytes */10', b''),
+                ('GET', 'bytes=-0', 416, 'bytes */10', b''),
+                ('HEAD', 'bytes=2-4', 200, None, b''),
+                ('GET', None, 200, None, b'0123456789'),
+            ):
+                from contextlib import closing
+                with closing(HTTPConnection('127.0.0.1', server.server_port, timeout=5)) as connection:
+                    connection.request(method, '/card.jpg', headers={'Range': value} if value else {})
+                    response = connection.getresponse()
+                    assert response.status == status
+                    assert response.getheader('Accept-Ranges') == 'bytes'
+                    assert response.getheader('Content-Range') == content_range
+                    assert int(response.getheader('Content-Length')) == (10 if method == 'HEAD' else len(body))
+                    assert response.read() == body
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)

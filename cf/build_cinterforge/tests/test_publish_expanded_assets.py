@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 import tempfile
 from unittest import mock
@@ -148,6 +149,19 @@ def test_web_api_wsgi_and_local_builds_preview():
                     assert init["last_loaded_card"] == ""
             with urllib.request.urlopen(base + "/_builds-assets/Models/Test/Cards/image.jpg", timeout=3) as response:
                 assert response.read() == b"sample-jpg"
+                assert response.headers["Accept-Ranges"] == "bytes"
+            url = base + "/_builds-assets/Models/Test/Cards/image.jpg"
+            for value, expected, content_range in (("bytes=0-2", b"sam", "bytes 0-2/10"),
+                    ("bytes=-3", b"jpg", "bytes 7-9/10"), ("bytes=7-999", b"jpg", "bytes 7-9/10")):
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": value}), timeout=3) as response:
+                    assert response.status == 206 and response.read() == expected
+                    assert response.headers["Content-Range"] == content_range
+                    assert int(response.headers["Content-Length"]) == len(expected)
+            with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=3) as response:
+                assert response.status == 200 and response.headers["Content-Length"] == "10" and response.read() == b""
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=10-"}), timeout=3)
+            assert error.value.code == 416 and error.value.headers["Content-Range"] == "bytes */10"
             req = urllib.request.Request(base + "/api?resource=cinter", data=b'{"message":"Minecraft"}', headers={"Content-Type":"application/json"})
             with urllib.request.urlopen(req, timeout=3) as response:
                 assert "Minecraft" in json.load(response)["message"]

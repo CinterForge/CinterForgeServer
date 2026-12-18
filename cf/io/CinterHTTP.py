@@ -1833,6 +1833,7 @@ def _make_app(native_token: str | None = None) -> web.Application:
         app.router.add_get("/runtime-identity", handle_embedded_ifplayer)
     app.router.add_route("GET", "/creative-suite/{tail:.*}", creative_suite_handle)
     app.router.add_route("POST", "/creative-suite/{tail:.*}", creative_suite_handle)
+    app.router.add_route("HEAD", "/cinter/file", handle_get)
     app.router.add_route("GET", "/{tail:.*}", handle_get)
     app.router.add_route("POST", "/{tail:.*}", handle_post)
     app.router.add_route("PUT", "/{tail:.*}", handle_put)

@@ -2028,12 +2028,12 @@ def _serve_built_player_over_http(story_id: str, play_root: Path) -> str:
     loopback server and opens the exact artifact produced by the last Build.
     """
     from functools import partial
-    from http.server import SimpleHTTPRequestHandler
+    from cf.io.CinterLocalHTTP import RangeStaticHandler
 
     story_key = str(story_id or "").strip().casefold()
     play_root = Path(play_root).resolve()
 
-    class BuiltPlayerHandler(SimpleHTTPRequestHandler):
+    class BuiltPlayerHandler(RangeStaticHandler):
         def log_message(self, format: str, *args: object) -> None:
             print(f"[ifplayer play] {format % args}", flush=True)
 
@@ -2751,13 +2751,13 @@ def _start_browser_resource_server(root: Path, runtime: Path, *, alias: str, tit
         _stage_static_browser_runtime(root, runtime, alias=alias, title=title, primary_agent=primary_agent)
 
     from functools import partial
-    from http.server import SimpleHTTPRequestHandler
+    from cf.io.CinterLocalHTTP import RangeStaticHandler
     from cf.ifserver.engine.code_bridge import CodeBridge
     # Bind/reclaim the fixed origin before doing expensive workspace/asset
     # reconciliation.  A port conflict must not trigger a full assignment scan.
     code_bridge = None
 
-    class QuietStaticHandler(SimpleHTTPRequestHandler):
+    class QuietStaticHandler(RangeStaticHandler):
         def handle(self) -> None:
             # Browsers routinely cancel superseded fetches while Test/Map assets are
             # loading. On Windows that surfaces as WinError 10053/10054 from any
@@ -4412,7 +4412,8 @@ def play_built_project(title: str, *, no_browser: bool = False, validate_only: b
     this Project's Play directory; do not start the authoring host or catalog.
     """
     from functools import partial
-    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import ThreadingHTTPServer
+    from cf.io.CinterLocalHTTP import RangeStaticHandler
 
     repo = _repo_root()
     story = _resolve_launch_story(repo, str(title or "").strip())
@@ -4434,7 +4435,7 @@ def play_built_project(title: str, *, no_browser: bool = False, validate_only: b
     if validate_only:
         return 0
 
-    class QuietPlayHandler(SimpleHTTPRequestHandler):
+    class QuietPlayHandler(RangeStaticHandler):
         def log_message(self, format: str, *args: object) -> None:
             print(f"[ifplayer play] {format % args}", flush=True)
 
