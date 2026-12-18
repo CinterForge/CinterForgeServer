@@ -782,23 +782,54 @@ def _build_phase(receipt, inputs, outputs, action, report, label):
     return True
 
 
-def build(python, report):
+def _require_production_setup():
     receipts = root()/'Intermediates/RuntimeEnvIF'
     receipt = receipts/'setup.json'
     if not receipt.is_file() or json.loads(receipt.read_text()).get('phase')!='dependency-preparation':
         raise RuntimeError('Run RuntimeEnv Setup to prepare IF dependencies first')
-    tools=_validate_tools(root()/'Tools',*native_target()); env=_environment(tools)
-    # Refresh authored thumbnail authority before either receipt is computed.
-    # The Pack producer retains its existing check; it will be a no-op here.
+    return receipts
+
+
+def ensure_story_production(python, report, *, env=None, hashes=None):
+    """Share one current-source production/proof receipt across Server and Plugins.
+
+    The local developer producer uses the prepared canonical Builds tools and
+    browser inputs regardless of which verified Python interpreter launched it.
+    An extracted RuntimeEnv supplies Python dependencies, not a second story
+    producer or a competing compiled-story authority.
+    """
+    receipts = _require_production_setup()
+    if env is None:
+        tools = _validate_tools(root()/'Tools', *native_target())
+        env = _environment(tools)
+    env = dict(env, PYTHONPATH=str(SERVER))
+    # Only the current-source developer subprocess uses the canonical tools.
+    # The installed Plugins distribution continues to use its sealed RuntimeEnv.
+    env.pop('CINTERFORGE_IF_TOOLCHAIN_ROOT', None)
     from cf.ifserver.data.project_catalog import sync_authored_thumbnails
     sync_authored_thumbnails()
-    hashes=build_if_packs._PackHashes(receipts/'build-verification.json')
-    starter=root()/'Intermediates/Interactive Fiction Starter Pack'
-    catalog=root()/'Intermediates/ProductStaging/Interactive Fiction Starter Pack/interactive_fiction.json'
+    own_hashes = hashes is None
+    if own_hashes:
+        hashes = build_if_packs._PackHashes(receipts/'build-verification.json')
 
     def produce():
         _run(python,'cf.ifserver.maintenance.update_data',report,env,'--repo-root',WORKSPACE,'--produce-only')
         _run(python,'cf.ifserver.maintenance.solution_validation',report,env,'--repo-root',WORKSPACE)
+
+    try:
+        return _build_phase(receipts/'story-production.json', lambda: _production_signature(hashes),
+                            lambda: _catalog_outputs(hashes), produce, report, 'story production and solution proofs')
+    finally:
+        if own_hashes:
+            hashes.save()
+
+
+def build(python, report):
+    receipts = _require_production_setup()
+    tools=_validate_tools(root()/'Tools',*native_target()); env=_environment(tools)
+    hashes=build_if_packs._PackHashes(receipts/'build-verification.json')
+    starter=root()/'Intermediates/Interactive Fiction Starter Pack'
+    catalog=root()/'Intermediates/ProductStaging/Interactive Fiction Starter Pack/interactive_fiction.json'
 
     def package():
         # The existing owners generate Project semantics, Game, Site and Packs.
@@ -811,8 +842,7 @@ def build(python, report):
         _run(python,'cf.build_cinterforge.interactiveFiction.if_starter_resource_sync',report,env,'build','--root',starter,'--publish-root',root()/'ToolBundles/InteractiveFictionStarterResources','--asset-root',root().parent/'Assets','--asset-prefix','assets')
 
     try:
-        _build_phase(receipts/'story-production.json', lambda: _production_signature(hashes),
-                     lambda: _catalog_outputs(hashes), produce, report, 'story production and solution proofs')
+        ensure_story_production(python, report, env=env, hashes=hashes)
         _build_phase(receipts/'story-packaging.json', lambda: _pack_signature(hashes),
                      lambda: _pack_outputs(hashes), package, report, 'story packaging')
     finally:

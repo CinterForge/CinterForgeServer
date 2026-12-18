@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import tempfile
-from cf.io.CinterHTTPS import download as download_https
 
 VERSION = '2.2.1'
 NPM = 'https://registry.npmjs.org/rivescript'
@@ -18,6 +17,7 @@ SCHEMA = 'cinterforge.dialogue.standard.v1'
 
 
 def _get(url, path):
+    from cf.io.CinterHTTPS import download as download_https
     download_https(url, path, timeout=90,
                    headers={'User-Agent': 'CinterForgeServer-Dialogue'})
 

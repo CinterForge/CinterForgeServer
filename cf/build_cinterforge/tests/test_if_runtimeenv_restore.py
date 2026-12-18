@@ -3595,3 +3595,77 @@ def test_shared_https_clean_mac_acquisition(tmp_path, monkeypatch, owner):
         https.download('https://registry.npmjs.org/rivescript', target)
     assert target.read_bytes()==b'fixture'
     assert not list(target.parent.glob('https-acquire-*'))
+
+
+def test_offline_runtime_verifiers_do_not_import_acquisition_transport(tmp_path, monkeypatch):
+    import hashlib
+    import importlib.util
+    import json
+    import sys
+    from cf.ifserver.maintenance.install import glulxe_wasm_install, rivescript_install
+
+    monkeypatch.setitem(sys.modules, 'cf.io.CinterHTTPS', None)
+    def load(original):
+        spec = importlib.util.spec_from_file_location('offline_' + original.__name__.split('.')[-1], original.__file__)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    glulxe = load(glulxe_wasm_install)
+    root = tmp_path/'Glulxe'; root.mkdir()
+    expected = {}
+    for name in glulxe.RUNTIME_SHA256:
+        data = name.encode(); (root/name).write_bytes(data)
+        expected[name] = hashlib.sha256(data).hexdigest()
+    glulxe.RUNTIME_SHA256 = expected
+    assert set(glulxe.verify_local_runtime(root)) == set(expected)
+    with pytest.raises(ModuleNotFoundError, match='CinterHTTPS'):
+        glulxe._download(glulxe.ARCHIVE_URL, root/'archive.tgz')
+
+    dialogue = load(rivescript_install)
+    brain = tmp_path/'Dialogue'; brain.mkdir()
+    files = {}
+    for name in ('rivescript.min.js', 'RiveScript-LICENSE', 'StandardBrain-LICENSE',
+                 'StandardBrain/begin.rive', 'StandardBrain/clients.rive', 'StandardBrain/admin.rive'):
+        member = brain/name; member.parent.mkdir(exist_ok=True)
+        data = name.encode(); member.write_bytes(data); files[name] = hashlib.sha256(data).hexdigest()
+    (brain/'manifest.json').write_text(json.dumps({'schema': dialogue.SCHEMA, 'version': dialogue.VERSION,
+                                                 'source_commit': 'a'*40, 'files': files}))
+    assert set(dialogue.verify_runtime(brain)) == set(files) | {'manifest.json'}
+    with pytest.raises(ModuleNotFoundError, match='CinterHTTPS'):
+        dialogue._get(dialogue.NPM_ARCHIVE, brain/'archive.tgz')
+
+
+def test_shared_story_production_reuses_receipt_across_interpreters(tmp_path, monkeypatch):
+    from cf.ifserver.data import project_catalog
+    import json
+    root = tmp_path/'InteractiveFiction'; receipts = root/'Intermediates/RuntimeEnvIF'
+    receipts.mkdir(parents=True)
+    (receipts/'setup.json').write_text(json.dumps({'phase': 'dependency-preparation'}))
+    authored = tmp_path/'story.ni'; authored.write_text('first')
+    compiled = tmp_path/'story.ulx'
+    calls = []
+    monkeypatch.setattr(i, 'root', lambda: root)
+    monkeypatch.setattr(i, 'native_target', lambda: ('mac', 'arm64'))
+    monkeypatch.setattr(i, '_validate_tools', lambda path, *_: {'home': path/'Inform7'})
+    monkeypatch.setattr(i, '_environment', lambda tools: {'CINTERFORGE_IF_RUNTIME_ROOT': str(tools['home'].parent),
+        'CINTERFORGE_IF_TOOLCHAIN_ROOT': '/temporary/iftoolchain'})
+    monkeypatch.setattr(project_catalog, 'sync_authored_thumbnails', lambda: [])
+    monkeypatch.setattr(i, '_production_signature', lambda h: i.build_signature([authored], h))
+    monkeypatch.setattr(i, '_catalog_outputs', lambda h: i.build_signature([compiled], h, required=True))
+    def run(python, module, report, env, *args):
+        assert env['PYTHONPATH'] == str(i.SERVER)
+        assert env['CINTERFORGE_IF_RUNTIME_ROOT'] == str(root/'Tools')
+        assert 'CINTERFORGE_IF_TOOLCHAIN_ROOT' not in env
+        calls.append((python, module))
+        if module.endswith('update_data'):
+            compiled.write_text(authored.read_text())
+    monkeypatch.setattr(i, '_run', run)
+    assert i.ensure_story_production('server-python', lambda _: None) is True
+    assert i.ensure_story_production('plugins-python', lambda _: None) is False
+    assert len(calls) == 2
+    authored.write_text('changed')
+    assert i.ensure_story_production('plugins-python', lambda _: None) is True
+    assert i.ensure_story_production('server-python', lambda _: None) is False
+    assert len(calls) == 4
+    assert compiled.read_text() == 'changed'

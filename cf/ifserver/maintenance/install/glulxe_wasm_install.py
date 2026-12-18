@@ -15,7 +15,6 @@ import ssl
 import sys
 import tarfile
 import tempfile
-from cf.io.CinterHTTPS import download as download_https, mac_download_environment as _mac_download_environment
 
 VERSION = '0.7.2'
 PACKAGE = 'emglken'
@@ -31,6 +30,7 @@ REQUIRED = ('package/build/glulxe.js', 'package/build/glulxe.wasm',
 def _download(url: str, destination: Path) -> None:
     if url not in (METADATA_URL, ARCHIVE_URL):
         raise ValueError('Unexpected Glulxe acquisition URL')
+    from cf.io.CinterHTTPS import download as download_https
     download_https(url, destination, timeout=120)
 
 
@@ -91,7 +91,8 @@ def acquire_glulxe_prebuilt(cache: Path, report=print) -> dict:
     except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError):
         report(f'[Cinter setup] Acquiring Glulxe prebuilt: {ARCHIVE_URL}')
         if sys.platform == 'darwin':
-            _, ca = _mac_download_environment()
+            from cf.io.CinterHTTPS import mac_download_environment
+            _, ca = mac_download_environment()
             report(f'[Cinter setup] Glulxe HTTPS: /usr/bin/curl; trust: {ca or "macOS system default"}; Python: {sys.executable}')
         else:
             report(f'[Cinter setup] Glulxe HTTPS: {sys.executable}; CA: {ssl.get_default_verify_paths().cafile}')
