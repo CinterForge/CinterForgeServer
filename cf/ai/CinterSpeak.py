@@ -370,9 +370,17 @@ def _clean_helper_output(text: str, output_kind: str) -> str:
         .strip()
     )
 
+    if kind in ("title", "prompt"):
+        lower = value.casefold()
+        if (not value or any(phrase in lower for phrase in (
+                "please write", "use only one visual phrase", "output only", "i understand", "image prompt for the theme"))
+                or "•" in value or len(value.splitlines()) > 1):
+            raise ValueError("Text model did not return usable artwork text; select an instruction-tuned model")
+
     if kind == "title":
         value = value.replace("\n", " ").replace("Title:", "").strip()
-        value = _truncate_repetitive_words(value, 8)
+        if len(value.split()) > 5 or len(value) > 70:
+            raise ValueError("Text model did not return a short artwork title")
         return value.strip(" ,.;:-")
 
     if kind == "prompt":
@@ -580,7 +588,7 @@ async def processPromptText(prompt, cinter, user_name, system_prompt, be_silent,
 
     request.rag_query = rag_query
     request.rag_sources = tuple(rag_sources)
-    request.conversation_mode = conversation_mode
+    request.conversation_mode = conversation_mode or ("helper" if output_kind in ("title", "prompt") else "")
     request.conversation_history = tuple(conversation_history)
 
     print_log(
@@ -629,6 +637,8 @@ async def processPromptTitle(prompt, cinter, user_name):
 
     request_prompt = _request_prompt_value(prompt, cinter)
     clean_prompt, query_contract = _extract_contract_params_from_text(request_prompt)
+    if not clean_prompt.strip():
+        raise ValueError("Enter an image prompt before generating a title")
     title_prompt = (
         f"Art was generated with the following prompt: {clean_prompt}. "
         "Provide a brief title."
@@ -646,6 +656,7 @@ async def processPromptTitle(prompt, cinter, user_name):
         + f"runtime={request.model_runtime}, id={request.model_id}, name={request.model_name}, path={request.model_path}"
     )
 
+    request.conversation_mode = "helper"
     generated_title = (await _generate_text_for_request(request, cinter, user_name, True)).strip()
 
     return _clean_helper_output(generated_title, "title")

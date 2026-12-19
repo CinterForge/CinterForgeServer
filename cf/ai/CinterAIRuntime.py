@@ -2548,6 +2548,8 @@ class CinterGGUFTextRuntime:
                          "Give an answer in your own words without citations.\n"
                          + ("Recent conversation:\n" + history + "\n" if history else "")
                          + "Current message: " + query)
+            elif request.conversation_mode == "helper":
+                query = content(system) + "\n" + query
             elif request.conversation_mode == "grounded":
                 query = (content(system) + "\nRespond in friendly, natural conversation. "
                          "Use the supplied passages for factual claims; acknowledge unknowns. "
@@ -2606,8 +2608,8 @@ class CinterGGUFTextRuntime:
                 stops.add(vocab["<|end_of_text|>"])
             from itertools import islice
             tokens = []
-            direct = request.conversation_mode == "direct" and not request.rag_sources
-            options = dict(temp=request.temperature, top_p=request.top_p, repeat_penalty=1.0, reset=True)
+            direct = request.conversation_mode in ("direct", "helper") and not request.rag_sources
+            options = dict(temp=request.temperature, top_p=request.top_p, repeat_penalty=1.15 if request.conversation_mode == "helper" else 1.0, reset=True)
             if direct:
                 # llama-cpp-python 0.3.19 runs these processors before sampling.
                 # The normal grounded RAG protocol is deliberately unaffected.

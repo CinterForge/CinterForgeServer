@@ -1044,6 +1044,10 @@ def _all_conversation_roots() -> list[str]:
 
     active = os.path.join(cards_root, _local_conv_user_folder(), "CONV")
     roots.append(active)
+    # Older/imported collections can keep a top-level CONV folder.
+    direct = os.path.join(cards_root, "CONV")
+    if os.path.isdir(direct):
+        roots.append(direct)
 
     try:
         for user_folder in sorted(os.listdir(cards_root), key=str.lower):
@@ -1064,9 +1068,17 @@ def _existing_conversation_card_path(uci: str) -> str:
     # Search the whole installed card library. The active user's folder is first
     # so a locally imported copy wins if the same portable UCI exists elsewhere.
     for conv_root in _all_conversation_roots():
-        path = os.path.join(conv_root, date, f"{uci}.jpg")
-        if os.path.isfile(path):
-            return path
+        directory = Path(conv_root) / date
+        for name in (f"{uci}.jpg", f"{uci}.jpeg", f"{uci}.JPG", f"{uci}.JPEG"):
+            path = directory / name
+            if path.is_file() and path.resolve().is_relative_to(Path(cinterforgeCardsPath()).resolve()):
+                return str(path)
+        # Imported cards may have been placed in another date folder. Locate
+        # that exact portable UCI within the installed CONV library only.
+        for path in Path(conv_root).rglob("*"):
+            if (path.is_file() and path.resolve().is_relative_to(Path(cinterforgeCardsPath()).resolve())
+                    and path.suffix.lower() in (".jpg", ".jpeg") and path.stem == uci):
+                return str(path)
     return ""
 
 
@@ -1100,9 +1112,9 @@ def _conversation_card_uri(uci: str) -> str:
             return ""
         existing = _existing_conversation_card_path(uci)
         if existing:
-            user_folder = Path(existing).parents[2].name
-        else:
-            user_folder = _local_conv_user_folder()
+            relative = Path(existing).resolve().relative_to(Path(cinterforgeCardsPath()).resolve())
+            return "/user?/Cards/" + quote(relative.as_posix(), safe="/")
+        user_folder = _local_conv_user_folder()
         return f"/user?/Cards/{quote(user_folder)}/CONV/{quote(date)}/{quote(uci + '.jpg')}"
     except Exception:
         return ""
@@ -1256,6 +1268,8 @@ def _normalize_loaded_conversation(data: dict[str, Any], uci: str = "") -> dict[
     if not isinstance(data, dict):
         return {}
     out = dict(data)
+    if uci:
+        out["uci"] = uci
     inferred = out.get("conv_type") or out.get("conversation_type") or out.get("template_id")
     if not inferred and isinstance(out.get("template"), dict):
         inferred = out["template"].get("template_id")
@@ -1302,7 +1316,8 @@ def load_conversation(uci: str) -> dict[str, Any]:
         draft = _load_json_file(path, None)
         if isinstance(draft, dict):
             draft["card_path"] = card_path
-            draft["card_uri"] = _conversation_card_uri(uci)
+            draft["card_uri"] = ""
+            draft["draft"] = True
             print_log(f"[CinterBrain] loaded working CONV draft while card render is pending uci={uci}")
             return _normalize_loaded_conversation(draft, uci)
         raise FileNotFoundError(f"CONV card JPG not found for {uci}")
@@ -1313,6 +1328,7 @@ def load_conversation(uci: str) -> dict[str, Any]:
         data = _normalize_loaded_conversation(data, uci)
         data["card_path"] = card_path
         data["card_uri"] = _conversation_card_uri(uci)
+        data["draft"] = False
         return data
     # A missing editable payload is data loss, not an empty conversation.
     # Never silently open an existing card with a fabricated blank transcript.
@@ -1348,10 +1364,8 @@ def list_conversations(limit: int = 50) -> list[dict[str, Any]]:
     """
     cards_root = cinterforgeCardsPath()
     rows: list[dict[str, Any]] = []
-    if not os.path.isdir(cards_root):
-        return []
-
     seen_paths: set[str] = set()
+    seen_uci: set[str] = set()
     for conv_root in _all_conversation_roots():
         if not os.path.isdir(conv_root):
             continue
@@ -1369,7 +1383,14 @@ def list_conversations(limit: int = 50) -> list[dict[str, Any]]:
                         continue
                 except Exception:
                     continue
+                if uci in seen_uci:
+                    continue
+                try:
+                    relative = Path(card_path).relative_to(Path(cards_root).resolve())
+                except ValueError:
+                    continue
                 seen_paths.add(card_path)
+                seen_uci.add(uci)
 
                 json_path = conversation_json_path(uci)
                 data = _load_json_file(json_path, {}) if os.path.isfile(json_path) else {}
@@ -1391,23 +1412,48 @@ def list_conversations(limit: int = 50) -> list[dict[str, Any]]:
                     default_title = conv_type_config(conv_type).title
                 except Exception:
                     default_title = "Cinter Conversation"
-                user_folder = Path(card_path).parents[2].name
-                date = _safe_text(parsed.get("date"))
-                card_uri = f"/user?/Cards/{quote(user_folder)}/CONV/{quote(date)}/{quote(name)}"
+                model = data.get("model") if isinstance(data.get("model"), dict) else {}
+                card_uri = "/user?/Cards/" + quote(relative.as_posix(), safe="/")
                 rows.append({
                     "uci": uci,
                     "title": data.get("title") or data.get("conversation_title") or default_title,
                     "summary": data.get("summary", ""),
                     "conv_type": conv_type,
                     "updated_at": updated,
-                    "model": (data.get("model") or {}).get("model_name") or (data.get("model") or {}).get("model_id") or "",
+                    "model": model.get("model_name") or model.get("model_id") or "",
                     "rag": data.get("rag") or {},
                     "json_path": json_path if os.path.isfile(json_path) else "",
                     "card_path": card_path,
                     "card_uri": card_uri,
                     "thumbnail_uri": card_uri,
                 })
+    # A real saved transcript may exist before the compositor successfully
+    # writes its JPEG. Make those drafts resumable instead of losing them from
+    # Recent. Empty allocations and invalid identities are not conversations.
+    for path in Path(conversations_dir()).glob("*.card.json"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = _load_json_file(str(path), None)
+        if not isinstance(data, dict):
+            continue
+        uci = _safe_text(data.get("uci"))
+        if not uci or uci in seen_uci or Path(conversation_json_path(uci)) != path:
+            continue
+        try:
+            if cinterforge_parse_v1_card_uci(uci).get("type_code") != "CONV":
+                continue
+            data = _normalize_loaded_conversation(data, uci)
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not data["conversation"]["messages"]:
+            continue
+        seen_uci.add(uci)
+        rows.append({"uci": uci, "title": data.get("title") or "Cinter Conversation",
+                     "summary": data.get("summary") or "", "conv_type": data["conv_type"],
+                     "updated_at": data.get("updated_at") or datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+                     "card_uri": "", "thumbnail_uri": "", "draft": True})
     rows.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
+    print_log(f"[CinterBrain] listed {len(rows)} saved CONV conversations from {cards_root}")
     return rows[:max(1, int(limit or 50))]
 
 
@@ -3537,7 +3583,7 @@ def _load_generative_models_manifest_from_app(form: dict[str, str] | None = None
                                 if row.get("id") != model_id]
         manifest["buckets"].append({"name": "Cinter", "models": [{
             "id": model_id, "name": "Pleias-RAG-1B Q4_K_M", "selection_kind": "llm",
-            "runtime": "gguf", "model_file_path": relative, "size_bytes": model["bytes"],
+            "runtime": "gguf", "model_runtime": "gguf", "model_file_path": relative, "size_bytes": model["bytes"],
             "built_in": True}]})
         manifest.setdefault("defaults", {})["llm_model_id"] = model_id
         # A downloaded Forge model is not a DLC. Project the same authored
