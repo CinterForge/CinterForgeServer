@@ -2014,13 +2014,13 @@ Every turn:
                               story_id='STORY-Counted', identity='source-test', project=None)
     session = StorySession(product, player_id='one', session_id='test', provisional=True)
     assert session.view()['inventory_counts'] == {'token': 2}
-    assert [c['entity_id'] for c in session.view()['earned_cards']] == ['token']
+    assert session.view()['earned_cards'] == []
     assert reference_command(model, {'action':'purchasing', 'noun':'prize'}) == 'purchase prize'
     bought = session.command('purchase prize')
     assert bought['inventory_counts'] == {'prize':1, 'token':1}
     assert bought['score'] == 2 and bought['inventory_count_changes'] == [
         {'entity_id':'prize','before':0,'after':1}, {'entity_id':'token','before':2,'after':1}]
-    assert [c['entity_id'] for c in bought['new_cards']] == ['prize']
+    assert [c['entity_id'] for c in bought['new_cards']] == ['hall', 'prize', 'token']
     again = session.command('purchase prize')
     assert again['score'] == 2 and not again['new_cards'] and not again['inventory_count_changes']
     restored = StorySession(product, player_id='one', session_id='test', provisional=True)
@@ -2192,11 +2192,52 @@ Every turn:
     assert session.command('drop token')['new_cards'] == []
     assert session.command('take token')['new_cards'] == []
     assert session.view()['score'] == 3
-    assert len(session.view()['earned_cards']) == 3
+    assert {(c['category'], c['entity_id']) for c in session.view()['earned_cards']} == {
+        ('people', 'guide'), ('places', 'hall'), ('places', 'outside'), ('things', 'token')}
     restored = StorySession(product, player_id='one', session_id='test', provisional=True)
     assert restored.restore(session.snapshot()) == session.view()
     other = StorySession(product, player_id='two', session_id='test', provisional=True)
     assert other.view()['score'] == 0 and other.view()['earned_cards'] == []
+
+    # Discovery does not require credit, scoring, or possession. Neither
+    # invisible targets nor aborted preparations may earn an identity.
+    assert not other.command('examine guide')['result']['accepted']
+    assert other.view()['earned_cards'] == []
+    initial = other.prepare_room_visit()
+    assert initial['transition']['new_cards'] == [
+        {'story_id': 'STORY-Discovery', 'category': 'places', 'entity_id': 'outside'}]
+    other.abort_action(initial['token'])
+    assert other.view()['earned_cards'] == []
+    initial = other.prepare_room_visit()
+    assert other.commit_action(initial['token'])['score'] == 0
+    repeated = other.prepare_room_visit()
+    assert repeated['transition']['new_cards'] == []
+    other.commit_action(repeated['token'])
+    other.command('enter hall')
+    plan = other.prepare_command('examine guide')
+    assert plan['transition']['new_cards'] == [
+        {'story_id': 'STORY-Discovery', 'category': 'people', 'entity_id': 'guide'}]
+    other.abort_action(plan['token'])
+    assert not any(c['entity_id'] == 'guide' for c in other.view()['earned_cards'])
+    guide = other.command('examine guide')
+    assert guide['score'] == 1 and guide['new_cards'] == plan['transition']['new_cards']
+    token = other.command('examine token')
+    assert token['score'] == 1 and token['new_cards'][0]['entity_id'] == 'token'
+    assert 'token' not in token['inventory']
+    assert other.command('meet guide')['new_cards'] == []
+    assert other.command('take token')['new_cards'] == []
+    assert other.view()['score'] == 3
+
+    # Trusted legacy snapshots retain their original earned identities. New
+    # observations can add discoveries; restoring itself never awards more.
+    old = session.snapshot()
+    old['earned_cards'] = [c for c in old['earned_cards'] if c['entity_id'] != 'outside']
+    restored.restore(old)
+    assert restored.snapshot() == old
+    plan = restored.prepare_place_entry('outside')
+    assert plan['transition']['new_cards'][0]['entity_id'] == 'outside'
+    restored.commit_action(plan['token'])
+    assert restored.view()['score'] == 3
 
 
 def test_inform7_build_candidate_is_fresh_shared_and_nonproduction(tmp_path, monkeypatch):

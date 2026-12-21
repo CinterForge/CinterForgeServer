@@ -7,11 +7,13 @@ the catalog row owns Story-specific relationships. No generated input is read.
 """
 from pathlib import Path
 import json
+import hashlib
 import re
 
 GROUPS = {'people': 'People', 'places': 'Places', 'things': 'Things'}
 LOCAL_FILES = ('portrait', 'image', 'thumbnail', 'dialogue', 'pdf', 'markdown', 'javascript')
 IDENTITY = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\Z')
+MAX_REWARD_CARD_BYTES = 256 * 1024 * 1024
 
 
 # Physical paths for the organized authoring format. These roles are resolved
@@ -89,6 +91,31 @@ def _local_file(folder, relative):
     return path
 
 
+def resolve_reward_card(folder, binding):
+    """Resolve an explicitly authored immutable JPEG reward, not a gallery reference."""
+    if not isinstance(binding, dict) or set(binding) != {'uci', 'file', 'sha256'}:
+        raise ValueError('Invalid entity reward Card binding')
+    uci, filename, expected = binding['uci'], binding['file'], binding['sha256']
+    if (not isinstance(uci, str) or not re.fullmatch(r'[A-Za-z0-9]{6}EXPC[0-9]{8}[A-Za-z0-9_-]{1,8}#[A-Za-z0-9_.-]+[a-z]{2}', uci)
+            or not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected)
+            or filename != uci + '.jpg'):
+        raise ValueError('Invalid Experience Card identity or filename')
+    path = _local_file(folder, filename)
+    size = path.stat().st_size
+    if not 3 <= size <= MAX_REWARD_CARD_BYTES:
+        raise ValueError('Invalid reward Card size: ' + filename)
+    with path.open('rb') as stream:
+        if stream.read(3) != b'\xff\xd8\xff':
+            raise ValueError('Reward Card is not a JPEG: ' + filename)
+        stream.seek(0)
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    if digest.hexdigest() != expected:
+        raise ValueError('Reward Card checksum mismatch: ' + filename)
+    return path
+
+
 def resolve_catalog(root, group, rows):
     """Return the existing source-relative catalog contract, without writes.
 
@@ -102,6 +129,8 @@ def resolve_catalog(root, group, rows):
     result = []
     for row in rows:
         if not isinstance(row, dict) or 'entity' not in row:
+            if isinstance(row, dict) and 'reward_card' in row:
+                raise ValueError('Reward Card requires an entity.json resource')
             result.append(row)
             continue
         key = row.get('id')
@@ -126,6 +155,12 @@ def resolve_catalog(root, group, rows):
             if field in entity:
                 local = _local_file(path.parent, entity[field])
                 entity[field] = local.relative_to(root).as_posix()
+        if 'reward_card' in overlay:
+            raise ValueError('Reward Card belongs in ' + relative)
+        if 'reward_card' in entity:
+            reward = entity['reward_card']
+            card = resolve_reward_card(path.parent, reward)
+            entity['reward_card'] = {**reward, 'file': card.relative_to(root).as_posix()}
         if 'item_artwork' in overlay:
             raise ValueError('Item artwork belongs in ' + relative)
         if 'item_artwork' in entity:

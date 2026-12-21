@@ -18,12 +18,8 @@ from .native_game import NativeGame
 
 
 SCHEMA = 'cinterforge.story.session.v1'
-# The three authored entity categories all use the same achievement contract.
-# A Person may be credited by meeting or another authored action; a Place by
-# entering/discovering it; a Thing by examining, acquiring or using it. These
-# examples are not hardcoded triggers: the Story's rules choose the condition
-# and point value. A Card is the persistent identity of an earned achievement,
-# not a second score increment or an additional copy of a physical item.
+# Card identities correspond to discovered semantic entities. Scoring and
+# inventory mechanics remain independently authored by the Story.
 CARD_CATEGORIES = {
     'person': 'people',
     'room': 'places',
@@ -106,8 +102,8 @@ class StorySession:
     Calls must be serialized by the owner. Only authenticated host code may
     supply player/session IDs or restore a snapshot. Native execution remains
     explicitly provisional, even for a compiler-resolved supported profile.
-    Card keys are semantic references for the existing collection service,
-    not newly minted Card records or inventory objects.
+    Card keys identify discoveries for the existing award event boundary;
+    they are not newly minted Card files or inventory objects.
     """
     def __init__(self, product, *, player_id, session_id, provisional=False, dialogue_runtime=None, dialogue_project=None):
         if not all(isinstance(v, str) and v.strip() for v in (player_id, session_id)):
@@ -136,7 +132,7 @@ class StorySession:
         category, entity = key
         return {'story_id': self.product.story_id, 'category': category, 'entity_id': entity}
 
-    def _achievement_key(self, entity_id):
+    def _entity_card_key(self, entity_id):
         """Return the stable Card identity of an eligible Person, Place or Thing."""
         if entity_id == self.game.model['player']:
             return None
@@ -144,28 +140,18 @@ class StorySession:
         category = CARD_CATEGORIES.get(entity.get('category'))
         return (category, entity_id) if category else None
 
-    def _collect(self):
-        """Project authored achievement state into a once-per-entity collection.
+    def _collect(self, discovered=()):
+        """Retain one Card identity per observed entity, independent of score.
 
-        NativeGame executes the author's scoring rules. This method never
-        changes the score, guesses an achievement from an anonymous score
-        change, or assumes that every entity is worth a point. The authored
-        `credited` flag is common to People, Places and Things. The earlier
-        `greeted` convention remains supported for existing Person rules.
-        Spending a Thing or revisiting a Place does not revoke its Card.
+        The native engine/host supplies confirmed discovery facts. Authored
+        credited/greeted flags remain scoring state, not discovery authority.
+        Previously earned identities are never revoked, including legacy saves.
         """
         before = set(self._earned)
-        for entity_id, flags in self.game.state['states'].items():
-            key = self._achievement_key(entity_id)
-            if key is None:
-                continue
-            category, _ = key
-            credited = 'credited' in flags
-            legacy_person_credit = category == 'people' and 'greeted' in flags
-            if credited or legacy_person_credit:
+        for entity_id in discovered:
+            key = self._entity_card_key(entity_id)
+            if key is not None:
                 self._earned.add(key)
-
-        # Completion is its own Story Card, not another entity achievement.
         if self.game.state['won']:
             self._earned.add(('story', self.product.story_id))
         return [self._card(key) for key in sorted(self._earned - before)]
@@ -208,13 +194,23 @@ class StorySession:
         previous_room = self.game.room
         earned = set(self._earned)
         try:
+            self.game.action_discoveries.clear()
             result = fn(*args, **kwargs)
             entry = None
             if result.get('accepted') and (record_room or self.game.room != previous_room):
                 entry = self.room_presentation()
                 if entry['first_visit']:
                     self.game.state.setdefault('visited_rooms', []).append(self.game.room)
-            awards = self._collect()
+            discovered = set()
+            if result.get('accepted'):
+                discovered.update(self.game.action_discoveries)
+                # A committed visit or interaction establishes the current
+                # Place; possession establishes Things, including starting
+                # inventory and items consumed by this same action.
+                discovered.add(self.game.room)
+                discovered.update(self._inventory(before['state']))
+                discovered.update(self._inventory(self.game.state))
+            awards = self._collect(discovered)
             old, new = before['state']['parents'], self.game.state['parents']
             changes = [{'entity_id': key, 'before': old.get(key), 'after': new.get(key)}
                        for key in sorted(set(old) | set(new)) if old.get(key) != new.get(key)]
@@ -306,7 +302,7 @@ class StorySession:
         The host commits only after confirming the transition is acceptable.
         """
         self._require_idle()
-        if self._achievement_key(place_id) != ('places', place_id):
+        if self._entity_card_key(place_id) != ('places', place_id):
             raise ValueError('Unknown Story Place')
         if place_id == self.game.room:
             return None
@@ -388,7 +384,7 @@ class StorySession:
         for card in snapshot['earned_cards']:
             key = (card['category'], card['entity_id'])
             valid = key == ('story', self.product.story_id) or (
-                self._achievement_key(key[1]) == key)
+                self._entity_card_key(key[1]) == key)
             if not valid or card != self._card(key):
                 raise ValueError('Invalid earned Card identity')
             cards.add(key)

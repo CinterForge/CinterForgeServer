@@ -351,6 +351,7 @@ class NativeGame:
                         seen=[], finished=False, won=False,
                         scenes={k:{'active':False, 'begun':False, 'ended':False} for k in model.get('scenes', {})})
         self.messages = []
+        self.action_discoveries = set()
         self._dispatch('startup', {})
         self._scene_tick(startup=True)
 
@@ -368,6 +369,7 @@ class NativeGame:
             raise ValueError('Snapshot belongs to a different model')
         self.state = deepcopy(snapshot['state'])
         self.messages = []
+        self.action_discoveries.clear()
     def _name(self, k):
         return self.state['properties'].get(k, {}).get('printed name', self.model['entities'].get(k, {}).get('name', 'player'))
     def room_presentation(self):
@@ -513,6 +515,18 @@ class NativeGame:
         return False
 
     def _dispatch(self, action, ctx):
+        # Capture stable IDs at the actual dispatch boundary (including nested
+        # authored actions and parsed commands), never by parsing output text.
+        # Visibility is evaluated before the action can move or consume an
+        # entity. The enclosing StorySession still owns transaction commit.
+        observed = {key for key in (ctx.get('noun'), ctx.get('second'))
+                    if key in self.model['entities'] and self._visible(key)}
+        accepted = self._dispatch_action(action, ctx)
+        if accepted:
+            self.action_discoveries.update(observed)
+        return accepted
+
+    def _dispatch_action(self, action, ctx):
         """Apply checks, default action mechanics, then authored effects."""
         if self.state['finished']:
             return False
@@ -615,6 +629,7 @@ class NativeGame:
     def act(self, action, **ctx):
         """Execute one stable-ID action and advance eligible scene/turn rules."""
         self.messages = []
+        self.action_discoveries.clear()
         if action not in BUILTINS and action not in self.model['actions']:
             raise ValueError('Unknown action')
         if action in {'mapping', 'exporting world data'}:
