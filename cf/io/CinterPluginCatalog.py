@@ -24,6 +24,106 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
+def pack_template_members(card: Path) -> dict:
+    """Locate flat v3 Template members without decoding entire multi-GB Cards."""
+    import struct
+    with card.open('rb') as stream:
+        marker = re.search(rb'AI Control Data: (\d{16})', stream.read(1024 * 1024))
+        if not marker:
+            return {}
+        base = int(marker.group(1))
+        stream.seek(base)
+        header = stream.read(28)
+        if len(header) != 28 or header[:8] != b'04200420':
+            raise RuntimeError(f'Invalid Pack payload: {card}')
+        size, version, _, _, table = struct.unpack('<IIIII', header[8:])
+        if size != 28 or version != 3 or not 32 <= table <= 800000 or table % 8:
+            raise RuntimeError(f'Invalid Pack offset table: {card}')
+        data = stream.read(table)
+        if len(data) != table:
+            raise RuntimeError(f'Truncated Pack offset table: {card}')
+        offsets = struct.unpack('<' + 'Q' * (table // 8), data)
+        if (offsets[0] < 28 + table or offsets[-1] != card.stat().st_size - base
+                or any(a >= b for a, b in zip(offsets, offsets[1:]))
+                or offsets[2] - offsets[1] > 16 * 1024 * 1024):
+            raise RuntimeError(f'Invalid Pack block boundaries: {card}')
+        stream.seek(base + offsets[1])
+        inventory = json.loads(stream.read(offsets[2] - offsets[1]))
+        if (not isinstance(inventory, dict) or inventory.get('format') != 'cinterforge.payload.assets'
+                or not isinstance(inventory.get('assets'), list)):
+            raise RuntimeError(f'Invalid Pack asset manifest: {card}')
+        result = {}
+        for asset in inventory['assets']:
+            if not isinstance(asset, dict):
+                raise RuntimeError(f'Invalid Pack asset manifest member: {card}')
+            path = asset.get('path', '')
+            if not isinstance(path, str) or not re.fullmatch(r'Templates/[A-Za-z0-9][A-Za-z0-9_.-]*\.jpg', path):
+                continue
+            name = path.split('/')[1]
+            block = asset.get('block')
+            if name in result or type(block) is not int or not 2 <= block < len(offsets) - 1:
+                raise RuntimeError(f'Invalid Pack template member: {card} :: {path}')
+            result[name] = (base + offsets[block], offsets[block + 1] - offsets[block])
+        return result
+
+
+def pack_template_digest(card: Path, member: tuple, destination: Path | None = None) -> str:
+    """Hash a member and optionally stream it to disposable install storage."""
+    from contextlib import nullcontext
+    start, remaining = member
+    checksum = hashlib.sha256()
+    if destination is not None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+    with card.open('rb') as stream, (destination.open('wb') if destination is not None else nullcontext()) as out:
+        stream.seek(start)
+        while remaining:
+            data = stream.read(min(remaining, 4 * 1024 * 1024))
+            if not data:
+                raise RuntimeError(f'Truncated Pack template: {card}')
+            checksum.update(data)
+            if out is not None:
+                out.write(data)
+            remaining -= len(data)
+    return checksum.hexdigest()
+
+
+def pack_owned_templates(manifest: dict, records: dict) -> dict:
+    """Application-local projection; published transport records remain intact."""
+    owned = manifest.get('pack_owned_templates', {})
+    if not isinstance(owned, dict):
+        raise RuntimeError('Invalid Pack-owned template inventory')
+    for name, owners in owned.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.jpg', name)
+                or 'Templates/' + name not in records or 'Catalog/Templates/' + name not in records
+                or not isinstance(owners, list) or len(owners) != 1
+                or any(not isinstance(owner, str) or 'Packs/' + owner not in records for owner in owners)):
+            raise RuntimeError(f'Invalid Pack-owned template: {name}')
+        if any(records['Templates/' + name][key] != records['Catalog/Templates/' + name][key]
+               for key in ('bytes', 'sha256')):
+            raise RuntimeError(f'Conflicting Pack-owned Template records: {name}')
+    return owned
+
+
+def catalog_template_aliases(manifest: dict, records: dict) -> dict:
+    """An exact listing Card can serve as the source of its runtime template."""
+    aliases = manifest.get('catalog_template_aliases', {})
+    if not isinstance(aliases, dict):
+        raise RuntimeError('Invalid Catalog template aliases')
+    owned = pack_owned_templates(manifest, records)
+    for name, owner in aliases.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*\.jpg', name)
+                or name in owned or not isinstance(owner, str)
+                or not re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', owner)):
+            raise RuntimeError(f'Invalid Catalog template alias: {name}')
+        listing = records.get('Catalog/Packs/' + owner)
+        template = records.get('Templates/' + name)
+        face = records.get('Catalog/Templates/' + name)
+        if not listing or not template or not face or any(
+                listing[key] != template[key] or face[key] != template[key] for key in ('bytes', 'sha256')):
+            raise RuntimeError(f'Catalog template alias differs from source: {name}')
+    return aliases
+
+
 def write_manifest(path: Path, manifest: dict) -> None:
     data = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
     if path.is_file() and path.read_bytes() == data:
@@ -177,7 +277,10 @@ def _scratch(root: Path) -> Path:
 
 def sync_catalog(root: Path, manifest: dict, fetch) -> None:
     records = distribution_records(manifest)
-    faces = {path: record for path, record in records.items() if path.startswith('Catalog/')}
+    owned = pack_owned_templates(manifest, records)
+    aliases = catalog_template_aliases(manifest, records)
+    faces = {path: record for path, record in records.items() if path.startswith('Catalog/')
+             and not (path.startswith('Catalog/Templates/') and Path(path).name in (owned.keys() | aliases.keys()))}
     changes = []
     with tempfile.TemporaryDirectory(prefix='catalog-', dir=_scratch(root)) as temporary:
         scratch = Path(temporary)
@@ -208,6 +311,7 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
     standalone templates and Pack-owned extracted template identities.
     """
     records = distribution_records(manifest)
+    owned = pack_owned_templates(manifest, records)
     plugins = root / 'PlugIns'
     packs = plugins / 'Packs'
     templates = plugins / 'Templates'
@@ -238,6 +342,7 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
     if install_all:
         selected_templates.update(Path(path).name for path in records if path.startswith('Templates/'))
         selected_packs.update(Path(path).name for path in records if path.startswith('Packs/'))
+    selected_templates.difference_update(owned)
     stale_faces = []
     for path in packs.glob('*.jpg'):
         if path.name.startswith('.'):
@@ -273,7 +378,12 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
             checksum = record['sha256'] if record else digest(current)
             children = previous.get('template_dests', [])
             child_hashes = previous.get('template_hashes', {})
+            managed = {child for child, owners in owned.items() if name in owners}
             if (previous.get('sha256') != checksum or current != target or
+                    not managed.issubset(children) or
+                    bool((set(children) & set(owned)) - managed) or
+                    any(not matches(_target(root, 'PlugIns/Templates/' + child), records['Templates/' + child])
+                        for child in managed) or
                     any(not _target(root, 'PlugIns/Templates/' + child).is_file() or
                         (('Templates/' + child) not in records and
                          digest(_target(root, 'PlugIns/Templates/' + child)) != child_hashes.get(child))
@@ -284,6 +394,16 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
                 child_root = scratch / 'Children' / name
                 child_root.mkdir(parents=True)
                 children = extract_templates(current, child_root)
+                # Exact authored template records override the legacy listing-card
+                # heuristic only for byte-verified members of this Pack.
+                if managed:
+                    members = pack_template_members(current)
+                    for child in sorted(managed):
+                        record = records['Templates/' + child]
+                        if child not in members or members[child][1] != record['bytes'] or pack_template_digest(
+                                current, members[child], child_root / child) != record['sha256']:
+                            raise RuntimeError(f'Pack-owned template differs from Catalog: {name} :: {child}')
+                children = sorted((set(children) - set(owned)) | managed)
                 child_hashes = {}
                 for child in children:
                     if Path(child).name != child:
@@ -291,7 +411,7 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
                     source = child_root / child
                     child_hashes[child] = digest(source)
                     dest = _target(root, 'PlugIns/Templates/' + child)
-                    if install_all and 'Templates/' + child in records:
+                    if install_all and 'Templates/' + child in records and child not in owned:
                         continue
                     if dest in changes and digest(changes[dest]) != digest(source):
                         raise RuntimeError(f'Conflicting installed template payloads: {child}')
@@ -321,7 +441,7 @@ def sync_installed(root: Path, manifest: dict, fetch, *, bundled_templates: Path
             os.replace(candidate, target)
         for path in stale_faces:
             path.unlink()
-        for name in previous_children - children - selected_templates:
+        for name in (previous_children | set(owned)) - children - selected_templates:
             if Path(name).name != name:
                 raise RuntimeError(f'Invalid obsolete template identity: {name}')
             _target(root, 'PlugIns/Templates/' + name).unlink(missing_ok=True)
@@ -412,8 +532,13 @@ def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_te
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     records = distribution_records(manifest)
 
+    owned = pack_owned_templates(manifest, records)
+    aliases = catalog_template_aliases(manifest, records)
+
     def fetch(record, target):
         relative = record['path']
+        if relative.startswith(('Catalog/Templates/', 'Templates/')) and Path(relative).name in aliases:
+            relative = 'Catalog/Packs/' + aliases[Path(relative).name]
         if not relative.startswith(('Catalog/', 'Packs/', 'Templates/')):
             raise RuntimeError(f'Optional payload cannot be installed at startup: {relative}')
         source = source_root / relative.removeprefix('Catalog/')
@@ -425,6 +550,8 @@ def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_te
         verified = {}
         for relative, record in records.items():
             if not relative.startswith(('Catalog/', 'Packs/', 'Templates/')):
+                continue
+            if relative.startswith(('Catalog/Templates/', 'Templates/')) and Path(relative).name in (owned.keys() | aliases.keys()):
                 continue
             source = source_root / relative.removeprefix('Catalog/')
             identity = (record['bytes'], record['sha256'])
@@ -439,7 +566,7 @@ def runtime_sync(root: Path, packaged: Path | None, *, pack_metadata, extract_te
     sync_installed(root, manifest, fetch, install_all=packaged is not None,
                    pack_metadata=pack_metadata, extract_templates=extract_templates)
     if packaged is not None:
-        stage_builtin_model(root, manifest, source_root / 'Templates/CONV-CINTER.jpg')
+        stage_builtin_model(root, manifest, root / 'PlugIns/Templates/CONV-CINTER.jpg')
 
 
 # Runtime model menu projection. Native local models are installed separately
@@ -502,7 +629,12 @@ def native_generation_model(models_root: Path, model: dict) -> dict | None:
             receipt_path = models_root / folder / 'cinterforge-model.json'
             if receipt_path.is_symlink() or not receipt_path.is_file():
                 continue
-            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            try:
+                receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(receipt, dict):
+                continue
             sizes = receipt.get('sizes')
             if (receipt.get('sha') != model.get('revision') or receipt.get('repo_id') != model.get('repository') or
                     not isinstance(sizes, dict) or not sizes or set(required_sd15) - sizes.keys()):

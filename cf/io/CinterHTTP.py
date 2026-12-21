@@ -556,8 +556,16 @@ async def _acquire_forge_model(model_id: str, root: Path, job: dict):
             while line := await process.stdout.readline():
                 text = line.decode('utf-8', errors='replace').strip()
                 if text:
-                    job['message'] = text[-600:]
-                    print_log(f'[Forge.ModelAcquisition] {text}')
+                    if text.startswith('[ForgeModelProgress] '):
+                        progress = json.loads(text[len('[ForgeModelProgress] '):])
+                        done, total = progress['downloaded_bytes'], progress['total_bytes']
+                        if type(done) is not int or type(total) is not int or not 0 <= done <= total or total <= 0:
+                            raise RuntimeError('Invalid native model progress receipt')
+                        job.update(downloaded_bytes=done, total_bytes=total,
+                                   message=f'Downloading {progress["member"]}')
+                    else:
+                        job['message'] = text[-600:]
+                        print_log(f'[Forge.ModelAcquisition] {text}')
             status = await process.wait()
         except BaseException:
             if process.returncode is None:
@@ -591,15 +599,12 @@ async def handle_forge_models(request: web.Request) -> web.StreamResponse:
             row = next((item for item in rows if item['id'] == model_id), None)
             if row is None:
                 return web.json_response({'ok': False, 'error': 'Unknown Forge generation model'}, status=400)
-            if row['installed']:
-                return web.json_response({'ok': False, 'error': 'Model already installed'}, status=409)
-            if _forge_model_jobs.get(model_id, {}).get('state') == 'running':
-                return web.json_response({'ok': False, 'error': 'Model acquisition already running'}, status=409)
-            job = {'state': 'running', 'message': 'Resolving pinned model revision'}
-            _forge_model_jobs[model_id] = job
-            # Explicit user-started download. No automatic retry or fallback.
-            task = asyncio.create_task(_acquire_forge_model(model_id, root, job))
-            job['_task'] = task
+            # First Forge entry and explicit retry use the same idempotent operation.
+            if not row['installed'] and _forge_model_jobs.get(model_id, {}).get('state') != 'running':
+                job = {'state': 'running', 'message': 'Resolving pinned model revision'}
+                _forge_model_jobs[model_id] = job
+                task = asyncio.create_task(_acquire_forge_model(model_id, root, job))
+                job['_task'] = task
         return web.json_response({'ok': True, 'models': [dict(row, job={k: v for k, v in _forge_model_jobs.get(row['id'], {}).items() if k != '_task'}) for row in rows]})
     except Exception as exc:
         print_log(f'[Forge.ModelAcquisition] {exc!r}')
