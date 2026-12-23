@@ -224,7 +224,7 @@ class HostedTests(unittest.TestCase):
         self.paid(session)
         self.paid(session)
         self.paid(session, 'evt_another')
-        self.assertEqual(self.accounts.snapshot(self.account)['entitlements'], ['code-editor'])
+        self.assertEqual(self.accounts.snapshot(self.account)['entitlements'], ['code'])
         with self.assertRaises(AccountError):
             self.commerce.checkout(self.account, 'code-editor')
 

@@ -1,0 +1,1274 @@
+"""Local UCReg contract: real HTTP, persistent database and legacy frontend routes."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import sqlite3
+import runpy
+import secrets
+import time
+from unittest.mock import patch
+import tempfile
+import unittest
+
+from aiohttp import CookieJar, FormData
+from aiohttp.test_utils import TestClient, TestServer
+
+from cf.hosted.accounts import AccountError, Accounts
+from cf.hosted.ucreg import (COOKIE, LocalAPI, Registry, SESSION_AGE, PORT, SCHEMA,
+                             digest, password_hash, verify_password)
+
+
+class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        self.database = root/'ucreg.sqlite3'
+        self.site = root/'site'
+        self.site.mkdir()
+        (self.site/'index.html').write_text('<html>UCReg</html>')
+        (self.site/'admin').mkdir()
+        (self.site/'admin'/'index.html').write_text('admin page')
+        (self.site/'api').mkdir()
+        (self.site/'api'/'old.php').write_text('<?php private code ?>')
+        (self.site/'image.png').write_bytes(b'1234567890')
+        (root/'private.html').write_text('private')
+        (self.site/'escape.html').symlink_to(root/'private.html')
+        self.registry = Registry.initialize(self.database,'admin@example.test','local admin password')
+        self.client = await self.open_client()
+
+    async def open_client(self):
+        client = TestClient(TestServer(LocalAPI(Registry(self.database),self.site).app()),
+                            cookie_jar=CookieJar(unsafe=True))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def login(self, client=None, email='admin@example.test', password='local admin password'):
+        client = client or self.client
+        response = await client.post('/api/login.php',json={'email':email,'password':password})
+        self.assertEqual(response.status,200,await response.text())
+        self.assertTrue(response.cookies[COOKIE]['httponly'])
+        self.assertEqual(response.cookies[COOKIE]['samesite'],'Strict')
+        return (await response.json())['csrf_token']
+
+    async def call(self, endpoint, body, *, client=None, csrf=None, token=None, status=200):
+        headers = {}
+        if csrf is not None: headers['X-CSRF-Token']=csrf
+        if token is not None: headers['Authorization']='Bearer '+token
+        response=await (client or self.client).post('/api/'+endpoint+'.php',json=body,headers=headers)
+        self.assertEqual(response.status,status,await response.text())
+        return await response.json()
+
+    async def create_user(self, csrf, role='member'):
+        return (await self.call('manage_users',{'action':'create','email':'person@example.test',
+            'password':'local user password','role':role},csrf=csrf))['id']
+
+    async def issue_token(self, csrf, scope, **extra):
+        return await self.call('manage_tokens',{'action':'create','name':'Integration test','scope':scope,**extra},csrf=csrf)
+
+    async def test_login_me_logout_and_reopen(self):
+        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+        csrf=await self.login()
+        me=await self.client.get('/api/me.php')
+        self.assertEqual(me.headers['Cache-Control'],'no-store')
+        self.assertEqual((await me.json())['csrf_token'],csrf)
+        old=self.client.session.cookie_jar.filter_cookies(self.client.make_url('/'))[COOKIE].value
+        reopened=await self.open_client()
+        reopened.session.cookie_jar.update_cookies({COOKIE:old},response_url=reopened.make_url('/'))
+        self.assertEqual((await reopened.get('/api/me.php')).status,200)
+        self.assertEqual((await self.client.get('/api/logout.php')).status,200)
+        self.assertEqual((await self.client.get('/api/me.php')).status,200)
+        self.assertEqual((await self.client.post('/api/logout.php')).status,403)
+        response=await self.client.post('/api/logout.php',data={'csrf':csrf},allow_redirects=False)
+        self.assertEqual(response.status,303)
+        self.assertEqual((await reopened.get('/api/me.php')).status,401)
+        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+
+    async def test_user_creation_and_session_revocation(self):
+        csrf=await self.login()
+        identifier=await self.create_user(csrf)
+        member=await self.open_client()
+        member_csrf=await self.login(member,'person@example.test','local user password')
+        await self.call('manage_users',{'action':'read'},client=member,status=403)
+        await self.call('admin',{'action':'create','name':'Not allowed'},client=member,csrf=member_csrf,status=403)
+        result=await self.call('manage_users',{'action':'read','id':identifier})
+        self.assertEqual(result['data']['email'],'person@example.test')
+        self.assertNotIn('password_hash',result['data'])
+        await self.call('manage_users',{'action':'update','id':identifier,'role':'manager'},csrf=csrf)
+        self.assertEqual((await member.get('/api/me.php')).status,401)
+        member_csrf=await self.login(member,'person@example.test','local user password')
+        await self.call('admin',{'action':'create','name':'Manager card'},client=member,csrf=member_csrf)
+        await self.call('manage_users',{'action':'update','id':identifier,'is_active':0},csrf=csrf)
+        self.assertEqual((await member.get('/api/me.php')).status,401)
+        self.assertEqual((await member.post('/api/login.php',json={'email':'person@example.test','password':'local user password'})).status,401)
+
+    async def test_user_password_validation_and_optional_password_update(self):
+        csrf = await self.login()
+        body = {'action':'create','email':'new@example.test','password':'123456',
+                'role':'member','is_active':1}
+        rejected = await self.call('manage_users',body,csrf=csrf,status=400)
+        self.assertEqual(rejected['error'],'Password must contain 12–1024 characters')
+        users = await self.call('manage_users',{'action':'read'})
+        self.assertEqual(len(users['data']),1)
+        body['password'] = 'a long password'
+        created = await self.call('manage_users',body,csrf=csrf)
+        self.assertEqual(len(created['cinterforge_id']),6)
+        await self.call('manage_users',{'action':'update','id':created['id'],
+            'email':'changed@example.test','role':'member','is_active':1},csrf=csrf)
+        member = await self.open_client()
+        await self.login(member,'changed@example.test','a long password')
+        conflict = await self.call('manage_users',{**body,'email':'changed@example.test'},
+                                   csrf=csrf,status=409)
+        self.assertIn('error',conflict)
+
+    async def test_account_identity_persistence_and_isolation(self):
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,401)
+        csrf=await self.login()
+        response=await self.client.get('/api/v1/accounts/me')
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.headers['Cache-Control'],'no-store')
+        admin=await response.json()
+        self.assertRegex(admin['cinterforge_id'],r'^[A-Z][A-Z0-9]{5}$')
+        self.assertEqual(admin['active_publisher_code'],admin['cinterforge_id'])
+        self.assertFalse(admin['registered'])
+        self.assertEqual(admin['connected_providers'],[])
+        self.assertEqual(admin['entitlements'],[])
+        self.assertEqual((await (await self.client.get('/api/me.php')).json())['cinterforge_id'],admin['cinterforge_id'])
+        # The browser route reads the very same account model, not a duplicate authority.
+        self.assertEqual(Accounts(self.database).snapshot(admin['cinterforge_id']),admin)
+        identifier=await self.create_user(csrf)
+        member=await self.open_client()
+        await self.login(member,'person@example.test','local user password')
+        profile=await (await member.get('/api/v1/accounts/me')).json()
+        code=profile['cinterforge_id']
+        self.assertNotEqual(code,admin['cinterforge_id'])
+        self.assertEqual((await self.call('manage_users',{'action':'read','id':identifier}))['data']['cinterforge_id'],code)
+        self.assertEqual((await (await member.get('/api/v1/accounts/me?account_id='+admin['cinterforge_id'])).json())['cinterforge_id'],code)
+        token=(await self.issue_token(csrf,'cards:read'))['token']
+        self.assertEqual((await member.get('/api/v1/accounts/me',headers={'Authorization':'Bearer '+token})).status,401)
+        self.assertEqual((await member.post('/api/v1/accounts/link',json={'provider':'google','subject':'fake'})).status,404)
+        with self.registry.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM credentials').fetchone()[0],0)
+        await self.call('manage_users',{'action':'update','id':identifier,'email':'renamed@example.test'},csrf=csrf)
+        self.assertEqual((await member.get('/api/v1/accounts/me')).status,401)
+        await self.login(member,'renamed@example.test','local user password')
+        self.assertEqual((await (await member.get('/api/v1/accounts/me')).json())['cinterforge_id'],code)
+        # Fresh server instance and browser sign-in use the same ID.
+        reopened=await self.open_client()
+        await self.login(reopened,'renamed@example.test','local user password')
+        self.assertEqual((await (await reopened.get('/api/v1/accounts/me')).json())['cinterforge_id'],code)
+        await self.call('manage_users',{'action':'delete','id':identifier},csrf=csrf)
+        self.assertEqual((await reopened.get('/api/v1/accounts/me')).status,401)
+        with self.registry.transaction() as db:
+            self.assertIsNone(db.execute('SELECT user_id FROM ucreg_account_links WHERE account_id=?',(code,)).fetchone()[0])
+            self.assertEqual(db.execute('SELECT account_id FROM publisher_codes WHERE code=?',(code,)).fetchone()[0],code)
+
+    async def test_admin_license_authority_overlap_audit_and_persistence(self):
+        csrf = await self.login()
+        identifier = await self.create_user(csrf)
+        member = await self.open_client()
+        member_csrf = await self.login(member, 'person@example.test', 'local user password')
+        path = '/api/v1/admin/licenses'
+        async def action(operation, sku=None, *, client=None, csrf_token=csrf, status=200, extra=None):
+            body = {'action':operation, 'id':identifier, 'sku':sku, 'reason':'Beta test'}
+            body.update(extra or {})
+            headers = {'X-CSRF-Token':csrf_token} if csrf_token else {}
+            response = await (client or self.client).post(path, json=body, headers=headers)
+            self.assertEqual(response.status, status, await response.text())
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            return await response.json()
+        await action('read', client=member, csrf_token=member_csrf, status=403)
+        await action('grant', 'studio', client=member, csrf_token=member_csrf, status=403)
+        await action('grant', 'studio', csrf_token=None, status=403)
+        await action('grant', 'invalid', status=400)
+        await action('grant', 'code', extra={'reason':''}, status=400)
+        self.assertEqual((await action('read'))['entitlements'], [])
+        result = await action('grant', 'developer')
+        self.assertEqual(result['entitlements'], ['code','publisher'])
+        self.assertTrue(result['changed'])
+        self.assertFalse((await action('grant','developer'))['changed'])
+        await action('grant','code')
+        result = await action('revoke','developer')
+        self.assertEqual(result['entitlements'], ['code'])
+        self.assertEqual(len(result['history']), 2)
+        audit = next(g for g in result['history'] if g['sku']=='developer')
+        self.assertIsNotNone(audit['revoked_at'])
+        admin_id = (await (await self.client.get('/api/me.php')).json())['cinterforge_id']
+        self.assertEqual(audit['granted_by'], admin_id)
+        self.assertEqual(audit['revoked_by'], admin_id)
+        self.assertEqual(audit['revoke_reason'], 'Beta test')
+        self.assertEqual((await action('grant','studio'))['owned_skus'], sorted(['studio','developer','designer','collectors','code','publisher','media','voxel','identifire','vault']))
+        await action('revoke','studio')
+        member_snapshot = await (await member.get('/api/v1/accounts/me')).json()
+        self.assertEqual(member_snapshot['entitlements'], ['code'])
+        account = member_snapshot['cinterforge_id']
+        self.assertEqual(member_snapshot['manual_skus'], ['code'])
+        self.assertEqual((await (await self.client.get('/api/v1/accounts/me')).json())['entitlements'], [])
+        # A paid order is a separate source. Revoking a manual grant never
+        # removes a purchase, and payment reversal never removes another grant.
+        with self.registry.transaction() as db:
+            db.execute("INSERT INTO orders(id,account_id,sku,price_id,kind,status,created) VALUES (?,?,?,?,?,?,?)", ('order-fixture',account,'code-editor','price-fixture','license','paid',1))
+        result = await action('revoke','code')
+        self.assertEqual(result['manual_skus'], [])
+        self.assertEqual(result['paid_skus'], ['code'])
+        self.assertEqual(result['entitlements'], ['code'])
+        with Registry(self.database).transaction() as db:
+            Accounts.require_entitlement(db, account, 'code')
+            with self.assertRaises(AccountError) as denied:
+                Accounts.require_entitlement(db, account, 'publisher')
+            self.assertEqual(denied.exception.status, 403)
+            db.execute("UPDATE orders SET status='refunded' WHERE id='order-fixture'")
+        self.assertEqual((await action('read'))['entitlements'], [])
+        await action('grant','designer')
+        reopened = await self.open_client()
+        await self.login(reopened, 'person@example.test', 'local user password')
+        self.assertEqual((await (await reopened.get('/api/v1/accounts/me')).json())['entitlements'], ['media','voxel'])
+        token = (await self.issue_token(csrf,'cards:read'))['token']
+        response = await self.client.post(path, json={'action':'read','id':identifier}, headers={'Authorization':'Bearer '+token})
+        self.assertEqual(response.status,403)
+
+    async def test_csrf_and_admin_safety(self):
+        csrf=await self.login()
+        await self.call('manage_users',{'action':'create','email':'x@example.test','password':'password long enough','role':'member'},status=403)
+        await self.call('manage_users',{'action':'create','email':'x@example.test','password':'password long enough','role':'root'},csrf=csrf,status=400)
+        await self.call('manage_users',{'action':'delete','id':1},csrf=csrf,status=409)
+        await self.call('manage_users',{'action':'update','id':1,'is_active':0},csrf=csrf,status=409)
+        await self.call('admin',{'action':'create','name':'Card'},csrf='wrong',status=403)
+        self.assertEqual((await self.client.post('/api/login.php',json={'email':'admin@example.test','password':'wrong password'},headers={'Origin':'https://other.example'})).status,403)
+        self.assertEqual((await self.client.get('/',headers={'Host':'other.example'})).status,403)
+
+    async def test_cards_crud_and_public_search(self):
+        csrf=await self.login()
+        result=await self.call('add_card',{'name':'Gold Coin','description':'Lobby','image_url':'/image.png'},csrf=csrf)
+        identifier=result['id']
+        await self.call('add_card',{'name':'gold coin'},csrf=csrf,status=409)
+        public=await self.open_client()
+        response=await public.get('/api/search.php?q=Lobby')
+        self.assertEqual((await response.json())[0]['id'],identifier)
+        self.assertEqual((await public.get('/api/check_card.php?name=Gold%20Coin')).status,401)
+        check=await self.client.get('/api/check_card.php?name=Gold%20Coin')
+        self.assertEqual(await check.json(),{'exists':True,'id':identifier})
+        await self.call('admin',{'action':'update','id':identifier,'description':'New description'},csrf=csrf)
+        self.assertEqual((await self.call('admin',{'action':'read','id':identifier}))['data']['description'],'New description')
+        self.assertEqual((await self.client.get('/api/admin_stats.php')).status,200)
+        await self.call('admin',{'action':'delete','id':identifier},csrf=csrf)
+        self.assertEqual(await (await public.get('/api/search.php')).json(),[])
+
+    async def test_hashed_scoped_tokens(self):
+        csrf=await self.login()
+        issued=await self.issue_token(csrf,'cards:read')
+        token=issued['token']
+        self.assertEqual(len(token),64)
+        with self.registry.transaction() as db:
+            self.assertEqual(db.execute('SELECT token_hash FROM api_tokens').fetchone()[0],hashlib.sha256(token.encode()).hexdigest())
+        listing=await self.call('manage_tokens',{'action':'read','id':issued['id']})
+        self.assertNotIn('token',listing['data'])
+        self.assertNotIn('token_hash',listing['data'])
+        await self.call('admin',{'action':'read'},token=token)
+        await self.call('admin',{'action':'create','name':'No'},token=token,status=403)
+        await self.call('manage_users',{'action':'read'},token=token,status=403)
+        await self.call('manage_tokens',{'action':'update','id':issued['id'],'scope':'cards:write'},csrf=csrf)
+        await self.call('add_card',{'name':'Token card'},token=token)
+        await self.call('admin',{'action':'read'},token=token,status=403)
+        await self.call('manage_tokens',{'action':'delete','id':issued['id']},csrf=csrf)
+        await self.call('add_card',{'name':'Revoked'},token=token,status=401)
+        with self.registry.transaction() as db:
+            self.assertGreaterEqual(db.execute('SELECT COUNT(*) FROM token_logs').fetchone()[0],2)
+        expired=await self.issue_token(csrf,'cards:read',expires_at='2001-01-01')
+        await self.call('admin',{'action':'read'},token=expired['token'],status=401)
+        await self.call('manage_tokens',{'action':'create','name':'Invalid','scope':'root'},csrf=csrf,status=400)
+
+    async def test_assets_and_scope_boundaries(self):
+        csrf=await self.login()
+        token=(await self.issue_token(csrf,'assets:read,assets:write'))['token']
+        item={'uci':'ABC123','name':'Card Asset','type':'CARD','user_id':'ABC123','pub_id':'ABC123','json_blob':{'title':'Test'}}
+        await self.call('assets',{'action':'create',**item},csrf=csrf,status=401)
+        identifier=(await self.call('assets',{'action':'create',**item},token=token))['id']
+        result=await self.call('assets',{'action':'get','id':identifier},token=token)
+        self.assertEqual(json.loads(result['data']['json_blob']),item['json_blob'])
+        result=await self.call('assets',{'action':'batch_create','assets':[item,{**item,'uci':'ABC124'},{}]},token=token)
+        self.assertEqual((result['created'],result['skipped'],len(result['errors'])),(1,1,1))
+        result=await self.call('assets',{'action':'search','pub_id':'ABC123','limit':10},token=token)
+        self.assertEqual(len(result['data']),2)
+        await self.call('assets',{'action':'update','id':identifier,'name':'Renamed'},token=token)
+        self.assertEqual((await self.call('assets',{'action':'get','id':identifier},token=token))['data']['name'],'Renamed')
+        await self.call('assets',{'action':'delete','id':identifier},token=token)
+        await self.call('assets',{'action':'read','limit':-1},token=token,status=400)
+
+    async def test_bulk_csv_and_duplicate_handling(self):
+        csrf=await self.login()
+        form=FormData()
+        form.add_field('csv',b'name,description,image_url\nCoin,One,\nCoin,Two,\n,Missing,\n',filename='cards.csv')
+        response=await self.client.post('/api/bulk_upload.php',data=form,headers={'X-CSRF-Token':csrf})
+        self.assertEqual(response.status,200,await response.text())
+        self.assertEqual(await response.json(),{'success':True,'created':1,'skipped':2,'errors':[]})
+        token=(await self.issue_token(csrf,'assets:read,assets:write'))['token']
+        form=FormData()
+        form.add_field('type','assets')
+        form.add_field('csv',b'uci,name,type,user_id,pub_id,json_blob\nABC123,Asset,CARD,ABC123,ABC123,e30=\n',filename='assets.csv')
+        response=await self.client.post('/api/bulk_upload.php',data=form,headers={'Authorization':'Bearer '+token})
+        self.assertEqual(response.status,200,await response.text())
+        self.assertEqual((await response.json())['created'],1)
+        result=await self.call('assets',{'action':'read'},token=token)
+        self.assertEqual(result['data'][0]['json_blob'],'{}')
+
+    async def test_static_range_and_private_files(self):
+        self.assertEqual(await (await self.client.get('/')).text(),'<html>UCReg</html>')
+        self.assertEqual(await (await self.client.get('/admin/')).text(),'admin page')
+        response=await self.client.get('/image.png',headers={'Range':'bytes=2-4'})
+        self.assertEqual(response.status,206)
+        self.assertEqual(await response.read(),b'345')
+        for path in ('/api/old.php','/escape.html','/private.html','/api/unknown.php'):
+            self.assertEqual((await self.client.get(path)).status,404)
+        response=await self.client.post('/api/unknown.php',json={})
+        self.assertEqual(response.status,404)
+        self.assertNotIn('private',await response.text())
+
+    async def test_login_rate_limit_and_expiration(self):
+        csrf=await self.login()
+        with self.registry.transaction() as db:
+            db.execute('UPDATE sessions SET expires=0')
+        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+        for _ in range(9):
+            self.assertEqual((await self.client.post('/api/login.php',json={})).status,400)
+        self.assertEqual((await self.client.post('/api/login.php',json={})).status,429)
+
+
+class UCRegStorageTests(unittest.TestCase):
+    def test_canonical_local_port(self):
+        root=Path(__file__).resolve().parents[3]
+        lifecycle=runpy.run_path(str(root/'CinterForgeWebApp/Cinter'))
+        self.assertEqual(PORT,20350)
+        self.assertEqual(lifecycle['UCREG_PORT'],PORT)
+        self.assertEqual(lifecycle['WEBAPP_PORT'],20380)
+        self.assertEqual(lifecycle['HUGO_PORT'],20381)
+        self.assertNotEqual(PORT,20340)
+
+    def test_existing_database_migrates_without_replacing_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'v1.sqlite3'
+            password=password_hash('local admin password')
+            cookie=secrets.token_hex(32)
+            csrf=secrets.token_hex(32)
+            with sqlite3.connect(path) as db:
+                db.executescript(SCHEMA)
+                db.execute('INSERT INTO users(id,email,password_hash,role) VALUES (7,?,?,?)',('admin@example.test',password,'admin'))
+                db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(digest(cookie),7,0,csrf,int(time.time())+3600))
+                db.execute('INSERT INTO cards(name) VALUES (?)',('Existing card',))
+                db.execute('INSERT INTO assets(uci,name,type,user_id,pub_id) VALUES (?,?,?,?,?)',('old','Legacy','CARD','OLDUSR','OLDPUB'))
+                db.execute('INSERT INTO api_tokens(token_hash,name,type,scope) VALUES (?,?,?,?)',(digest('a'*64),'Existing token','user','cards:read'))
+            # Inject a failure after DDL to prove no partial migration persists.
+            with patch.object(Accounts,'allocate_account',side_effect=RuntimeError('injected failure')):
+                with self.assertRaisesRegex(RuntimeError,'injected failure'):
+                    Registry(path)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute('SELECT version FROM ucreg_schema').fetchone()[0],1)
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='accounts'").fetchone())
+            registry=Registry(path)
+            with registry.transaction() as db:
+                self.assertEqual(db.execute('SELECT version FROM ucreg_schema').fetchone()[0],2)
+                self.assertEqual(tuple(db.execute('SELECT id,email,password_hash,role FROM users').fetchone()),(7,'admin@example.test',password,'admin'))
+                self.assertEqual(tuple(db.execute('SELECT digest,user_id,csrf FROM sessions').fetchone()),(digest(cookie),7,csrf))
+                self.assertEqual(db.execute('SELECT name FROM cards').fetchone()[0],'Existing card')
+                self.assertEqual(db.execute('SELECT name FROM assets').fetchone()[0],'Legacy')
+                self.assertEqual(db.execute('SELECT token_hash FROM api_tokens').fetchone()[0],digest('a'*64))
+                code=db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=7').fetchone()[0]
+                reserved={r[0] for r in db.execute('SELECT code FROM publisher_codes WHERE account_id IS NULL')}
+                self.assertTrue({'OLDUSR','OLDPUB','WIZCST','POKEMN','KONAMI'}<=reserved)
+                self.assertNotIn(code,reserved)
+                self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
+            with Registry(path).transaction() as db:
+                self.assertEqual(db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=7').fetchone()[0],code)
+                self.assertEqual(db.execute('SELECT count(*) FROM accounts').fetchone()[0],1)
+
+    def test_license_schema_migration_preserves_existing_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'db.sqlite3'
+            registry = Registry.initialize(path,'admin@example.test','local admin password')
+            with registry.transaction() as db:
+                code = db.execute('SELECT account_id FROM ucreg_account_links').fetchone()[0]
+                db.execute('DROP TABLE license_grants')
+                db.execute("UPDATE settings SET value='1' WHERE name='schema_version'")
+            # Failure during schema installation rolls back DDL and version.
+            from cf.hosted import accounts as model
+            with patch.object(model, 'GRANT_SCHEMA', model.GRANT_SCHEMA+'INVALID SQL;'):
+                with self.assertRaises(sqlite3.OperationalError):
+                    Registry(path)
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT value FROM settings WHERE name='schema_version'").fetchone()[0],'1')
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='license_grants'").fetchone())
+            with Registry(path).transaction() as db:
+                self.assertEqual(db.execute("SELECT value FROM settings WHERE name='schema_version'").fetchone()[0],'2')
+                self.assertEqual(db.execute('SELECT account_id FROM ucreg_account_links').fetchone()[0],code)
+                self.assertEqual(Accounts.license_snapshot(db,code)['entitlements'],[])
+
+    def test_product_mapping_matches_store_and_native_test_grants(self):
+        from cf.hosted.accounts import LICENSE_PRODUCTS
+        root = Path(__file__).resolve().parents[3]
+        store = json.loads((root/'CinterForgeWebApp/data/store.json').read_text())['products']
+        # Kevin's standalone WebApp test does not require Terminal source.
+        from cf.hosted.accounts import CAPABILITIES
+        native_source = root/'CinterForgeTerminal/webapp/runtime/CinterForgeCapabilities.py'
+        if native_source.is_file():
+            self.assertEqual(LICENSE_PRODUCTS,runpy.run_path(str(native_source))['_TEST_PRODUCTS'])
+        self.assertEqual(set(LICENSE_PRODUCTS),{key for key in store if key not in ('terminal','companion')})
+        for sku, capabilities in LICENSE_PRODUCTS.items():
+            self.assertEqual(capabilities, set(store[sku].get('includes',[sku])) & CAPABILITIES)
+
+    def test_standalone_accounts_allocator_remains_compatible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'accounts.sqlite3'
+            accounts=Accounts.initialize(path,['WIZCST','POKEMN','KONAMI','LEGACY'],10)
+            token=secrets.token_hex(32)
+            profile=accounts.enroll(token)
+            code=profile['cinterforge_id']
+            self.assertEqual(Accounts(path).enroll(token),profile)
+            self.assertEqual(accounts.authenticate(token),code)
+            with self.assertRaises(AccountError):
+                accounts.authenticate(code)
+            accounts.bind_verified_identity(code,'google','test-verified-subject')
+            new_device=secrets.token_hex(32)
+            self.assertEqual(accounts.sign_in_verified_identity('google','test-verified-subject',new_device)['cinterforge_id'],code)
+            self.assertEqual(accounts.authenticate(new_device),code)
+            self.assertEqual(accounts.register_code(code,'MYCODE')['active_publisher_code'],'MYCODE')
+
+    def test_legacy_hashes(self):
+        salt=b'legacy test salt'
+        password='legacy password'
+        key=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,200000)
+        self.assertTrue(verify_password(password,f'pbkdf2:{salt.hex()}:{key.hex()}'))
+        self.assertFalse(verify_password('wrong',f'pbkdf2:{salt.hex()}:{key.hex()}'))
+        import bcrypt
+        hashed=bcrypt.hashpw(password.encode(),bcrypt.gensalt(rounds=4)).decode().replace('$2b$','$2y$')
+        for prefix in ('','bcrypt:','passlib:'):
+            self.assertTrue(verify_password(password,prefix+hashed))
+            self.assertFalse(verify_password('wrong',prefix+hashed))
+
+    def test_initialization_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'db.sqlite3'
+            Registry.initialize(path,'admin@example.test','local admin password')
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            original=path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                Registry.initialize(path,'other@example.test','another admin password')
+            self.assertEqual(path.read_bytes(),original)
+
+
+@unittest.skipUnless(os.environ.get('CINTER_UCREG_TEST_SITE'), 'Built UCReg site not supplied')
+class UCRegBuiltSiteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_built_site_and_live_login_route(self):
+        site = Path(os.environ['CINTER_UCREG_TEST_SITE'])
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Registry.initialize(Path(directory)/'test.sqlite3','admin@example.test','local admin password')
+            async with TestClient(TestServer(LocalAPI(registry,site).app()),cookie_jar=CookieJar(unsafe=True)) as client:
+                for route in ('/','/admin/login/','/admin/','/registry/','/css/style.css','/js/login.min.js'):
+                    response = await client.get(route)
+                    self.assertEqual(response.status,200,route)
+                    self.assertTrue(await response.read(),route)
+                response = await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
+                self.assertEqual(response.status,200)
+                self.assertEqual((await client.get('/api/me.php')).status,200)
+                self.assertEqual((await client.get('/api/old.php')).status,404)
+
+
+class UCRegLiveWebAppTests(unittest.IsolatedAsyncioTestCase):
+    def test_shared_public_registry_search_uses_real_csv_parser_and_archive(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for browser Registry contract')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        script = r'''
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+global.window=global; global.Cinter={gWorkspaceLocalPreview:true,gUCRegData:{private:'keep'}};
+const root='static/Code/';
+const run=path=>vm.runInThisContext(fs.readFileSync(root+path,'utf8'),{filename:path});
+run('Cinter/Document/CinterUCI.js');
+run('Components/CardSearchProvider.js');
+const main=fs.readFileSync(root+'CinterForge.js','utf8');
+vm.runInThisContext(main.slice(main.indexOf('Cinter._parseRegistryCsvLine ='),main.indexOf('/*\nStage Manager',main.indexOf('Cinter._parseRegistryCsvLine ='))));
+global.JSZip=require('./static/Code/Libs/Zip/jszip.min.js');
+run('Workspaces/Identifire/Identifire.js');
+run('Workspaces/Universe/Universe.js');
+(async()=>{
+ const zip=new JSZip();
+ const header='UCI,CardName,CardType,SetName,ImageURL,Year,SetCode\n';
+ zip.file('Cards/WIZCST/Cards.csv',header+
+ 'WIZCSTSCRY1993lea#1en,"Black, Lotus",Artifact,Alpha,https://cards.scryfall.io/one.jpg,1993,lea\n'+
+ 'WIZCSTSCRY1994leg#2en,Dragon,Creature,Legends,https://cards.scryfall.io/two.jpg,1994,leg\n'+
+ 'WIZCSTSCRY1994leg#3en,Black Lotus,Artifact,Legends,https://cards.scryfall.io/another.jpg,1994,leg\n');
+ zip.file('Cards/KONAMI/Cards.csv',header+'KONAMIYGDB2002lob#1en,Blue-Eyes White Dragon,Monster,LOB,https://images.ygoprodeck.com/three.jpg,2002,lob\n');
+ const bytes=await zip.generateAsync({type:'arraybuffer'});
+ let calls=0; global.fetch=async(url,opts)=>{calls++;assert.equal(url,'/api/universe/public-registry');assert.equal(opts.credentials,'same-origin');return {ok:true,arrayBuffer:async()=>bytes};};
+ const [a,b]=await Promise.all([PublicRegistrySearch.load(Cinter),PublicRegistrySearch.load(Cinter)]);
+ assert.strictEqual(a,b); assert.equal(calls,1);
+ assert.deepEqual(PublicRegistrySearch.codes(a),['KONAMI','WIZCST']);
+ const [x,y]=await Promise.all([PublicRegistrySearch.publisher(Cinter,a,'WIZCST'),PublicRegistrySearch.publisher(Cinter,b,'WIZCST')]);
+ assert.strictEqual(x,y); assert.equal(x.Cards.index.length,3); assert.deepEqual(Cinter.gUCRegData,{private:'keep'});
+ const lotus=PublicRegistrySearch.search(x,'Black Lotus','','')[0];assert.equal(lotus.label,'Black, Lotus');
+ assert.equal(PublicRegistrySearch.search(x,lotus.key,'','')[0].key,lotus.key);
+ assert.equal(PublicRegistrySearch.search(x,'','1994','leg').length,2);
+ assert.equal(PublicRegistrySearch.search(x,'','1993','leg').length,0);
+ const model=PublicRegistrySearch.selectorModel(x,'WIZCST','Magic');
+ model._identifireSelectorSearchQueries.card_names='Black Lotus';
+ const selection=model.BuildIdentifireUniverseSources({uci:lotus.key,manual:true});
+ assert.equal(selection.mode,'name-primary'); assert.equal(selection.selectedUci,lotus.key);
+ assert.equal(selection.labels.card_names.length,2);
+ assert.deepEqual(selection.labels.year,['1994','1993']);
+ assert.equal(selection.labels.set_names.length,2);
+ assert.equal(selection.maps.year['1994'],'WIZCSTSCRY1994leg#3en');
+ const changed=model.BuildIdentifireUniverseSources({uci:selection.maps.year['1994'],manual:true});
+ assert.equal(changed.currentLabels.year,'1994');assert.match(changed.currentLabels.set_names,/Legends/);
+ assert.equal(model.CountIdentifireNameSearchMatches('not a card'),0);
+ // Exercise the actual shared panel and OCR suggestion against the same parsed archive.
+ const element=()=>({children:[],isConnected:true,value:'',append(...nodes){this.children.push(...nodes);if(!this.value&&nodes[0]?.value)this.value=nodes[0].value;},replaceChildren(...nodes){this.children=nodes;this.value='';},setAttribute(){}});
+ global.document={createElement:element};const host=element(), selections=[];
+ const panel=PublicRegistrySearch.mount(host,Cinter,{publisher:'WIZCST',select:(pub,key)=>selections.push(key)});
+ assert.equal(await panel.suggestName([{text:'Black Lotus'}]),'Black, Lotus');
+ assert(selections.at(-1).includes('lea')||selections.at(-1).includes('leg'));
+ assert.equal(await panel.suggestName([{text:'unknown title'}]),'');
+ assert.equal(await panel.suggestName([{text:'Dragon'}],()=>false),'');
+ assert.deepEqual(Cinter.gUCRegData,{private:'keep'});
+ const other=await PublicRegistrySearch.publisher(Cinter,a,'KONAMI');assert.equal(other.Cards.index.length,1);
+ await assert.rejects(PublicRegistrySearch.publisher(Cinter,a,'UNKNOWN'),/Unknown public publisher/);
+ const viewer=Object.create(UniverseWorkspace.prototype);viewer.gCinter=Cinter;viewer.publicRegistryData={WIZCST:x};
+ assert.equal(viewer.GetHostedImageURLForRegistryUCI(new UCI(lotus.key)),'https://cards.scryfall.io/one.jpg');
+ // A failed archive request is not cached forever; the next attempt can recover.
+ Cinter.gWorkspaceLocalPreview=false;
+ global.fetch=async()=>({ok:false,status:503});await assert.rejects(PublicRegistrySearch.load(Cinter),/503/);
+ global.fetch=async(url,opts)=>{assert.equal(opts.credentials,'omit');return {ok:true,arrayBuffer:async()=>bytes};};
+ assert.equal(PublicRegistrySearch.codes(await PublicRegistrySearch.load(Cinter)).length,2);
+})().catch(e=>{console.error(e);process.exitCode=1;});
+'''
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_identifire_browser_uses_authored_upload_and_both_card_viewers(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for Identifire browser contract')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+global.window=global; global.Cinter={gUCRegData:{}};
+const root='static/Code/'; const run=p=>vm.runInThisContext(fs.readFileSync(root+p,'utf8'),{filename:p});
+run('Cinter/Document/CinterUCI.js');run('Components/CardSearchProvider.js');run('Workspaces/Identifire/Identifire.js');
+const w=new IdentifireWorkspace();const events=[],status=[];const raw=new Blob(['raw'],{type:'image/jpeg'}),work=new Blob(['work'],{type:'image/jpeg'}),canonical=new Blob(['clean'],{type:'image/jpeg'});
+const key='WIZCSTSCRY2023ltr#66en',dragon='WIZCSTSCRY2019gnt#1en',plugin={publisher_code:'WIZCST',template_name:'UCREG-MAGIC'};
+const cards={index:[dragon,key],[key]:{name:'Ringsight',set_name:'The Lord of the Rings',raw:{cardname:'Ringsight'}},[dragon]:{name:'Dragon',raw:{cardname:'Dragon'}}};
+w.gCinter={IsHostedBrowser:()=>true,gUCRegData:{WIZCST:{Cards:cards}},UpdateStatusBar:s=>status.push(s)};
+w.GetCurrentIdentifirePlugin=()=>plugin;w.WaitForIdentifireRegistryReady=async()=>({ok:true});w.UpdateIdentifireModeUI=()=>{};w.SetTemplatePropertiesEmpty=()=>{};
+w.RenderSourcePreview=async()=>events.push('source-template');w.RenderRegistryPreview=(_,b)=>{assert.equal(b,canonical);events.push('registry-template');};w.RenderTemplatePropertiesPanel=()=>events.push('properties-template');w.UpdateViewers=(imageData,uci)=>{assert.equal(imageData.croppedFile,canonical);assert.equal(uci,key);events.push('updated');};
+const sourceGeometry={text:'Ringsight',words:[{text:'Ringsight',bbox:{x0:300,y0:400,x1:410,y1:425}},{text:'Rules',bbox:{x0:290,y0:620,x1:450,y1:650}}],lines:[]};
+const workGeometry={text:'Ringsight',words:[{text:'Ringsight',bbox:{x0:50,y0:60,x1:160,y1:85}}],lines:[]};
+w.GetImageBlobDimensions=async b=>b===work?{width:600,height:900}:{width:900,height:1400};w.RenderImageBlobForOrientationOCR=async b=>b;
+w.RunTesseractOCRForBlob=async (b,label)=>{if(label==='stage1-precanonical-geometry'){assert.equal(b,work);events.push('work-ocr');return workGeometry;}return sourceGeometry;};w.ScoreOrientationOCRResult=()=>({score:100});
+w.CropImageBlobToRect=async(b,rect)=>{assert.equal(b,raw);assert.equal(rect.method,'ocr-loose-seed-no-aspect');assert(rect.sx>0&&rect.sy>0);assert(rect.sw<900&&rect.sh<1400);work.__identifireRoughCrop=rect;events.push('pre-crop');return work;};
+global.cv={Mat(){},imread(){},imshow(){}};global.CinterForgeOpenCVCardNormalizer={normalizeCardBlob:async (b,ocr,opts)=>{assert.equal(b,work);assert.equal(ocr,workGeometry);assert.equal(opts.inputIsPrecanonicalWorkCrop,true);assert.equal(opts.ocrSourceWidth,600);assert.equal(opts.ocrSourceHeight,900);events.push('cleanup');return canonical;}};
+w.EnsureImageRecognitionSignals=async d=>{assert.equal(d.croppedFile,canonical);events.push('signals');};w.EnsureRecognitionSignals=async d=>{assert.equal(d.croppedFile,canonical);d.text='Ringsight';d.ocr_source='canonical';events.push('final-ocr');};w.HasRecognitionSignals=()=>false;w.IsLikelyCardBackImageData=()=>false;
+(async()=>{w._workspaceEnterToken=1;w.currentRecognitionResult={uci:dragon};w._identifireSelectorSearchQueries={card_names:'Dragon'};
+ await w.RunBrowserScan({file:raw,originalFile:raw,file_info:{name:'Ringsight.jpg'}});
+ assert.equal(w.currentRecognitionResult?.uci,key,JSON.stringify(status));assert.deepEqual(events,['source-template','pre-crop','work-ocr','cleanup','registry-template','signals','final-ocr','properties-template','updated']);assert.equal(w._identifireSelectorSearchQueries.card_names,undefined);assert(status.some(s=>s.includes('Suggested match')));
+ await assert.rejects(w.RunSharedNativeCardNormalizer(raw,{words:[]},{}),/no usable OCR locator geometry/);
+ const before=events.length;const pending=w.RunBrowserScan({file:raw,originalFile:raw,file_info:{name:'old.jpg'}});w._workspaceEnterToken++;await pending;assert.equal(events.length,before);
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_identifire_real_opencv_preprocessing_and_filters(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for real OpenCV regression')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        if subprocess.run([node, '-e', "require('skia-canvas')"], cwd=webapp, capture_output=True).returncode:
+            self.skipTest('Optional skia-canvas headless DOM adapter unavailable')
+        script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const {Canvas,Image,ImageData}=require('skia-canvas');
+const base=process.cwd()+'/static/Code/';
+const run=p=>vm.runInThisContext(fs.readFileSync(base+p,'utf8'),{filename:p});
+const cvModule=require(base+'Libs/OpenCV/opencv.js');
+cvModule.then(async cv=>{
+ try {
+  global.window=global;global.cv=cv;global.HTMLCanvasElement=Canvas;global.HTMLImageElement=Image;global.ImageData=ImageData;global.Image=Image;
+  global.document={createElement(tag){assert.equal(tag,'canvas');return new Canvas(1,1);}};
+  // Adapt only DOM image decoding and Canvas.toBlob. OpenCV, the actual crop,
+  // perspective, rotation, trimming and fill functions run without mocks.
+  const blobs=new WeakMap();function blobFor(canvas){const bytes=canvas.toBufferSync('png');const b=new Blob([bytes],{type:'image/png'});blobs.set(b,bytes);return b;}
+  URL.createObjectURL=b=>{assert(blobs.has(b));return blobs.get(b);};URL.revokeObjectURL=()=>{};
+  Canvas.prototype.toBlob=function(cb){cb(blobFor(this));};
+  run('Libs/OpenCV/CinterCVCardNormalizer.js');run('Workspaces/Identifire/Identifire.js');
+  const w=new IdentifireWorkspace();w.gCinter={IsHostedBrowser:()=>true};w.GetIdentifirePublisherBorderFillStyle=()=> '#050505';
+  function scan(low){const c=new Canvas(1500,2000),ctx=c.getContext('2d');ctx.fillStyle='#050505';ctx.fillRect(0,0,1500,2000);ctx.translate(330,410);
+   ctx.fillStyle=low?'#292723':'#b4a36a';ctx.fillRect(200,240,400,560);
+   ctx.fillStyle=low?'#1a1a1a':'#161616';ctx.fillRect(208,248,384,544);
+   ctx.fillStyle=low?'#292723':'#b4a36a';ctx.fillRect(220,260,360,48);
+   ctx.fillStyle=low?'#32302b':'#966524';ctx.fillRect(220,315,360,260);
+   ctx.fillStyle=low?'#383630':'#decda0';ctx.fillRect(220,590,360,190);
+   ctx.fillStyle=low?'#282828':'#151515';for(let y=610;y<760;y+=25)ctx.fillRect(230,y,320,6);return blobFor(c);}
+  const locator={words:[{text:'Ringsight',bbox:{x0:565,y0:680,x1:675,y1:706}},{text:'Rule text',bbox:{x0:562,y0:1020,x1:882,y1:1165}}]};
+  const opts={maxSide:1024,outputHeight:560};let normalized=false;
+  w.RunTesseractOCRForBlob=async(b,label)=>{assert.equal(label,'stage1-precanonical-geometry');const r=b.__identifireRoughCrop;assert(r);
+   const map=({text,bbox})=>({text,bbox:{x0:(bbox.x0-r.sx)*r.scale/(normalized?r.outputWidth:1),y0:(bbox.y0-r.sy)*r.scale/(normalized?r.outputHeight:1),x1:(bbox.x1-r.sx)*r.scale/(normalized?r.outputWidth:1),y1:(bbox.y1-r.sy)*r.scale/(normalized?r.outputHeight:1)}});return {words:locator.words.map(map)};};
+  // The previous direct full-scan invocation reproduces the reported error.
+  const faint=scan(true);await assert.rejects(CinterForgeOpenCVCardNormalizer.normalizeCardBlob(faint,locator,opts),/no card contour\/projection found inside OCR-union crop/);
+  for(const low of [false,true]){normalized=low;const out=await w.RunSharedNativeCardNormalizer(low?faint:scan(false),locator,opts);const m=out.__cinterforgeCrop;
+   assert(m&&m.usedOpenCV);assert(m.precanonicalWorkCrop.sx>0&&m.precanonicalWorkCrop.sy>0);assert(m.precanonicalWorkCrop.sw<1500&&m.precanonicalWorkCrop.sh<2000);
+   assert.equal(m.storedCropRect.method,'caller-precanonical-work-crop-full-image');assert(m.edgeFillApplied.applied);assert(m.postPerspectiveMat);assert(m.connectedEdgeTrim);assert(m.finalForegroundFill);
+   assert.equal(m.usedOCRFallback,low);if(!low)assert(m.usedContour||m.contour.method==='opencv-edge-projection-stored-crop');
+   const im=await w.LoadImageElementFromBlob(out);assert.equal(im.height,560);assert(Math.abs(im.width/im.height-400/560)<.10);
+  }
+  process.exit(0);
+ }catch(e){console.error(e);process.exit(1);}
+});
+"""
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_registry_3d_scene_geometry_and_camera_fit(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for Babylon scene contract')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+global.window=global; global.addEventListener=()=>{}; global.removeEventListener=()=>{}; global.BABYLON=require('./static/Code/Libs/Babylon/babylon.js');
+const loader=fs.readFileSync('static/Code/Libs/Babylon/babylonjs.loaders.min.js','utf8'),mod={exports:{}};
+new Function('module','exports','require',loader)(mod,mod.exports,()=>BABYLON);
+vm.runInThisContext(fs.readFileSync('static/Code/Cinter/Render/Cinter3D.js','utf8'));
+vm.runInThisContext(fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8'));
+(async()=>{
+ const engine=new BABYLON.NullEngine({renderWidth:960,renderHeight:600});const scene=new BABYLON.Scene(engine);
+ const gltf=JSON.parse(fs.readFileSync('static/Assets/3D/Card/Card.gltf'));
+ gltf.buffers[0].uri='data:application/octet-stream;base64,'+fs.readFileSync('static/Assets/3D/Card/card.bin').toString('base64');
+ // Real authored model and UV geometry; omit placeholder images for NullEngine.
+ for(const mat of gltf.materials)delete mat.pbrMetallicRoughness.baseColorTexture;
+ delete gltf.images;delete gltf.textures;delete gltf.samplers;
+ await BABYLON.SceneLoader.AppendAsync('', 'data:'+JSON.stringify(gltf),scene,undefined,'.gltf');
+ const camera=new BABYLON.ArcRotateCamera('test',0,0,3,BABYLON.Vector3.Zero(),scene);
+ const viewer=Object.create(Cinter3D.prototype);Object.assign(viewer,{scene,engine,camera});
+ viewer.CaptureBaseCardSceneMeshes();const front=scene.getMeshByName('Card.Front'),back=scene.getMeshByName('Card.Back');
+ assert(front&&back);const normal=BABYLON.Vector3.TransformNormal(BABYLON.Vector3.FromArray(front.getVerticesData(BABYLON.VertexBuffer.NormalKind)),front.getWorldMatrix()).normalize();
+ assert(normal.z>.99);viewer.FitPublicCardPreview();const wide=camera.radius;
+ assert.equal(camera.alpha,Math.PI/2);assert.equal(camera.beta,Math.PI/2);assert(camera.target.y>1);
+ const width=engine.getRenderWidth.bind(engine);engine.getRenderWidth=()=>200;viewer.FitPublicCardPreview();assert(camera.radius>wide);engine.getRenderWidth=width;
+ const tex=BABYLON.RawTexture.CreateRGBTexture(new Uint8Array([64,128,192]),1,1,scene,false,false);
+ const backMaterial=back.material;assert(viewer.ApplyPrimaryCardTextureToMesh(front,tex,{publicCard:true}));
+ assert.equal(front.material.emissiveTexture,tex);assert(front.material.emissiveColor.equals(BABYLON.Color3.Black()));
+ assert(front.material.diffuseColor.equals(BABYLON.Color3.Black()));assert.equal(front.material.disableLighting,true);assert.equal(back.material,backMaterial);
+ // StandardMaterial adds the base emissive color to the texture. White was the previous defect.
+ assert(BABYLON.Effect.ShadersStore.defaultPixelShader.includes('emissiveColor+=texture2D'));
+ const origTexture=BABYLON.Texture;
+ // Emulate only the browser-specific image decoder; exercise the real upload orchestration.
+ BABYLON.Texture=function(url,scene,mips,invert,sampling,loaded,failed){assert.equal(invert,false);const raw=BABYLON.RawTexture.CreateRGBTexture(new Uint8Array([32,64,96]),1,1,scene,false,false);queueMicrotask(loaded);return raw;};
+ Object.assign(BABYLON.Texture,origTexture);
+ global.fetch=async()=>({status:200,blob:async()=>new Blob([new Uint8Array([1,2,3])],{type:'image/jpeg'})});
+ await new Promise((resolve,reject)=>assert(viewer.SetPrimaryCardImageURL('https://cards.scryfall.io/card.jpg',{publicCard:true,onLoad:resolve,onError:reject})));
+ assert(front.isVisible);assert.equal(back.material,backMaterial);assert.equal(front.material.emissiveTexture,viewer._primaryCardPreviewTexture);
+ global.fetch=async()=>({status:502,json:async()=>({error:'image upstream failed'})});
+ await new Promise((resolve,reject)=>{assert(viewer.SetPrimaryCardImageURL('https://cards.scryfall.io/error.jpg',{publicCard:true,onLoad:()=>reject(Error('unexpected load')),onError:err=>{assert.match(err.message,/image upstream failed/);resolve();}}));});
+ assert.equal(front.isVisible,false);BABYLON.Texture=origTexture;
+ viewer.destroy();assert(scene.isDisposed);
+ const source=fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8');assert(source.includes('new Cinter3D(cinter)'));assert(!source.includes('MeshBuilder.CreatePlane'));
+ const html=fs.readFileSync('layouts/workspace/universe.html','utf8');assert(html.includes('data-registry-card-stage'));assert(!html.includes('data-playbar'));
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-6000:])
+
+    def test_browser_uses_authored_workspace_dispatch(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable for browser workspace contract')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        script = r"""
+const fs=require('fs'),vm=require('vm'),assert=require('assert');global.window=global;
+const nodes=new Map();global.document={getElementById:id=>{if(id==='SplashFrame')return null;if(!nodes.has(id))nodes.set(id,{style:{},setAttribute(){},replaceChildren(){}});return nodes.get(id);},querySelector:()=>null};
+global.requestAnimationFrame=()=>{};global.Z={showImage(){}};
+const requests=[],events=[],initialized=[];
+for(const name of ['Collection','Vault','Identifire','Forge','Cinter','Universe','Lobby'])global[name+'Workspace']=class{init(c,p,done){initialized.push(name);done();}HandleEvent(c,e){events.push([name,e.type]);}};
+const metadata=JSON.parse(fs.readFileSync('static/Code/Workspaces/Workspaces.json','utf8'));
+global.Cinter={Web:{enabled:true},app_mode:'Web',gWorkspaceSettings:{},gOriginalWorkspacesJSON:metadata,gComponents:{},DownloadItem(url,path,kind,cb){requests.push(url);cb('AUTHORED '+url);}};
+const code=fs.readFileSync('static/Code/CinterForge.js','utf8');
+for(const [a,b] of [['Cinter.IsHostedBrowser =','Cinter.LoadMasterWorkspaceJSON ='],['Cinter.InitializeWorkspace =','Cinter.IsWorkspaceAvailable ='],['Cinter.WorkspaceButtonClicked =','Cinter.HandleCommand =']])vm.runInThisContext(code.slice(code.indexOf(a),code.indexOf(b)));
+assert(!code.includes('CinterBrowserCore'));assert(!code.includes('RenderBrowserCoreWorkspace'));
+assert(!fs.readFileSync('layouts/partials/loaders/jsCodeFiles.html','utf8').includes('BrowserCore.js'));
+const shared=[];Cinter.RenderSharedWorkspace=entry=>{assert.equal(entry.name,'Terminal');shared.push(entry.tools[0].route);};
+let ready=false;Cinter.InitializeWorkspaces(()=>ready=true);assert(ready);assert.equal(initialized.length,6);assert(!Cinter.gWorkspaces.Terminal);assert(!Cinter.gWorkspaces.Lobby);assert(!Cinter.gWorkspaces.Plugin);
+Cinter.WorkspaceButtonClicked('Terminal');assert.deepEqual(shared,['terminal-games/index.html']);
+for(const [name,owner] of [['Collection','Collection'],['Cinter','Cinter'],['Forge','Forge'],['Identifire','Identifire'],['Vault','Vault'],['Universe','Universe']]){
+ Cinter.WorkspaceButtonClicked(name);assert.equal(requests.at(-1),'./Code/Workspaces/'+owner+'/'+owner+'.html');assert.equal(nodes.get('workspace').innerHTML,'AUTHORED '+requests.at(-1));assert.deepEqual(events.at(-1),[owner,'enter']);assert(fs.existsSync('layouts/workspace/'+owner.toLowerCase()+'.html'));
+}
+assert.equal(events.filter(e=>e[1]==='exit').length,5);
+console.log('six authored workspace paths and Terminal owner dispatch executed');
+"""
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-6000:])
+
+    def test_workspace_motion_setting_in_browser_and_native_host(self):
+        """Exercise the actual shared switcher and Settings click handler in a DOM."""
+        import re
+        import shutil
+        executable = shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable:
+            self.skipTest('Chromium unavailable for shared navigation test')
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest('Playwright unavailable for shared navigation test')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        components = webapp / 'static/Code/Components'
+        settings = (webapp / 'layouts/partials/overlays/settings_panel.html').read_text()
+        row = re.search(r'<div[^>]*data-browser-motion-setting>.*?</div>', settings, re.S).group()
+        css = (webapp / 'Assets/SASS/components/_workspaceSwitcher.sass').read_text()
+        native = 'html[data-cinter-desktop] [data-workspace-switcher][data-workspace-switcher-style="label-group"]'
+        self.assertIn(native + ':not(.is-fixed-navigation)', css)
+        self.assertIn(native + '.is-fixed-navigation', css)
+        self.assertNotIn(native + '\n', css)
+        with sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+            try:
+                def open_page(desktop, saved):
+                    page = browser.new_page()
+                    page.set_content('<div data-workspace-switcher data-workspace-switcher-style="label-group" '
+                                     'data-position="top-center" data-workspace-switcher-motion="animated"></div>'
+                                     '<div data-settings-panel hidden>' + row + '</div>')
+                    page.evaluate('''({desktop,saved})=>{
+                        window.CINTERFORGE_DESKTOP_HOST=desktop;
+                        if(desktop)document.documentElement.dataset.cinterDesktop='true';
+                        // set_content uses an opaque origin; isolate storage without a network server.
+                        const storage=new Map();
+                        if(saved!==null)storage.set('cinter.workspaceSwitcherMotion',saved);
+                        Object.defineProperty(window,'localStorage',{configurable:true,value:{
+                            getItem:key=>storage.get(key)??null,
+                            setItem:(key,value)=>storage.set(key,String(value)),
+                            removeItem:key=>storage.delete(key)}});
+                        window.Cinter={gCurrentWorkspaceName:'Terminal',gComponents:{},
+                            WorkspaceButtonClicked(name){this.gCurrentWorkspaceName=name;
+                                this.gComponents.WorkspaceSwitcher.SetActiveWorkspace(name);}};
+                    }''', {'desktop': desktop, 'saved': saved})
+                    page.add_script_tag(path=components / 'WorkspaceSwitcher.js')
+                    page.add_script_tag(path=components / 'SettingsPanel.js')
+                    page.evaluate('''()=>{
+                        const sw=Cinter.gComponents.WorkspaceSwitcher=new WorkspaceSwitcher(Cinter).Initialize();
+                        sw.EnsureControl('Terminal','terminal-test','');
+                        sw.EnsureControl('Collection','collection-test','');
+                        CinterSettingsPanel.open();
+                    }''')
+                    return page
+                for desktop in (False, True):
+                    with self.subTest(desktop=desktop):
+                        page = open_page(desktop, None)
+                        nav = page.locator('[data-workspace-switcher]')
+                        toggle = page.locator('[data-action="toggle-workspace-motion"]')
+                        self.assertTrue(toggle.is_visible())
+                        self.assertEqual(toggle.get_attribute('aria-pressed'), 'true')
+                        self.assertIn('is-collapsed', nav.get_attribute('class'))
+                        nav.dispatch_event('pointerenter')
+                        self.assertIn('is-expanded', nav.get_attribute('class'))
+                        nav.dispatch_event('pointerleave')
+                        self.assertIn('is-collapsed', nav.get_attribute('class'))
+                        toggle.click()
+                        self.assertEqual(toggle.get_attribute('aria-pressed'), 'false')
+                        self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
+                        self.assertIn('is-expanded', nav.get_attribute('class'))
+                        nav.dispatch_event('pointerenter')
+                        nav.dispatch_event('pointerleave')
+                        self.assertNotIn('is-collapsed', nav.get_attribute('class'))
+                        page.locator('#collection-test').click()
+                        self.assertEqual(page.evaluate('Cinter.gCurrentWorkspaceName'), 'Collection')
+                        self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
+                        saved = page.evaluate('localStorage.getItem("cinter.workspaceSwitcherMotion")')
+                        self.assertEqual(saved, 'fixed')
+                        page.close()
+                        page = open_page(desktop, saved)
+                        nav = page.locator('[data-workspace-switcher]')
+                        toggle = page.locator('[data-action="toggle-workspace-motion"]')
+                        self.assertEqual(toggle.get_attribute('aria-pressed'), 'false')
+                        self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
+                        toggle.click()
+                        self.assertEqual(toggle.get_attribute('aria-pressed'), 'true')
+                        self.assertNotIn('is-fixed-navigation', nav.get_attribute('class'))
+                        self.assertIn('is-collapsed', nav.get_attribute('class'))
+                        self.assertEqual(page.evaluate('localStorage.getItem("cinter.workspaceSwitcherMotion")'), 'animated')
+                        nav.dispatch_event('pointerenter')
+                        self.assertIn('is-expanded', nav.get_attribute('class'))
+                        page.close()
+            finally:
+                browser.close()
+
+    async def test_owner_terminal_games_and_code_source(self):
+        import base64
+        import os
+        import sys
+        from aiohttp import web
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path[:0] = [str(webapp / 'runtime'), str(webapp / 'tools')]
+        try:
+            import live
+            import build_integrated_webapps as producer
+        finally:
+            del sys.path[:2]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = root/'Projects'
+            project = projects / producer.LOBBY_ID
+            (project/'Game').mkdir(parents=True)
+            (project/'Game/index.html').write_text('<html>Lobby fixture</html>')
+            (project/'Game/manifest.json').write_text(json.dumps({'story_id':producer.LOBBY_ID,'kind':'playable-pack','entry':'index.html'}))
+            source = project/'Source/Code/Lets All Go to the Lobby.inform/Source/story.ni'
+            source.parent.mkdir(parents=True)
+            source.write_text('The Lobby is a room.')
+            with patch.dict(os.environ, {'CINTERFORGE_PROJECTS_ROOT': str(projects)}):
+                catalog = producer.bundle_terminal_games(webapp, root/'terminal-games', local=True)
+                game = producer.lobby_game(webapp)
+            self.assertEqual([g['id'] for g in catalog['games']], ['joshua','lobby'])
+            self.assertEqual(game, project/'Game')
+            owner = (root/'terminal-games/index.html').read_text()
+            self.assertIn('data-cinter-terminal-mode="browser"',owner)
+            self.assertIn('id="computer-view"',owner)
+            self.assertIn('CinterForgeAPI.js',owner)
+            self.assertIn('CinterForgeEmulators.js',owner)
+            self.assertTrue((root/'terminal-games/client/CinterForgeSessionIO.js').is_file())
+            self.assertTrue((root/'terminal-games/joshua/index.html').is_file())
+            async def code(request):
+                status, headers, payload = live.runtime.dispatch('/code/command', request.method, body=await request.read())
+                return web.Response(status=status, headers=dict(headers), body=payload)
+            upstream = web.Application(); upstream.router.add_post('/code/command',code)
+            registry = Registry.initialize(root/'db.sqlite3','admin@example.test','local admin password')
+            async with TestServer(upstream) as server, TestClient(TestServer(live.LiveAPI(registry, runtime_origin=str(server.make_url('/')).rstrip('/'), browser_assets=root, lobby_game=game).app())) as client:
+                for path in ('/terminal-games/index.html','/terminal-games/joshua/index.html','/terminal-games/lobby/index.html'):
+                    response=await client.get(path); self.assertEqual(response.status,200,path);await response.read()
+                with patch.object(live.runtime,'_LOCAL_EXECUTION_MODE','dev'), patch.object(live.runtime,'_LOCAL_LOBBY_PROJECT',project), patch.object(live.runtime,'LOBBY_PROJECT_MANIFEST_URL',''):
+                    source_path='/'+source.relative_to(project).as_posix()
+                    for op, path, expected in [('read-directory','/',200),('read-directory','/Source',200),('stat',source_path,200),('write-file',source_path,403),('read-file','/../secret',404),('read-file',source_path,200),('stat','/Game/index.html',200)]:
+                        response=await client.post('/code/command',json={'operation':op,'path':path})
+                        self.assertEqual(response.status,expected,await response.text())
+                        if op=='read-file' and expected==200:
+                            self.assertEqual(base64.b64decode((await response.json())['data']),source.read_bytes())
+                    with patch.object(live.runtime,'_LOCAL_EXECUTION_MODE','website'):
+                        response=await client.post('/code/command',json={'operation':'read-file','path':source_path})
+                        self.assertEqual(response.status,404)
+
+    def test_public_project_snapshot_read_only_and_preview(self):
+        import io
+        import sys
+        from cf.build_cinterforge.interactiveFiction.publish_if_story_game import stage_public_project
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        sys.path.insert(0,str(webapp/'runtime'))
+        try: import CinterRuntime as runtime
+        finally: sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);project=root/'STORY-Lets-All-Go-to-the-Lobby'
+            files={'Source/Code/story.ni':b'The Lobby is a room.','Game/index.html':b'<html>Game</html>','Site/index.html':b'<html>Site</html>','Site/style.css':b'body{}'}
+            for name,data in {**files,'Source/private.txt':b'PRIVATE'}.items():
+                target=project/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+            approval=root/'approval.json'
+            value={'schema':'cinterforge.project.approved.v1','story_id':project.name,'redistribution_approved':True,'files':list(files)}
+            approval.write_text(json.dumps(value))
+            snapshot=root/'stage'/project.name
+            manifest=stage_public_project(project,approval,snapshot)
+            self.assertFalse((snapshot/'Source/private.txt').exists())
+            self.assertEqual({v['path'] for v in manifest['files']},set(files))
+            self.assertEqual(manifest['workspace']['sources'],['/Source/Code/story.ni'])
+            value['files'].append('../secret');approval.write_text(json.dumps(value))
+            with self.assertRaises(ValueError): stage_public_project(project,approval,root/'invalid')
+            def call(op,**kwargs):
+                status,_,data=runtime.dispatch('/code/command','POST',body=json.dumps({'operation':op,**kwargs}).encode())
+                return status,json.loads(data)
+            class Response(io.BytesIO): pass
+            class Opener:
+                def open(self,request,**kwargs):
+                    url=request.full_url
+                    if url.endswith('/manifest.json'): return Response((snapshot/'manifest.json').read_bytes())
+                    name=url.split('/project/',1)[1];return Response((snapshot/name).read_bytes())
+            with patch.object(runtime,'LOBBY_PROJECT_MANIFEST_URL','https://cdn.example/project/manifest.json'),patch.object(runtime,'build_opener',return_value=Opener()),patch.object(runtime,'_LOCAL_EXECUTION_MODE','website'),patch.object(runtime,'_PROJECT_MANIFEST_CACHE',{}),patch.object(runtime,'_PROJECT_PREVIEWS',{}):
+                self.assertEqual(call('workspace-state')[1]['source'],'published')
+                self.assertEqual({e['name'] for e in call('read-directory',path='/')[1]['entries']},{'Source','Game','Site'})
+                self.assertEqual(call('read-file',path='/Source/private.txt')[0],404)
+                self.assertEqual(call('write-file',path='/Source/Code/story.ni')[0],403)
+                self.assertEqual(call('story-play-entry')[1]['path'],'/Game/index.html')
+                status,preview=call('story-website-preview',group='home');self.assertEqual(status,200)
+                def get(path,range_header=None):
+                    response=[];environ={'REQUEST_METHOD':'GET','PATH_INFO':path,'HTTP_HOST':'localhost:20380','wsgi.url_scheme':'http'}
+                    if range_header: environ['HTTP_RANGE']=range_header
+                    content=b''.join(runtime.application(environ,lambda status,headers:response.append((status,dict(headers)))))
+                    return response[0],content
+                (status,headers),data=get(preview['url']);self.assertTrue(status.startswith('200'));self.assertEqual(data,files['Site/index.html'])
+                self.assertIn('sandbox',headers['Content-Security-Policy']);self.assertNotIn('allow-same-origin',headers['Content-Security-Policy'])
+                prefix=preview['url'].rsplit('/Site/',1)[0]
+                self.assertTrue(get(prefix+'/Source/Code/story.ni')[0][0].startswith('404'))
+                self.assertEqual(get(prefix+'/Site/style.css','bytes=0-3')[1],b'body')
+                (snapshot/'Site/style.css').write_bytes(b'corrupted')
+                self.assertEqual(call('read-file',path='/Site/style.css')[0],503)
+
+    def test_live_assets_root_selection(self):
+        import sys
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp/'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            builds = root/'Builds'
+            (builds/'Assets').mkdir(parents=True)
+            native = root/'Native'
+            native.mkdir()
+            with patch.dict(os.environ, {'CINTERFORGE_DESKTOP_USER_DATA_ROOT':str(native), 'CINTERFORGE_ASSETS_ROOT':''}):
+                self.assertEqual(live.live_asset_root(builds), builds/'Assets')
+                (native/'Assets').mkdir()
+                self.assertEqual(live.live_asset_root(builds), native/'Assets')
+                with patch.dict(os.environ, {'CINTERFORGE_ASSETS_ROOT':str(root/'Selected')}):
+                    self.assertEqual(live.live_asset_root(builds),root/'Selected')
+                    self.assertFalse((root/'Selected').exists())
+
+    async def test_publisher_reuses_verified_owner(self):
+        import sys
+        from aiohttp import web
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0,str(webapp/'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        identity = ['<html data-hosted data-management>Admin</html>']
+        async def admin(request): return web.Response(text=identity[0],content_type='text/html')
+        upstream=web.Application();upstream.router.add_get('/admin/',admin)
+        with tempfile.TemporaryDirectory() as directory:
+            registry=Registry.initialize(Path(directory)/'db.sqlite3','admin@example.test','local admin password')
+            service=live.LiveAPI(registry)
+            async with TestServer(upstream) as owner, TestClient(TestServer(service.app())) as client:
+                with patch.object(live,'CRAFTMASTER_PORT',owner.port):
+                    route='/api/live/craftmaster/open'
+                    origin=str(client.make_url('/')).rstrip('/')
+                    response=await client.post(route,headers={'Origin':origin});self.assertEqual(response.status,200,await response.text())
+                    self.assertEqual((await response.json())['url'],f'http://127.0.0.1:{owner.port}/admin/')
+                    self.assertIsNone(service.craftmaster_process)
+                    response=await client.post(route,headers={'Origin':'https://example.invalid'});self.assertEqual(response.status,403)
+                    identity[0]='not CraftMaster'
+                    response=await client.post(route,headers={'Origin':origin});self.assertEqual(response.status,503)
+
+    async def test_live_public_image_proxy_rejects_other_origins_and_returns_image(self):
+        import sys
+        from aiohttp import web
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        valid = 'https://ucreg.io/reg/cards/WIZCSTSCRY2019TNTGN2%231en.jpg'
+        self.assertEqual(live.public_image_url(valid), valid)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Registry.initialize(Path(directory)/'test.sqlite3', 'admin@example.test', 'local admin password')
+            payload = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63606060f80f0001040100a9f5f9f50000000049454e44ae426082')
+            async def image(request):
+                self.assertNotIn('Cookie', request.headers)
+                self.assertNotIn('Authorization', request.headers)
+                return web.Response(body=payload, content_type='image/png')
+            async def nonimage(request):
+                return web.Response(text='not an image', content_type='text/html')
+            async def redirect(request):
+                raise web.HTTPFound('/image')
+            remote = web.Application()
+            remote.router.add_get('/image', image);remote.router.add_get('/nonimage', nonimage);remote.router.add_get('/redirect', redirect)
+            async with TestClient(TestServer(live.LiveAPI(registry).app())) as client, TestServer(remote) as upstream:
+                for invalid in ('http://cards.scryfall.io/card.jpg','https://localhost/card.jpg','https://cards.scryfall.io@localhost/card.jpg','https://ucreg.io/api/me.php','https://ucreg.io/reg/cards/..%2fapi.jpg','https://cards.scryfall.io:444/card.jpg'):
+                    result=await client.get('/api/universe/public-image',params={'url':invalid});self.assertEqual(result.status,400,invalid)
+                for endpoint, expected in (('/image',200),('/nonimage',502),('/redirect',502)):
+                    with patch.object(live,'public_image_url',return_value=str(upstream.make_url(endpoint))):
+                        result=await client.get('/api/universe/public-image',params={'url':valid},headers={'Authorization':'Bearer test','Cookie':'session=test'})
+                        self.assertEqual(result.status,expected,await result.text() if result.status!=200 else '')
+                        if expected==200:
+                            self.assertEqual(await result.read(),payload);self.assertEqual(result.content_type,'image/png')
+
+    def test_live_staging_missing_dialogue_does_not_block_games_or_terrain(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import sys
+        from types import SimpleNamespace
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        def games(builds, destination):
+            destination.mkdir(parents=True)
+            (destination / 'games.json').write_text('{}')
+        def terrain(repo, destination, hugo):
+            (destination / 'terrain-atelier').mkdir(parents=True)
+        old = SimpleNamespace(__file__='old/build_integrated_webapps.py', bundle_approved_if_games=games)
+        modules = {'build_integrated_webapps': old,
+                   'web_lifecycle.creative_tools': SimpleNamespace(build_terrain=terrain)}
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(builds=Path(directory), hugo_command=['hugo'])
+            log = StringIO()
+            with patch.object(live.importlib, 'import_module', side_effect=modules.__getitem__), redirect_stdout(log):
+                root = live.stage_live_browser_assets(args)
+            self.assertTrue((root / 'codeoss/if/games.json').is_file())
+            self.assertTrue((root / 'terrain-atelier').is_dir())
+            self.assertFalse((root / 'cinter/dialogue').exists())
+            self.assertIn('old/build_integrated_webapps.py lacks bundle_browser_dialogue', log.getvalue())
+            self.assertIn('Terrain Atelier: ready', log.getvalue())
+
+    async def test_occupied_api_port_does_not_touch_database_or_start_hugo(self):
+        import socket
+        import sys
+        from types import SimpleNamespace
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        with socket.socket() as existing:
+            existing.bind(('127.0.0.1', 0))
+            existing.listen(1)
+            port = existing.getsockname()[1]
+            with patch.object(live, 'UCREG_PORT', port), \
+                    patch.object(live, 'Registry') as registry, \
+                    patch('asyncio.create_subprocess_exec') as launch:
+                with self.assertRaisesRegex(RuntimeError, 'retired ucreg_website'):
+                    await live.run_live(SimpleNamespace())
+                registry.assert_not_called()
+                launch.assert_not_called()
+            # The conflicting listener remains owned by its original process.
+            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                pass
+        # Once released, the same port is usable again.
+        with socket.socket() as retry:
+            retry.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            retry.bind(('127.0.0.1', port))
+
+    async def test_hugo_proxy_browser_session_and_live_reload(self):
+        from aiohttp import web
+        import sys
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            from live import LiveAPI
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Registry.initialize(Path(directory)/'test.sqlite3', 'admin@example.test', 'local admin password')
+            async def hugo(request):
+                self.assertNotIn('Cookie', request.headers)
+                if request.path == '/livereload':
+                    self.assertEqual(request.headers.get('Origin'), 'http://' + request.host)
+                    ws = web.WebSocketResponse(protocols=('livereload-test',))
+                    await ws.prepare(request)
+                    async for msg in ws:
+                        await ws.send_str(msg.data)
+                    return ws
+                return web.Response(text='<html>Hugo live</html>', content_type='text/html')
+            async def runtime(request):
+                self.assertNotIn('Cookie', request.headers)
+                return web.json_response({'ok': True, 'resource': request.query.get('resource')})
+            upstream = web.Application()
+            upstream.router.add_get('/{path:.*}', hugo)
+            runtime_app = web.Application()
+            runtime_app.router.add_get('/api', runtime)
+            async with TestServer(upstream) as hugo_server, TestServer(runtime_app) as runtime_server:
+                gateway = LiveAPI(registry, hugo_origin=str(hugo_server.make_url('/')).rstrip('/'),
+                                  runtime_origin=str(runtime_server.make_url('/')).rstrip('/'))
+                async with TestClient(TestServer(gateway.app()), cookie_jar=CookieJar(unsafe=True)) as client:
+                    page = await client.get('/')
+                    self.assertIn('Hugo live', await page.text())
+                    self.assertEqual(page.headers['Cache-Control'], 'no-store')
+                    self.assertEqual(page.headers['X-Cinter-WebApp-Revision'], 'Identifire-Preprocess-Fix-01')
+                    old_origin = await client.get('/?test=1', headers={'Host':'localhost:20350'}, allow_redirects=False)
+                    self.assertEqual(old_origin.status, 307)
+                    self.assertEqual(old_origin.headers['Location'], 'http://localhost:20380/?test=1')
+                    self.assertEqual((await client.get('/api/me.php', headers={'Host':'localhost:20350'})).status, 401)
+                    info = await (await client.get('/api/live/status')).json()
+                    self.assertEqual(info['revision'], 'Identifire-Preprocess-Fix-01')
+                    self.assertFalse(info['code'])
+                    self.assertFalse(info['identifire_templates']['SOURCE-Timestamp'])
+                    gateway.builds = Path(directory).resolve() / 'Builds'
+                    template = gateway.builds / 'Templates/Output/SOURCE-Timestamp.jpg'
+                    template.parent.mkdir(parents=True)
+                    template.write_bytes(b'fixture owner Card')
+                    response = await client.get('/api/live/identifire-template?name=SOURCE-Timestamp')
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(await response.read(), template.read_bytes())
+                    self.assertEqual((await client.get('/api/live/identifire-template?name=UCREG-MAGIC')).status, 503)
+                    self.assertEqual((await client.get('/api/live/identifire-template?name=private')).status, 404)
+                    for name in ('SOURCE-Timestamp','UCREG-MAGIC','UCREG-POKEMON','UCREG-YUGIOH'):
+                        response = await client.get('/identifire/renderers/'+name+'.js')
+                        self.assertEqual(response.status, 200)
+                        self.assertIn('RegisterCinterForgePlugin', await response.text())
+                    self.assertEqual((await client.get('/identifire/renderers/private.js')).status, 404)
+
+                    self.assertEqual((await client.get('/api/me.php')).status, 401)
+                    logged = await client.post('/api/login.php', json={'email':'admin@example.test', 'password':'local admin password'})
+                    csrf = (await logged.json())['csrf_token']
+                    self.assertEqual(logged.status, 200)
+                    me = await (await client.get('/api/me.php')).json()
+                    self.assertEqual(me['role'], 'admin')
+                    self.assertEqual(len(me['cinterforge_id']), 6)
+                    self.assertIn('Hugo live', await (await client.get('/')).text())
+                    result = await (await client.get('/api?resource=initialize')).json()
+                    self.assertEqual(result['resource'], 'initialize')
+                    self.assertEqual((await client.get('/api/v1/unknown')).status, 404)
+                    self.assertEqual((await client.post('/api/login.php', headers={'Origin':'http://evil.invalid'}, json={})).status, 403)
+                    async with client.ws_connect('/livereload', protocols=('livereload-test',), headers={'Origin':str(client.make_url('/')).rstrip('/')}) as ws:
+                        self.assertEqual(ws.protocol, 'livereload-test')
+                        await ws.send_str('hello')
+                        self.assertEqual((await ws.receive()).data, 'hello')
+                    response = await client.post('/api/manage_users.php', headers={'X-CSRF-Token':csrf}, json={
+                        'action':'create','email':'member@example.test','password':'test member password','role':'member'})
+                    self.assertEqual(response.status, 200, await response.text())
+                    member_id = (await response.json())['id']
+                    response = await client.post('/api/v1/admin/licenses', headers={'X-CSRF-Token':csrf}, json={
+                        'action':'grant','id':member_id,'sku':'developer','reason':'Local beta'})
+                    self.assertEqual(response.status,200,await response.text())
+                    self.assertEqual((await response.json())['entitlements'],['code','publisher'])
+                    response = await client.post('/api/logout.php', headers={'X-CSRF-Token':csrf}, json={})
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual((await client.get('/api/me.php')).status, 401)
+
+    async def test_live_browser_component_mounts(self):
+        import sys
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            from live import LiveAPI
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = Registry.initialize(root/'test.sqlite3', 'admin@example.test', 'local admin password')
+            staged = root/'Browser'
+            files = {
+                '/codeoss/out/vs/code/browser/workbench/workbench.html':root/'InteractiveFiction/CodeOSS/Web/out/vs/code/browser/workbench/workbench.html',
+                '/blockbench/index.html':root/'InteractiveFiction/Blockbench/Web/index.html',
+                '/terrain-atelier/index.html':staged/'terrain-atelier/index.html',
+                '/codeoss/if/games.json':staged/'codeoss/if/games.json',
+                '/cinter/dialogue/rivescript.min.js':staged/'cinter/dialogue/rivescript.min.js',
+            }
+            for path in files.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'component fixture')
+            async with TestClient(TestServer(LiveAPI(registry, builds=root, browser_assets=staged).app())) as client:
+                for url in files:
+                    for prefix in ('', '/websites/dev'):
+                        response = await client.get(prefix+url)
+                        self.assertEqual(response.status,200,url)
+                        self.assertEqual(await response.read(),b'component fixture')
+                response = await client.get('/codeoss/if/games.json', headers={'Range':'bytes=0-8'})
+                self.assertEqual(response.status,206)
+                self.assertEqual(await response.read(),b'component')
+                self.assertEqual((await client.get('/codeoss/.hidden')).status,404)
+                self.assertEqual((await client.get('/blockbench/missing.js')).status,404)
+                files['/codeoss/out/vs/code/browser/workbench/workbench.html'].unlink()
+                missing = await client.get('/codeoss/out/vs/code/browser/workbench/workbench.html')
+                self.assertEqual(missing.status,503)
+                self.assertIn('Code-OSS owner build incomplete', (await missing.json())['error'])
+
+    async def test_live_registry_archive_and_converter_owner(self):
+        import asyncio
+        import sys
+        import zipfile
+        from aiohttp import web
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            import live
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = Registry.initialize(root/'test.sqlite3', 'admin@example.test', 'local admin password')
+            archive = root/'Registry/Output/Upload/Cards.zip'
+            archive.parent.mkdir(parents=True)
+            with zipfile.ZipFile(archive, 'w') as z:
+                z.writestr('Cards/WIZCST/Cards.csv', 'test registry fixture')
+            payload = archive.read_bytes()
+            assets = root/'Native'/'Assets'
+            folder = assets/'Animated/Mixamo/CINTERASST-fixture'
+            folder.mkdir(parents=True)
+            (assets/'fixture.png').write_bytes(b'0123456789')
+            (folder/'fixture.glb').write_bytes(b'fixture glb')
+            (folder/'manifest.json').write_text(json.dumps({'uci':'CINTERASST-fixture','versions':[{'file':'fixture.glb'}]}))
+            grant = secrets.token_urlsafe(36)
+            frontend = live.CONVERTER/'web'
+            # Exercise the actual sibling owner's HTTP service, not a fake API.
+            process = await asyncio.create_subprocess_exec(sys.executable, '-B', '-u',
+                str(live.CONVERTER/'ConverterLocalServer.py'), '--frontend', str(frontend),
+                '--builds', str(root), '--assets-root', str(assets), '--port', '0', '--owner-stdin',
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL)
+            try:
+                process.stdin.write((grant+'\n').encode())
+                await process.stdin.drain()
+                ready = json.loads(await asyncio.wait_for(process.stdout.readline(), 10))
+                gateway = live.LiveAPI(registry, builds=root, converter_frontend=frontend,
+                    converter_grant=grant, converter_origin=ready['converter_url'].rstrip('/'))
+                async with TestClient(TestServer(gateway.app())) as client:
+                    result = await client.get('/api/universe/public-registry')
+                    self.assertEqual(result.status, 200)
+                    self.assertEqual(await result.read(), payload)
+                    for url in ('/creative-suite/media-encoder/MediaEncoder/index.html?embedded=1',
+                                '/creative-suite/media-encoder/MediaEncoder/app.js',
+                                '/websites/dev/creative-suite/media-encoder/DataSources/index.html',
+                                '/Blockify/', '/formats.html'):
+                        result = await client.get(url)
+                        self.assertEqual(result.status, 200, url)
+                        self.assertGreater(len(await result.read()), 100)
+                    result = await client.get('/creative-suite/media-encoder/api/health')
+                    self.assertEqual(result.status, 200, await result.text())
+                    self.assertEqual((await result.json())['schema'], 'cinterforge.cfconverter.api.v1')
+                    result = await client.post('/creative-suite/media-encoder/api/unknown',
+                        headers={'Origin': str(client.make_url('/')).rstrip('/')}, json={})
+                    self.assertEqual(result.status, 404, await result.text())
+                    result = await client.post('/creative-suite/media-encoder/api/unknown', json={})
+                    self.assertEqual(result.status, 403)
+                    result = await client.get('/creative-suite/media-encoder/api/health', headers={'Sec-Fetch-Site':'cross-site'})
+                    self.assertEqual(result.status, 403)
+                    result = await client.get('/assets-library/SVG/Assets/VoxelGallery.html')
+                    self.assertEqual(result.status, 200, await result.text())
+                    gallery = await result.text()
+                    self.assertIn('CinterForge Asset Gallery · 1 assets', gallery)
+                    self.assertIn('Animated/Mixamo/CINTERASST-fixture/fixture.glb', gallery)
+                    result = await client.get('/assets-library/SVG/Assets/fixture.png', headers={'Range':'bytes=2-5'})
+                    self.assertEqual(result.status,206)
+                    self.assertEqual(await result.read(),b'2345')
+                    result = await client.get('/creative-suite/media-encoder/.DS_Store')
+                    self.assertEqual(result.status,404)
+                    result = await client.get('/creative-suite/media-encoder/ConverterAPI.py')
+                    self.assertEqual(result.status,404)
+                    archive.unlink()
+                    async def published(request):
+                        self.assertNotIn('Cookie', request.headers)
+                        self.assertNotIn('Authorization', request.headers)
+                        return web.Response(body=payload, content_type='application/zip')
+                    upstream = web.Application()
+                    upstream.router.add_get('/Cards.zip', published)
+                    async with TestServer(upstream) as remote:
+                        with patch.object(live, 'PUBLIC_REGISTRY_URL', str(remote.make_url('/Cards.zip'))):
+                            result = await client.get('/api/universe/public-registry')
+                            self.assertEqual(result.status,200)
+                            self.assertEqual(await result.read(),payload)
+            finally:
+                process.stdin.close()
+                try:
+                    await asyncio.wait_for(process.wait(), 5)
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.wait()

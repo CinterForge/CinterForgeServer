@@ -57,6 +57,35 @@ def credential_hash(token: str) -> str:
     return hashlib.sha256(token.encode('ascii')).hexdigest()
 
 
+# Commercial SKU expansion matches the existing WebApp Store and native test
+# entitlement contract. Historical capability names remain accepted for paid
+# orders only; administrators grant canonical products.
+CAPABILITIES = frozenset({'code', 'publisher', 'voxel', 'media', 'identifire', 'vault'})
+LICENSE_PRODUCTS = {sku: frozenset({sku}) for sku in CAPABILITIES}
+LICENSE_PRODUCTS.update({
+    'developer': frozenset({'code', 'publisher'}),
+    'designer': frozenset({'voxel', 'media'}),
+    'collectors': frozenset({'identifire', 'vault'}),
+    'studio': CAPABILITIES,
+})
+LEGACY_LICENSE_SKUS = {'code-editor': 'code', 'converter': 'media'}
+GRANT_SCHEMA = """
+CREATE TABLE license_grants (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    sku TEXT NOT NULL,
+    granted_by TEXT NOT NULL REFERENCES accounts(id),
+    granted_at INTEGER NOT NULL,
+    grant_reason TEXT NOT NULL,
+    revoked_by TEXT REFERENCES accounts(id),
+    revoked_at INTEGER,
+    revoke_reason TEXT,
+    CHECK ((revoked_at IS NULL AND revoked_by IS NULL AND revoke_reason IS NULL) OR
+           (revoked_at IS NOT NULL AND revoked_by IS NOT NULL AND revoke_reason IS NOT NULL))
+);
+CREATE UNIQUE INDEX license_grants_active ON license_grants(account_id, sku) WHERE revoked_at IS NULL;
+"""
+
 SCHEMA = """
 CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE accounts (
@@ -103,22 +132,12 @@ class Accounts:
         if not self.path.is_file():
             raise RuntimeError(f'Account database not initialized: {self.path}')
         with self.transaction() as db:
-            version = db.execute("SELECT value FROM settings WHERE name='schema_version'").fetchone()
-            if not version or version[0] != '1':
-                raise RuntimeError('Unsupported hosted account schema version.')
+            self.migrate_license_schema(db)
 
     @classmethod
     def initialize(cls, path: Path, reserved_codes: list[str], max_codes: int) -> Accounts:
         """Explicit one-time initialization from an operator-audited inventory."""
-        if type(max_codes) is not int or max_codes < 2:
-            raise ValueError('max_codes must include default and at least one custom code.')
-        if not isinstance(reserved_codes, list) or any(
-            not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{6}', code)
-            for code in reserved_codes
-        ):
-            raise ValueError('Reserved inventory must contain exact six-character legacy codes.')
-        if not BUILT_IN_PUBLISHERS.issubset({code.upper() for code in reserved_codes}):
-            raise ValueError('Reservation inventory must include WIZCST, POKEMN and KONAMI.')
+        cls.validate_inventory(reserved_codes, max_codes)
         path = Path(path).resolve()
         if path.exists():
             raise FileExistsError(path)
@@ -128,14 +147,9 @@ class Accounts:
         os.close(fd)
         db = sqlite3.connect(path)
         try:
-            db.executescript('BEGIN IMMEDIATE;\n' + SCHEMA)
-            db.executemany('INSERT INTO settings VALUES (?, ?)', [
-                ('schema_version', '1'), ('max_codes', str(max_codes)),
-            ])
-            db.executemany(
-                'INSERT INTO publisher_codes(code, display_name, created) VALUES (?, ?, ?)',
-                [(code, '', int(time.time())) for code in sorted({c.upper() for c in reserved_codes})],
-            )
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('BEGIN IMMEDIATE')
+            cls.install_schema(db, reserved_codes, max_codes)
             db.commit()
         except BaseException:
             db.rollback()
@@ -145,6 +159,112 @@ class Accounts:
         finally:
             db.close()
         return cls(path)
+
+    @staticmethod
+    def validate_inventory(reserved_codes, max_codes):
+        if type(max_codes) is not int or max_codes < 2:
+            raise ValueError('max_codes must include default and at least one custom code.')
+        if not isinstance(reserved_codes, list) or any(
+            not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{6}', code)
+            for code in reserved_codes
+        ):
+            raise ValueError('Reserved inventory must contain exact six-character legacy codes.')
+        if not BUILT_IN_PUBLISHERS.issubset({code.upper() for code in reserved_codes}):
+            raise ValueError('Reservation inventory must include WIZCST, POKEMN and KONAMI.')
+
+    @classmethod
+    def install_schema(cls, db, reserved_codes, max_codes):
+        """Install the account tables inside the caller's write transaction.
+
+        Do not use executescript here: sqlite3 implicitly commits the caller's
+        transaction before executing a script. All schema statements are static.
+        """
+        if not db.in_transaction:
+            raise RuntimeError('Account schema installation requires a transaction.')
+        cls.validate_inventory(reserved_codes, max_codes)
+        for statement in SCHEMA.split(';'):
+            if statement.strip():
+                db.execute(statement)
+        db.executemany('INSERT INTO settings VALUES (?, ?)', [
+            ('schema_version', '1'), ('max_codes', str(max_codes)),
+        ])
+        cls.reserve_legacy_codes(db, reserved_codes)
+        cls.migrate_license_schema(db)
+
+    @staticmethod
+    def migrate_license_schema(db):
+        if not db.in_transaction:
+            raise RuntimeError('License migration requires a transaction.')
+        version = db.execute("SELECT value FROM settings WHERE name='schema_version'").fetchone()
+        if version and version[0] == '2':
+            return
+        if not version or version[0] != '1':
+            raise RuntimeError('Unsupported hosted account schema version.')
+        for statement in GRANT_SCHEMA.split(';'):
+            if statement.strip():
+                db.execute(statement)
+        db.execute("UPDATE settings SET value='2' WHERE name='schema_version'")
+
+    @staticmethod
+    def license_snapshot(db, account):
+        if not db.execute('SELECT 1 FROM accounts WHERE id=?', (account,)).fetchone():
+            raise AccountError('Account not found.', 404)
+        manual = {r[0] for r in db.execute(
+            'SELECT sku FROM license_grants WHERE account_id=? AND revoked_at IS NULL', (account,))}
+        paid = {LEGACY_LICENSE_SKUS.get(r[0], r[0]) for r in db.execute(
+            "SELECT sku FROM orders WHERE account_id=? AND kind='license' AND status='paid'", (account,))}
+        grants = manual | paid
+        effective = set().union(*(LICENSE_PRODUCTS.get(sku, frozenset()) for sku in grants))
+        owned = set(grants) | effective
+        if 'studio' in grants:
+            owned.update(('developer', 'designer', 'collectors'))
+        return {'granted_skus': sorted(grants), 'manual_skus': sorted(manual),
+                'paid_skus': sorted(paid), 'owned_skus': sorted(owned),
+                'entitlements': sorted(effective)}
+
+    @classmethod
+    def require_entitlement(cls, db, account, capability):
+        if capability not in CAPABILITIES:
+            raise ValueError('Unknown protected capability: ' + str(capability))
+        if capability not in cls.license_snapshot(db, account)['entitlements']:
+            raise AccountError('Entitlement required: ' + capability, 403)
+
+    @classmethod
+    def change_manual_grant(cls, db, account, actor, sku, action, reason):
+        # Caller resolves authenticated administrator and subject inside this
+        # same transaction. No API allows a caller to assert its own actor.
+        if not db.in_transaction:
+            raise RuntimeError('License changes require a transaction.')
+        if not isinstance(sku, str) or sku not in LICENSE_PRODUCTS or action not in ('grant', 'revoke'):
+            raise AccountError('Unknown license product or operation.')
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+            raise AccountError('A grant/revocation reason of 1–500 characters is required.')
+        reason = reason.strip()
+        cls.license_snapshot(db, account)
+        existing = db.execute('SELECT id FROM license_grants WHERE account_id=? AND sku=? AND revoked_at IS NULL',
+                              (account, sku)).fetchone()
+        now = int(time.time())
+        if action == 'grant' and not existing:
+            db.execute('INSERT INTO license_grants(account_id,sku,granted_by,granted_at,grant_reason) VALUES (?,?,?,?,?)',
+                       (account, sku, actor, now, reason))
+            return True
+        if action == 'revoke' and existing:
+            db.execute('UPDATE license_grants SET revoked_by=?,revoked_at=?,revoke_reason=? WHERE id=?',
+                       (actor, now, reason, existing[0]))
+            return True
+        return False
+
+    @staticmethod
+    def reserve_legacy_codes(db, codes):
+        if not db.in_transaction:
+            raise RuntimeError('Code reservation requires a transaction.')
+        if any(not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{6}', code) for code in codes):
+            raise ValueError('Invalid legacy code inventory.')
+        db.executemany(
+            'INSERT INTO publisher_codes(code, display_name, created) VALUES (?, ?, ?) '
+            'ON CONFLICT(code) DO NOTHING',
+            [(code, '', int(time.time())) for code in sorted({c.upper() for c in codes})],
+        )
 
     @contextmanager
     def transaction(self):
@@ -170,21 +290,29 @@ class Accounts:
                 if existing['revoked']:
                     raise AccountError('Account credential revoked.', 401)
                 return self._snapshot(db, existing['account_id'])
-            # Numeric-leading codes are excluded to avoid the legacy Steam
-            # base62 encoding of unsigned 32-bit account numbers.
-            for _ in range(128):
-                code = secrets.choice(string.ascii_uppercase) + ''.join(
-                    secrets.choice(string.ascii_uppercase + string.digits) for _ in range(5)
-                )
-                if not self._code_taken(db, code):
-                    break
-            else:
-                raise RuntimeError('Unable to allocate a unique CinterForge ID.')
-            now = int(time.time())
-            db.execute('INSERT INTO accounts(id, active_code, created) VALUES (?, ?, ?)', (code, code, now))
+            code = self.allocate_account(db)
             db.execute('INSERT INTO credentials(digest, account_id) VALUES (?, ?)', (digest, code))
-            self._insert_code(db, code, code, None)
             return self._snapshot(db, code)
+
+    @classmethod
+    def allocate_account(cls, db):
+        """Internal allocation in an existing write transaction; no credentials issued."""
+        if not db.in_transaction:
+            raise RuntimeError('Account allocation requires a transaction.')
+        # Numeric-leading codes are excluded to avoid the legacy Steam
+        # base62 encoding of unsigned 32-bit account numbers.
+        for _ in range(128):
+            code = secrets.choice(string.ascii_uppercase) + ''.join(
+                secrets.choice(string.ascii_uppercase + string.digits) for _ in range(5)
+            )
+            if not cls._code_taken(db, code):
+                break
+        else:
+            raise RuntimeError('Unable to allocate a unique CinterForge ID.')
+        db.execute('INSERT INTO accounts(id, active_code, created) VALUES (?, ?, ?)',
+                   (code, code, int(time.time())))
+        cls._insert_code(db, code, code, None)
+        return code
 
     def authenticate(self, token: str) -> str:
         with self.transaction() as db:
@@ -330,7 +458,8 @@ class Accounts:
                            (active, name, int(time.time())))
             return self._snapshot(db, account)
 
-    def _snapshot(self, db, account):
+    @staticmethod
+    def _snapshot(db, account):
         row = db.execute('SELECT * FROM accounts WHERE id=?', (account,)).fetchone()
         if not row:
             raise AccountError('Account not found.', 404)
@@ -345,12 +474,11 @@ class Accounts:
             SELECT count(*) FROM orders WHERE account_id=? AND kind='publisher_code' AND status='paid'
             AND NOT EXISTS (SELECT 1 FROM publisher_codes WHERE order_id=orders.id)
         """, (account,)).fetchone()[0]
-        licenses = [r[0] for r in db.execute("SELECT DISTINCT sku FROM orders WHERE account_id=? AND kind='license' AND status='paid' ORDER BY sku", (account,))]
         return {'cinterforge_id': account, 'active_publisher_code': row['active_code'],
                 'registered': bool(providers), 'connected_providers': providers, 'publisher_codes': codes,
                 'free_code_available': not bool(row['free_used']), 'publisher_code_credits': credits,
                 'max_codes': int(db.execute("SELECT value FROM settings WHERE name='max_codes'").fetchone()[0]),
-                'entitlements': licenses}
+                **Accounts.license_snapshot(db, account)}
 
     def order(self, account: str, order_id: str) -> dict:
         with self.transaction() as db:
