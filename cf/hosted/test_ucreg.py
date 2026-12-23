@@ -68,6 +68,170 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def issue_token(self, csrf, scope, **extra):
         return await self.call('manage_tokens',{'action':'create','name':'Integration test','scope':scope,**extra},csrf=csrf)
 
+    async def test_local_federation_discovery_remains_unconfigured(self):
+        response=await self.client.get('/api/v1/auth/providers')
+        self.assertEqual(response.status,200)
+        self.assertEqual((await response.json())['providers'],[])
+        for provider in ('microsoft','steam','apple','google','discord'):
+            response=await self.client.post('/api/v1/auth/start',json={'provider':provider,'mode':'login'})
+            self.assertEqual(response.status,404)
+        await self.login()
+        response=await self.client.get('/api/v1/auth/providers')
+        self.assertEqual((await response.json())['providers'],[])
+
+    async def test_normal_browser_federation_uses_shared_account_without_flags(self):
+        from urllib.parse import parse_qs, urlsplit
+        from unittest.mock import AsyncMock
+        from cf.hosted.federation import Federation, FLOW_COOKIE
+        origin = 'http://localhost:20380'
+        headers = {'Host': 'localhost:20380', 'Origin': origin}
+        # This is the exact normal WebApp gateway class and canonical origin.
+        # An empty developer home and no environment variables must still work.
+        import sys
+        runtime_dir = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp/runtime'
+        sys.path.insert(0, str(runtime_dir))
+        try:
+            import live
+            with patch('cf.hosted.federation.Path.home', return_value=Path(self.directory.name)), \
+                 patch.dict(os.environ, {}, clear=True):
+                gateway = live.LiveAPI(self.registry, origin=origin)
+                app = gateway.app()
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get('/api/v1/auth/providers', headers=headers)
+                self.assertEqual((await response.json())['providers'], ['steam'])
+                self.assertEqual((await client.get('/api/v1/auth/providers')).status, 403)
+                alias = {'Host':'localhost:20350'}
+                self.assertEqual((await client.get('/api/me.php',headers=alias)).status,401)
+                old = await client.get('/',headers=alias,allow_redirects=False)
+                self.assertEqual(old.status,307)
+                self.assertEqual(old.headers['Location'],origin+'/')
+                self.assertEqual((await client.get('/api/v1/auth/providers',headers=alias)).status,403)
+                wrong = {**headers, 'Origin': 'http://other.example'}
+                self.assertEqual((await client.post('/api/v1/auth/start', headers=wrong,
+                    json={'provider':'steam','mode':'login'})).status, 403)
+                response = await client.post('/api/login.php', headers=headers,
+                    json={'email':'admin@example.test','password':'local admin password'})
+                self.assertEqual(response.status, 200, await response.text())
+                self.assertEqual(response.cookies[COOKIE]['samesite'], 'Lax')
+                cookie = COOKIE+'='+response.cookies[COOKIE].value
+                csrf = (await response.json())['csrf_token']
+                signed_in = {**headers,'Cookie':cookie,'X-CSRF-Token':csrf}
+                response = await client.get('/api/me.php', headers=signed_in)
+                account = (await response.json())['cinterforge_id']
+                response = await client.post('/api/v1/auth/start',headers=signed_in,
+                    json={'provider':'steam','mode':'link','current_password':'local admin password'})
+                self.assertEqual(response.status, 200, await response.text())
+                query = parse_qs(urlsplit((await response.json())['url']).query)
+                self.assertEqual(query['openid.realm'], [origin+'/'])
+                callback = query['openid.return_to'][0]
+                self.assertTrue(callback.startswith(origin+'/api/v1/auth/callback/steam?state='))
+                flow = FLOW_COOKIE+'='+response.cookies[FLOW_COOKIE].value
+                cb_headers = {'Host':'localhost:20380','Cookie':cookie+'; '+flow,'Sec-Fetch-Site':'cross-site'}
+                with patch.object(Federation,'steam_subject',new_callable=AsyncMock,return_value='76561198000000000') as verify:
+                    alternate = await client.get(callback[len(origin):],headers={**cb_headers,'Host':'localhost:20350'},allow_redirects=False)
+                    self.assertEqual(alternate.status,403)
+                    result = await client.get(callback[len(origin):],headers=cb_headers,allow_redirects=False)
+                    self.assertEqual(result.status,303,await result.text())
+                    self.assertEqual((await client.get(callback[len(origin):],headers=cb_headers,allow_redirects=False)).status,401)
+                    self.assertEqual(verify.await_count,1)
+                current = await (await client.get('/api/me.php',headers=signed_in)).json()
+                self.assertEqual(current['connected_providers'],['steam'])
+                self.assertEqual(current['cinterforge_id'],account)
+                # The normal live gateway retains existing API/host behavior.
+                self.assertEqual((await client.get('/api/me.php',headers={'Host':'localhost:20350','Cookie':cookie})).status,200)
+        finally:
+            sys.path.remove(str(runtime_dir))
+
+    async def test_federation_upgrades_existing_strict_session_before_cross_site_return(self):
+        from aiohttp import DummyCookieJar
+        from urllib.parse import parse_qs, urlsplit
+        from unittest.mock import AsyncMock
+        from cf.hosted.federation import Federation, FLOW_COOKIE
+        # Existing users can still have the Strict cookie issued before the
+        # normal browser gateway acquired a canonical federation origin.
+        legacy = await self.client.post('/api/login.php', json={
+            'email':'admin@example.test','password':'local admin password'})
+        self.assertEqual(legacy.status, 200)
+        old = legacy.cookies[COOKIE]
+        self.assertEqual(old['samesite'], 'Strict')
+        csrf = (await legacy.json())['csrf_token']
+        cookie = COOKIE+'='+old.value
+        with self.registry.transaction() as db:
+            original = tuple(db.execute('SELECT * FROM sessions WHERE digest=?',(digest(old.value),)).fetchone())
+        origin = 'http://localhost:20380'
+        headers = {'Host':'localhost:20380','Origin':origin,'Cookie':cookie,'X-CSRF-Token':csrf}
+        async with TestClient(TestServer(LocalAPI(self.registry,self.site,origin=origin).app()),
+                              cookie_jar=DummyCookieJar()) as client:
+            async def begin():
+                response = await client.post('/api/v1/auth/start',headers=headers,json={
+                    'provider':'steam','mode':'link','current_password':'local admin password'})
+                self.assertEqual(response.status,200,await response.text())
+                # aiohttp does not enforce SameSite. Model the browser's
+                # cross-site top-level GET explicitly from Set-Cookie policy.
+                effective = response.cookies.get(COOKIE,old)
+                flow = response.cookies[FLOW_COOKIE]
+                callback = parse_qs(urlsplit((await response.json())['url']).query)['openid.return_to'][0]
+                return callback[len(origin):], effective, flow
+            callback, effective, flow = await begin()
+            cb = {'Host':'localhost:20380','Sec-Fetch-Site':'cross-site'}
+            def return_cookie(session_cookie, flow_cookie):
+                return '; '.join(m.key+'='+m.value for m in (session_cookie,flow_cookie)
+                                 if m['samesite'].lower()=='lax')
+            with patch.object(Federation,'steam_subject',new_callable=AsyncMock,return_value='76561198000000000'):
+                result = await client.get(callback,headers={**cb,'Cookie':return_cookie(effective,flow)},allow_redirects=False)
+                self.assertEqual(result.status,303,await result.text())
+                self.assertEqual(result.headers['Location'],'/?account=1')
+                self.assertEqual(effective.value,old.value)
+                self.assertEqual(effective['samesite'],'Lax')
+                self.assertTrue(effective['httponly'])
+                self.assertEqual(effective['path'],'/')
+                self.assertEqual((await client.get(callback,headers={**cb,'Cookie':return_cookie(effective,flow)},allow_redirects=False)).status,401)
+                me = await (await client.get('/api/me.php',headers=headers)).json()
+                self.assertEqual(me['connected_providers'],['steam'])
+                # A valid provider response alone must never substitute for
+                # the original account session, even after a successful link.
+                callback, effective, flow = await begin()
+                denied = await client.get(callback,headers={**cb,'Cookie':flow.key+'='+flow.value},allow_redirects=False)
+                self.assertEqual(denied.status,401)
+                with self.registry.transaction() as db:
+                    self.assertEqual(tuple(db.execute('SELECT * FROM sessions WHERE digest=?',(digest(old.value),)).fetchone()),original)
+                    self.assertEqual(db.execute('SELECT COUNT(*) FROM linked_identities').fetchone()[0],1)
+                callback, effective, flow = await begin()
+                self.assertEqual((await client.post('/api/logout.php',headers=headers,json={})).status,200)
+                revoked = await client.get(callback,headers={**cb,'Cookie':return_cookie(effective,flow)},allow_redirects=False)
+                self.assertEqual(revoked.status,401)
+                # The already linked identity can now sign in independently.
+                response = await client.post('/api/v1/auth/start',headers={'Host':'localhost:20380','Origin':origin},json={'provider':'steam','mode':'login'})
+                self.assertEqual(response.status,200,await response.text())
+                self.assertNotIn(COOKIE,response.cookies)
+                flow = response.cookies[FLOW_COOKIE]
+                callback = parse_qs(urlsplit((await response.json())['url']).query)['openid.return_to'][0][len(origin):]
+                result = await client.get(callback,headers={**cb,'Cookie':flow.key+'='+flow.value},allow_redirects=False)
+                self.assertEqual(result.status,303,await result.text())
+                new_cookie = COOKIE+'='+result.cookies[COOKIE].value
+                signed_in = await (await client.get('/api/me.php',headers={'Host':'localhost:20380','Cookie':new_cookie})).json()
+                self.assertEqual(signed_in['cinterforge_id'],me['cinterforge_id'])
+
+    def test_existing_developer_provider_config_is_automatic_and_optional(self):
+        from cf.hosted.federation import Federation
+        root = Path(self.directory.name)
+        path = root/'cfdev/config.json'; path.parent.mkdir()
+        path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':{
+            'CINTER_AUTH_GOOGLE_CLIENT_ID':'google-client',
+            'CINTER_AUTH_GOOGLE_CLIENT_SECRET':'google-secret',
+            'CINTER_AUTH_DISCORD_CLIENT_ID':'incomplete',
+            'CINTER_AUTH_APPLE_CLIENT_ID':'apple-client',
+            'CINTER_AUTH_APPLE_CLIENT_SECRET':'apple-secret'}}}}))
+        with patch('cf.hosted.federation.Path.home',return_value=root), patch.dict(os.environ,{},clear=True):
+            config = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config
+            self.assertEqual(set(config),{'steam','google'})
+            self.assertEqual(config['google'],('google-client','google-secret'))
+            # No private local config is read for an HTTPS deployment or native adapter.
+            self.assertEqual(Federation(LocalAPI(self.registry,None,origin='https://stage.example.test')).config,{})
+            self.assertEqual(Federation(LocalAPI(self.registry,None)).config,{})
+            path.write_text('{invalid json')
+            self.assertEqual(set(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config),{'steam'})
+
     async def test_login_me_logout_and_reopen(self):
         self.assertEqual((await self.client.get('/api/me.php')).status,401)
         csrf=await self.login()
@@ -85,6 +249,31 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status,303)
         self.assertEqual((await reopened.get('/api/me.php')).status,401)
         self.assertEqual((await self.client.get('/api/me.php')).status,401)
+
+    async def test_shared_session_snapshot_switch_and_grant_refresh(self):
+        csrf = await self.login()
+        admin = await (await self.client.get('/api/me.php')).json()
+        member_id = await self.create_user(csrf)
+        member = await self.open_client()
+        await self.login(member, 'person@example.test', 'local user password')
+        first = await (await member.get('/api/me.php')).json()
+        self.assertNotEqual(first['cinterforge_id'], admin['cinterforge_id'])
+        self.assertEqual(first['owned_skus'], [])
+        for action, expected in [('grant', ['code','publisher']), ('revoke', [])]:
+            response = await self.client.post('/api/v1/admin/licenses', headers={'X-CSRF-Token':csrf},
+                json={'action':action,'id':member_id,'sku':'developer','reason':'Account integration test'})
+            self.assertEqual(response.status, 200, await response.text())
+            current = await (await member.get('/api/me.php')).json()
+            canonical = await (await member.get('/api/v1/accounts/me')).json()
+            self.assertEqual({key:current[key] for key in canonical}, canonical)
+            self.assertEqual(current['entitlements'], expected)
+            self.assertEqual(current['cinterforge_id'], first['cinterforge_id'])
+        await self.login(member)
+        switched = await (await member.get('/api/me.php')).json()
+        self.assertEqual(switched['cinterforge_id'], admin['cinterforge_id'])
+        response = await member.post('/api/logout.php', json={}, headers={'X-CSRF-Token':switched['csrf_token']})
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await member.get('/api/me.php')).status, 401)
 
     async def test_user_creation_and_session_revocation(self):
         csrf=await self.login()
@@ -336,6 +525,151 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/api/login.php',json={})).status,429)
 
 
+class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from unittest.mock import AsyncMock
+        self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.registry=Registry.initialize(self.root/'staging.sqlite3','admin@example.test','local admin password')
+        self.site=self.root/'site'; self.site.mkdir()
+        (self.site/'index.html').write_text('fixture')
+        self.origin='https://stage.example.test'
+        self.headers={'Host':'stage.example.test','Origin':self.origin}
+        self.provider_patch=patch.dict(os.environ,{'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret',
+            'CINTER_AUTH_STEAM_ENABLED':'1','CINTER_AUTH_MICROSOFT_CLIENT_ID':'fixture-ms','CINTER_AUTH_MICROSOFT_CLIENT_SECRET':'fixture-ms-secret',
+            'CINTER_AUTH_DISCORD_CLIENT_ID':'fixture-discord','CINTER_AUTH_DISCORD_CLIENT_SECRET':'fixture-discord-secret',
+            'CINTER_AUTH_APPLE_CLIENT_ID':'fixture-apple','CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-apple-secret'})
+        self.provider_patch.start();self.addCleanup(self.provider_patch.stop)
+        self.client=TestClient(TestServer(LocalAPI(self.registry,self.site,origin=self.origin).app()))
+        await self.client.start_server(); self.addAsyncCleanup(self.client.close)
+        self.session_cookie=''; self.csrf=''
+
+    async def request(self,method,path,body=None,*,cookie=None,origin=True,**headers):
+        h={'Host':'stage.example.test',**headers}
+        if origin: h['Origin']=self.origin
+        if cookie is None: cookie=self.session_cookie
+        if cookie: h['Cookie']=cookie
+        return await self.client.request(method,path,headers=h,json=body,allow_redirects=False)
+
+    async def login(self,email='admin@example.test',password='local admin password'):
+        response=await self.request('POST','/api/login.php',{'email':email,'password':password},cookie='')
+        self.assertEqual(response.status,200,await response.text())
+        self.assertTrue(response.cookies[COOKIE]['secure']); self.assertTrue(response.cookies[COOKIE]['httponly'])
+        self.assertEqual(response.cookies[COOKIE]['samesite'],'Lax')
+        self.assertEqual(response.headers['Cache-Control'],'no-store')
+        self.session_cookie=COOKIE+'='+response.cookies[COOKIE].value
+        self.csrf=(await response.json())['csrf_token']
+        return await (await self.request('GET','/api/me.php')).json()
+
+    async def start(self,mode,provider='google',password='local admin password'):
+        from urllib.parse import urlsplit,parse_qs
+        from cf.hosted.federation import FLOW_COOKIE
+        response=await self.request('POST','/api/v1/auth/start',{'provider':provider,'mode':mode,'current_password':password},**{'X-CSRF-Token':self.csrf})
+        self.assertEqual(response.status,200,await response.text())
+        url=(await response.json())['url']; query=parse_qs(urlsplit(url).query)
+        self.assertNotIn('fixture-secret',url)
+        self.assertTrue(response.cookies[FLOW_COOKIE]['secure'])
+        if mode == 'link':
+            self.assertEqual(response.cookies[COOKIE].value,self.session_cookie.split('=',1)[1])
+            self.assertTrue(response.cookies[COOKIE]['secure'])
+            self.assertTrue(response.cookies[COOKIE]['httponly'])
+            self.assertEqual(response.cookies[COOKIE]['samesite'],'Lax')
+        else:
+            self.assertNotIn(COOKIE,response.cookies)
+        flow=FLOW_COOKIE+'='+response.cookies[FLOW_COOKIE].value
+        if provider=='steam': state=parse_qs(urlsplit(query['openid.return_to'][0]).query)['state'][0]
+        else: state=query['state'][0]
+        return state,flow,query
+
+    async def test_secure_origin_and_password_change(self):
+        from cf.hosted.federation import PROVIDERS
+        self.assertEqual((await self.client.get('/api/me.php')).status,403)
+        self.assertEqual((await self.request('POST','/api/login.php',{'email':'admin@example.test','password':'local admin password'},origin=False)).status,403)
+        response=await self.request('GET','/api/v1/auth/providers')
+        self.assertEqual(set((await response.json())['providers']),set(PROVIDERS))
+        me=await self.login(); old=self.session_cookie
+        self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'wrong','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,401)
+        self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'})).status,403)
+        self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,200)
+        self.assertEqual((await self.request('GET','/api/me.php',cookie=old)).status,401)
+        self.assertEqual((await self.login(password='new secure password'))['cinterforge_id'],me['cinterforge_id'])
+
+    async def test_link_login_conflicts_state_and_replay(self):
+        from cf.hosted.federation import Federation
+        from unittest.mock import AsyncMock
+        me=await self.login()
+        # Linking must use current password AND valid CSRF; anonymous login
+        # cannot replace an already authenticated account.
+        for body,csrf,expected in [({'provider':'google','mode':'link','current_password':'wrong'},self.csrf,401),
+             ({'provider':'google','mode':'link','current_password':'local admin password'},'',403),
+             ({'provider':'google','mode':'login'},self.csrf,409)]:
+            self.assertEqual((await self.request('POST','/api/v1/auth/start',body,**{'X-CSRF-Token':csrf})).status,expected)
+        state,flow,query=await self.start('link')
+        self.assertEqual(query['code_challenge_method'],['S256'])
+        callback='/api/v1/auth/callback/google?code=provider-proof&state='+state
+        cookie=self.session_cookie+'; '+flow
+        with patch.object(Federation,'verified_subject',new_callable=AsyncMock,return_value='verified-user') as verify:
+            self.assertEqual((await self.request('GET',callback,cookie=self.session_cookie,origin=False)).status,401)
+            self.assertEqual((await self.request('GET',callback.replace('/google?','/discord?'),cookie=cookie,origin=False)).status,401)
+            self.assertEqual((await self.request('GET',callback,cookie=cookie,origin=False,**{'Sec-Fetch-Site':'cross-site'})).status,303)
+            self.assertEqual((await self.request('GET',callback,cookie=cookie,origin=False)).status,401)
+            self.assertEqual(verify.await_count,1)
+            self.assertEqual((await (await self.request('GET','/api/me.php')).json())['connected_providers'],['google'])
+            # Create a different account and attempt to attach the same subject.
+            new=await self.request('POST','/api/manage_users.php',{'action':'create','email':'second@example.test','password':'second user password','role':'member','is_active':1},**{'X-CSRF-Token':self.csrf})
+            self.assertEqual(new.status,200,await new.text())
+            second=await self.login('second@example.test','second user password')
+            state,flow,_=await self.start('link',password='second user password')
+            cb='/api/v1/auth/callback/google?code=proof&state='+state
+            self.assertEqual((await self.request('GET',cb,cookie=self.session_cookie+'; '+flow,origin=False)).status,409)
+            # Logout, then use linked identity from the other client session.
+            self.assertEqual((await self.request('POST','/api/logout.php',{},**{'X-CSRF-Token':self.csrf})).status,200)
+            self.session_cookie='';self.csrf=''
+            state,flow,_=await self.start('login')
+            cb='/api/v1/auth/callback/google?code=proof&state='+state
+            result=await self.request('GET',cb,cookie=flow,origin=False)
+            self.assertEqual(result.status,303,await result.text())
+            self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+            linked=await (await self.request('GET','/api/me.php')).json()
+            self.assertEqual(linked['cinterforge_id'],me['cinterforge_id'])
+            self.assertNotEqual(linked['cinterforge_id'],second['cinterforge_id'])
+
+    async def test_admin_recovery_preserves_ownership_and_revokes_access(self):
+        await self.login(); admin_cookie=self.session_cookie; admin_csrf=self.csrf
+        result=await self.request('POST','/api/manage_users.php',{'action':'create','email':'recover@example.test','password':'original password','role':'member','is_active':1},**{'X-CSRF-Token':admin_csrf})
+        self.assertEqual(result.status,200,await result.text())
+        member=await self.login('recover@example.test','original password')
+        member_cookie=self.session_cookie; member_csrf=self.csrf
+        with self.registry.transaction() as db:
+            uid=db.execute('SELECT id FROM users WHERE email=?',('recover@example.test',)).fetchone()[0]
+            account=member['cinterforge_id']
+            db.execute('INSERT INTO linked_identities VALUES (?,?,?)',('google','recovery-fixture',account))
+        grant=await self.request('POST','/api/v1/admin/licenses',{'action':'grant','id':uid,'sku':'code','reason':'fixture'},cookie=admin_cookie,**{'X-CSRF-Token':admin_csrf})
+        self.assertEqual(grant.status,200,await grant.text())
+        data={'id':uid,'reason':'verified claimant','current_password':'local admin password','new_password':'recovered password'}
+        self.assertEqual((await self.request('POST','/api/v1/admin/recovery',data,**{'X-CSRF-Token':member_csrf})).status,403)
+        result=await self.request('POST','/api/v1/admin/recovery',data,cookie=admin_cookie,**{'X-CSRF-Token':admin_csrf})
+        self.assertEqual(result.status,200,await result.text())
+        self.assertEqual((await result.json())['identities_revoked'],1)
+        self.assertEqual((await self.request('GET','/api/me.php',cookie=member_cookie)).status,401)
+        recovered=await self.login('recover@example.test','recovered password')
+        self.assertEqual(recovered['cinterforge_id'],account)
+        self.assertIn('code',recovered['entitlements'])
+        self.assertEqual(recovered['connected_providers'],[])
+        with self.registry.transaction() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM account_recoveries').fetchone()[0],1)
+
+    async def test_unlinked_provider_cannot_create_account(self):
+        from cf.hosted.federation import Federation
+        from unittest.mock import AsyncMock
+        state,flow,_=await self.start('login')
+        with patch.object(Federation,'verified_subject',new_callable=AsyncMock,return_value='unlinked'):
+            result=await self.request('GET','/api/v1/auth/callback/google?code=proof&state='+state,cookie=flow,origin=False)
+            self.assertEqual(result.status,403)
+        with self.registry.transaction() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+
+
 class UCRegStorageTests(unittest.TestCase):
     def test_canonical_local_port(self):
         root=Path(__file__).resolve().parents[3]
@@ -345,6 +679,30 @@ class UCRegStorageTests(unittest.TestCase):
         self.assertEqual(lifecycle['WEBAPP_PORT'],20380)
         self.assertEqual(lifecycle['HUGO_PORT'],20381)
         self.assertNotEqual(PORT,20340)
+
+    def test_managed_hosted_dependency_repair(self):
+        import subprocess
+        from unittest.mock import Mock
+        root = Path(__file__).resolve().parents[3]
+        lifecycle = runpy.run_path(str(root/'CinterForgeWebApp/Cinter'))
+        require = lifecycle['require_environment']
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory)/'python'
+            python.touch()
+            for code in (0, 1):
+                with self.subTest(probe_returncode=code):
+                    execute = Mock()
+                    with patch.dict(require.__globals__, {'PYTHON': python, 'execute': execute}), \
+                            patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], code)) as probe:
+                        require()
+                    self.assertEqual(probe.call_count, 1)
+                    if code == 0:
+                        execute.assert_not_called()
+                    else:
+                        self.assertEqual(execute.call_count, 3)
+                        self.assertEqual(execute.call_args_list[0].args[1:4], ('-m', 'pip', 'install'))
+                        self.assertEqual(execute.call_args_list[1].args[1:], ('-m', 'pip', 'check'))
+                        self.assertEqual(execute.call_args_list[2].args[0], str(python))
 
     def test_existing_database_migrates_without_replacing_records(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -445,6 +803,85 @@ class UCRegStorageTests(unittest.TestCase):
         for prefix in ('','bcrypt:','passlib:'):
             self.assertTrue(verify_password(password,prefix+hashed))
             self.assertFalse(verify_password('wrong',prefix+hashed))
+
+    def test_prepare_local_creates_private_credentials_once_and_preserves_identity(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'Data' / 'ucreg.sqlite3'
+            registry = Registry.prepare_local(path)
+            receipt = path.parent / 'local-admin.json'
+            credentials = json.loads(receipt.read_text())
+            self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with registry.transaction() as db:
+                user = db.execute('SELECT * FROM users').fetchone()
+                self.assertEqual(user['email'], credentials['email'])
+                self.assertTrue(verify_password(credentials['password'], user['password_hash']))
+                identity = db.execute('SELECT account_id FROM ucreg_account_links').fetchone()[0]
+            original = receipt.read_bytes()
+            registry = Registry.prepare_local(path)
+            self.assertEqual(receipt.read_bytes(), original)
+            with registry.transaction() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM users').fetchone()[0], 1)
+                self.assertEqual(db.execute('SELECT account_id FROM ucreg_account_links').fetchone()[0], identity)
+            receipt.unlink()
+            Registry.prepare_local(path)
+            self.assertFalse(receipt.exists())
+
+    def test_prepare_existing_database_never_creates_bootstrap_admin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'db.sqlite3'
+            Registry.initialize(path, 'existing@example.test', 'local admin password')
+            registry = Registry.prepare_local(path)
+            self.assertFalse((path.parent / 'local-admin.json').exists())
+            with registry.transaction() as db:
+                self.assertEqual([r[0] for r in db.execute('SELECT email FROM users')], ['existing@example.test'])
+
+    def test_local_launcher_requires_local_target_and_prepares_both_modes(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[3]
+        launcher = root / 'CinterForgeWebApp/Cinter'
+        result = subprocess.run([sys.executable, str(launcher), 'run', 'staging'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        lifecycle = runpy.run_path(str(launcher))
+        self.assertEqual(lifecycle['LOCAL_ORIGIN'], 'http://localhost:20380')
+        from unittest.mock import Mock
+        prepare = Mock()
+        execute = Mock()
+        run = lifecycle['run']
+        with patch.dict(run.__globals__, {'prepare_local': prepare, 'execute': execute,
+                 'hugo_tool': lambda: 'hugo', 'LIVE': Path(tempfile.gettempdir())}):
+            run(True)
+        prepare.assert_called_once()
+        self.assertIn('--account-policy', execute.call_args.args)
+        self.assertIn(lifecycle['DATABASE'], execute.call_args.args)
+        restricted = lifecycle['run_restricted']
+        execute.reset_mock()
+        build = Mock()
+        with patch.dict(restricted.__globals__, {'build_restricted': build, 'execute': execute}):
+            restricted()
+        build.assert_called_once()
+        self.assertIn('--restricted', execute.call_args.args)
+        self.assertIn(lifecycle['DATABASE'], execute.call_args.args)
+        self.assertIn(lifecycle['LOCAL_ORIGIN'], execute.call_args.args)
+
+    def test_terminal_run_local_delegates_to_shared_owner(self):
+        import sys
+        from unittest.mock import Mock
+        root = Path(__file__).resolve().parents[3]
+        terminal = root / 'CinterForgeTerminal'
+        sys.path.insert(0, str(terminal))
+        try:
+            from host.lifecycle import development
+            from webapp.runtime import CinterForgePaths
+            execute = Mock()
+            with patch.object(development, 'managed_build_environment', return_value=(Path('/managed/python'), {'PATH':'/managed'})), \
+                 patch.object(development, 'run', execute), \
+                 patch.object(CinterForgePaths, 'application_root', return_value=Path('/managed/root')):
+                self.assertEqual(development.command(terminal, root/'Builds', ['run','local','--account-policy']), 0)
+            execute.assert_called_once_with(root/'CinterForgeWebApp', Path('/managed/python'), '-B', root/'CinterForgeWebApp/Cinter', 'run','local','--account-policy', env={'PATH':'/managed'})
+        finally:
+            sys.path.remove(str(terminal))
 
     def test_initialization_never_overwrites(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -687,6 +1124,58 @@ vm.runInThisContext(fs.readFileSync('static/Code/Workspaces/Universe/Universe.js
         result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-6000:])
 
+    def test_shared_browser_account_lifecycle(self):
+        import shutil
+        import subprocess
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        script = r"""
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const source=fs.readFileSync('static/Code/CinterForge.js','utf8');
+const start=source.indexOf('Cinter.Accounts = {');
+const end=source.indexOf('/*\n * Public site capability adapter.',start);
+const Cinter={}, window=new EventTarget();
+let events=0; window.addEventListener('cinterforge-account-changed',()=>events++);
+let current=null, next=null;
+const profile=(id,rights=[])=>({cinterforge_id:id,csrf_token:'csrf-'+id,owned_skus:rights,entitlements:rights});
+const response=(status,data)=>({status,ok:status===200,json:async()=>data});
+const fetch=async(path,options)=>{
+ assert.equal(options.cache,'no-store'); assert.equal(options.credentials,'same-origin');
+ if(path==='/api/me.php') {
+   if(next){const promise=next;next=null;return promise;}
+   return current?response(200,current):response(401,{error:'Not logged in'});
+ }
+ if(path==='/api/login.php'){current=profile('NEW123');return response(200,{});}
+ if(path==='/api/logout.php'){assert.equal(options.headers['X-CSRF-Token'],current.csrf_token);current=null;return response(200,{});}
+ throw Error(path);
+};
+vm.runInNewContext(source.slice(start,end),{Cinter,window,fetch,Event,Error,Promise,JSON,Array});
+(async()=>{
+ const a=Cinter.Accounts;
+ await a.refresh();assert.equal(a.state.status,'anonymous');
+ current=profile('OLD123',['code']);await a.refresh();assert.equal(a.state.account.cinterforge_id,'OLD123');
+ const oldEvents=events;await a.refresh();assert.equal(events,oldEvents);
+ let resolve;next=new Promise(r=>resolve=r);const old=a.refresh();
+ await a.login('new@example.test','fixture');assert.equal(a.state.account.cinterforge_id,'NEW123');
+ resolve(response(200,profile('OLD123',['code'])));await old;
+ assert.equal(a.state.account.cinterforge_id,'NEW123');assert.equal(a.state.account.owned_skus.length,0);
+ current=profile('NEW123',['publisher']);await a.refresh();assert.equal(a.state.account.owned_skus[0],'publisher');
+ next=Promise.reject(new Error('network unavailable'));await a.refresh();assert.equal(a.state.status,'offline');assert.equal(a.state.account,null);
+ await a.refresh();assert.equal(a.state.status,'authenticated');
+ current=null;await a.refresh();assert.equal(a.state.status,'expired');assert.equal(a.state.account,null);
+ await a.login('new@example.test','fixture');
+ next=new Promise(r=>resolve=r);const oldLogout=a.refresh();await a.logout();
+ resolve(response(200,profile('NEW123',['publisher'])));await oldLogout;
+ assert.equal(a.state.status,'anonymous');assert.equal(a.state.account,null);
+ window.CINTERFORGE_DESKTOP_HOST=true;await a.login('new@example.test','fixture');assert.equal(a.state.status,'authenticated');await a.logout();assert.equal(a.state.status,'anonymous');
+ console.log('Account lifecycle, grant refresh, network loss, expiry and stale session responses passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_browser_uses_authored_workspace_dispatch(self):
         import shutil
         import subprocess
@@ -823,7 +1312,9 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         finally:
             del sys.path[:2]
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            # macOS tempfile may return /var/... (a symlink to /private/var).
+            # Canonicalize the trusted fixture, not user-supplied production paths.
+            root = Path(directory).resolve(strict=True)
             projects = root/'Projects'
             project = projects / producer.LOBBY_ID
             (project/'Game').mkdir(parents=True)
@@ -832,6 +1323,14 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
             source = project/'Source/Code/Lets All Go to the Lobby.inform/Source/story.ni'
             source.parent.mkdir(parents=True)
             source.write_text('The Lobby is a room.')
+            from cf.ifserver.data.project_paths import configured_projects_root
+            # A real caller-provided symlink remains invalid, even though the
+            # test's OS-owned temporary parent has been canonicalized.
+            alias = root/'linked-projects'
+            alias.symlink_to(projects, target_is_directory=True)
+            with patch.dict(os.environ, {'CINTERFORGE_PROJECTS_ROOT': str(alias)}):
+                with self.assertRaisesRegex(ValueError, 'Invalid configured Projects root'):
+                    configured_projects_root()
             with patch.dict(os.environ, {'CINTERFORGE_PROJECTS_ROOT': str(projects)}):
                 catalog = producer.bundle_terminal_games(webapp, root/'terminal-games', local=True)
                 game = producer.lobby_game(webapp)
@@ -863,6 +1362,362 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                         response=await client.post('/code/command',json={'operation':'read-file','path':source_path})
                         self.assertEqual(response.status,404)
 
+    async def test_account_policy_code_revocation(self):
+        import sys
+        from aiohttp import web
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        sys.path.insert(0,str(webapp/'runtime'))
+        try: import live
+        finally: sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            registry=Registry.initialize(Path(directory)/'db.sqlite3','admin@example.test','local admin password')
+            calls=[]
+            async def code(request):
+                calls.append(await request.json())
+                self.assertNotIn('Cookie', request.headers)
+                self.assertTrue(request.headers.get('X-Cinter-Runtime-Owner'))
+                return web.json_response({'ok':True})
+            upstream=web.Application(); upstream.router.add_post('/code/command',code)
+            async with TestServer(upstream) as server:
+                gateway=live.LiveAPI(registry,runtime_origin=str(server.make_url('/')).rstrip('/'),account_policy=True)
+                async with TestClient(TestServer(gateway.app()),cookie_jar=CookieJar(unsafe=True)) as client:
+                    async def command(): return await client.post('/code/command',json={'operation':'read-directory','path':'/'})
+                    self.assertEqual((await command()).status,401)
+                    self.assertEqual((await client.get('/host/code-workspace')).status,401)
+                    self.assertEqual((await client.get('/code/preview/test')).status,401)
+                    self.assertEqual((await client.get('/api?route=/code/command')).status,400)
+                    await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
+                    me=await (await client.get('/api/me.php')).json()
+                    self.assertEqual((await command()).status,403)
+                    self.assertEqual(calls,[])
+                    async def change(action,sku):
+                        result=await client.post('/api/v1/admin/licenses',headers={'X-CSRF-Token':me['csrf_token']},json={'action':action,'sku':sku,'id':me['id'],'reason':'fixture'})
+                        self.assertEqual(result.status,200,await result.text())
+                    await change('grant','developer')
+                    self.assertEqual((await command()).status,200)
+                    await change('grant','code');await change('revoke','developer')
+                    self.assertEqual((await command()).status,200)
+                    await change('revoke','code')
+                    self.assertEqual((await command()).status,403)
+                    self.assertEqual(len(calls),2)
+                    self.assertEqual((await client.get('/host/code-workspace')).status,403)
+                    self.assertEqual((await client.get('/code/preview/test')).status,403)
+                    # The internal runtime may not accept caller-originated requests.
+                    out=[]
+                    with patch.object(live.runtime,'_LOCAL_ACCOUNT_POLICY',True),patch.object(live.runtime,'_LOCAL_ACCOUNT_OWNER',gateway.runtime_owner):
+                        b''.join(live.runtime._local_application({'PATH_INFO':'/code/command','REQUEST_METHOD':'POST'},lambda status,headers:out.append(status)))
+                    self.assertTrue(out[0].startswith('403'))
+
+    async def test_account_policy_owner_boundaries(self):
+        import sys
+        from aiohttp import web
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        sys.path.insert(0,str(webapp/'runtime'))
+        try: import live
+        finally: sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve()
+            registry=Registry.initialize(root/'db.sqlite3','admin@example.test','local admin password')
+            for path in ('InteractiveFiction/CodeOSS/Web/out/vs/code/browser/workbench/workbench.html',
+                         'InteractiveFiction/Blockbench/Web/index.html', 'browser/codeoss/if/games.json',
+                         'browser/terrain-atelier/index.html', 'frontend/index.html'):
+                file=root/path;file.parent.mkdir(parents=True,exist_ok=True);file.write_text('fixture')
+            calls=[]
+            async def upstream(request):
+                calls.append(request.path)
+                return web.Response(text='preview',headers={'Cache-Control':'public, max-age=60','ETag':'"fixture"'})
+            app=web.Application();app.router.add_route('*','/{path:.*}',upstream)
+            async with TestServer(app) as server:
+                origin=str(server.make_url('/')).rstrip('/')
+                gateway=live.LiveAPI(registry,builds=root,browser_assets=root/'browser',
+                    converter_frontend=root/'frontend',converter_grant='fixture',converter_origin=origin,
+                    runtime_origin=origin,account_policy=True)
+                async with TestClient(TestServer(gateway.app()),cookie_jar=CookieJar(unsafe=True)) as client:
+                    code='/codeoss/out/vs/code/browser/workbench/workbench.html'
+                    voxel='/blockbench/index.html'
+                    terrain='/terrain-atelier/index.html'
+                    media='/creative-suite/media-encoder/index.html'
+                    assets='/assets-library/SVG/Assets/private.glb'
+                    proxy='/creative-suite/media-encoder/api/jobs'
+                    publisher='/api/live/craftmaster/open'
+                    preview='/code/preview/test/Source/story.ni'
+                    self.assertEqual((await client.get('/codeoss/if/games.json')).status,200)
+                    for path in (code,'/websites/dev'+code,voxel,terrain,media,assets,proxy,preview,'/websites/dev'+preview):
+                        self.assertEqual((await client.get(path)).status,401,path)
+                    await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
+                    me=await (await client.get('/api/me.php')).json()
+                    for path in (code,voxel,terrain,media,assets,proxy,preview):
+                        self.assertEqual((await client.get(path)).status,403,path)
+                    self.assertEqual(calls,[])
+                    async def change(action,sku):
+                        response=await client.post('/api/v1/admin/licenses',headers={'X-CSRF-Token':me['csrf_token']},json={'action':action,'sku':sku,'id':me['id'],'reason':'fixture'})
+                        self.assertEqual(response.status,200,await response.text())
+                    await change('grant','studio')
+                    for path in (code,'/websites/dev'+code,voxel,terrain,media):
+                        self.assertEqual((await client.get(path)).status,200,path)
+                    response=await client.get('/websites/dev'+preview)
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.headers['Cache-Control'],'no-store')
+                    self.assertNotIn('ETag',response.headers)
+                    self.assertEqual(calls,[preview])
+                    for path in (assets,proxy,'/api/search'):
+                        self.assertEqual((await client.get(path)).status,403,path)
+                    origin_header={'Origin':str(client.make_url('/')).rstrip('/')}
+                    self.assertEqual((await client.post(publisher,headers=origin_header,json={})).status,403)
+                    self.assertEqual((await client.post(proxy,headers=origin_header,json={})).status,403)
+                    self.assertEqual(calls,[preview])
+                    await change('revoke','studio')
+                    for path in (code,voxel,terrain,media,preview):
+                        self.assertEqual((await client.get(path)).status,403,path)
+
+    async def test_restricted_static_isolated_and_range_revocation(self):
+        import sys
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        sys.path.insert(0,str(webapp/'runtime'))
+        try: import live
+        finally: sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve();site=root/'site';site.mkdir()
+            registry=Registry.initialize(root/'staging.sqlite3','admin@example.test','local admin password')
+            for relative in ('index.html','codeoss/index.html','codeoss/out/workbench.js','codeoss/if/game.z8','identifire/renderers/card.js',
+                             'terminal-games/projects/private/index.html','_builds-assets/private.glb','private.sqlite3','livereload'):
+                path=site/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('0123456789')
+            origin='https://stage.example.test'
+            gateway=live.LiveAPI(registry,account_policy=True,restricted_site=site,origin=origin)
+            async with TestClient(TestServer(gateway.app())) as client:
+                headers={'Host':'stage.example.test','Origin':origin}
+                async def get(path,**extra): return await client.get(path,headers={**headers,**extra})
+                self.assertEqual((await get('/')).status,200)
+                status = await (await get('/api/live/status')).json()
+                self.assertEqual(status['mode'], 'local-restricted')
+                self.assertTrue(status['local_preview'])
+                self.assertEqual((await get('/codeoss/if/game.z8')).status,200)
+                self.assertEqual((await get('/codeoss/out/workbench.js')).status,401)
+                self.assertEqual((await get('/websites/dev/codeoss/out/workbench.js')).status,401)
+                self.assertEqual((await get('/CODEOSS/out/workbench.js')).status,401)
+                self.assertEqual((await get('/websites/dev//codeoss/out/workbench.js')).status,404)
+                self.assertEqual((await get('/identifire/renderers/card.js')).status,401)
+                for path in ('/private.sqlite3','/livereload','/_builds-assets/private.glb','/terminal-games/projects/private/index.html'):
+                    self.assertEqual((await get(path)).status,404,path)
+                self.assertEqual((await get('/api?resource=command')).status,400)
+                response=await client.post('/api/login.php',headers=headers,json={'email':'admin@example.test','password':'local admin password'})
+                self.assertEqual(response.status,200,await response.text())
+                headers['Cookie']=COOKIE+'='+response.cookies[COOKIE].value
+                me=await (await get('/api/me.php')).json()
+                self.assertEqual((await get('/codeoss/out/workbench.js')).status,403)
+                async def change(action):
+                    response=await client.post('/api/v1/admin/licenses',headers={**headers,'X-CSRF-Token':me['csrf_token']},json={'action':action,'sku':'studio','id':me['id'],'reason':'fixture'})
+                    self.assertEqual(response.status,200,await response.text())
+                await change('grant')
+                response=await get('/codeoss/out/workbench.js',Range='bytes=2-5')
+                self.assertEqual(response.status,206);self.assertEqual(await response.text(),'2345')
+                self.assertEqual(response.headers['Cache-Control'],'no-store')
+                self.assertEqual((await get('/identifire/renderers/card.js')).status,200)
+                await change('revoke')
+                self.assertEqual((await get('/codeoss/out/workbench.js',Range='bytes=2-5')).status,403)
+                self.assertEqual((await get('/identifire/renderers/card.js')).status,403)
+
+    def test_shared_federation_controls_visible_and_fail_closed(self):
+        import shutil, subprocess
+        node=shutil.which('node')
+        if not node: self.skipTest('Node unavailable')
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        script=r"""
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const html=fs.readFileSync('layouts/workspace/universe.html','utf8');
+const section=html.match(/<section data-ucreg-federation([^>]*)>([\s\S]*?)<\/section>/);
+assert(section);assert(!/\bhidden\b/.test(section[1]));
+const controls=[...section[2].matchAll(/<button type="button" data-ucreg-provider="(\w+)" data-label="([^"]+)" disabled>([^<]+)<\/button>/g)].map(m=>({dataset:{ucregProvider:m[1],label:m[2]},disabled:true,textContent:m[3]}));
+assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','google','discord']);
+const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
+const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
+const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>controls};
+const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
+const source=fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8');
+global.UniverseWorkspace=function(){};
+const start=source.indexOf('UniverseWorkspace.prototype.RenderUCRegProviders ='),end=source.indexOf('UniverseWorkspace.prototype.RefreshUCRegUsers =',start);
+vm.runInThisContext(source.slice(start,end));
+const workspace=new UniverseWorkspace();workspace.gCinter={Accounts:{state:null}};
+let providers=[],calls=[],redirects=[];global.window={location:{assign:url=>redirects.push(url)}};
+workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers};return {url:'https://provider.example.test/authorize'};};
+const render=state=>{workspace.gCinter.Accounts.state=state;return workspace.RenderUCRegProviders(root,state);};
+const allDisabled=()=>assert(controls.every(b=>b.disabled));
+const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
+(async()=>{
+ await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.textContent.startsWith('Sign in with ')&&b.textContent.includes('Not configured')));assert(nodes['[data-ucreg-link-password]'].hidden);
+ const account={csrf_token:'fixture-csrf',connected_providers:['google']};
+ await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.textContent.startsWith('Connect ')));assert(button('google').textContent.includes('Connected'));assert(nodes['[data-ucreg-linked]'].textContent.includes('Google'));
+ providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('google').disabled);assert(button('apple').disabled);assert(!nodes['[data-ucreg-link-password]'].hidden);
+ input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);
+ await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
+ workspace.UCRegRequest=async()=>{throw Error('offline')};await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(nodes['[data-ucreg-provider-status]'].textContent.includes('could not be checked'));
+ let resolve;workspace.UCRegRequest=()=>new Promise(r=>resolve=r);const pending=render({status:'authenticated',account});await render({status:'offline'});resolve({providers:['steam']});await pending;assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.onclick===null));assert(!nodes['[data-ucreg-linked]'].textContent.includes('Google'));
+ // A second render of the same snapshot also supersedes older discovery.
+ const state={status:'anonymous'};let first,second;workspace.UCRegRequest=()=>new Promise(r=>{if(!first)first=r;else second=r;});const a=render(state),b=render(state);second({providers:[]});await b;first({providers:['apple']});await a;allDisabled();assert(button('apple').textContent.includes('Not configured'));
+ console.log('Federation controls: static catalog, disabled local providers, linked state, configured actions, discovery failure and stale-response checks passed');
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+        result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_account_gateway_routes_are_same_origin(self):
+        import shutil, subprocess
+        node=shutil.which('node')
+        if not node: self.skipTest('Node unavailable')
+        source=Path(__file__).resolve().parents[3]/'CinterForgeWebApp/static/Code/CinterForge.js'
+        js=r"""
+const fs=require('fs'), vm=require('vm'), assert=require('assert');
+const text=fs.readFileSync(process.argv[1],'utf8');
+const start=text.indexOf('Cinter.Web = {'), end=text.indexOf('\n};',start)+3;
+for(const origin of ['http://localhost:20380','https://stage.example.test']) {
+ const location=new URL(origin+'/?cinterApi=local');
+ const ctx={Cinter:{},window:{CINTERFORGE_ACCOUNT_GATEWAY:true,CINTERFORGE_WEB_MODE:true,location},document:{documentElement:{dataset:{}}},URL,URLSearchParams};
+ vm.runInNewContext(text.slice(start,end),ctx);
+ assert(ctx.Cinter.Web.enabled);assert.equal(ctx.Cinter.Web.apiBase(),'/api');
+ for(const route of ['/api/initialize','/api/packs','/api/packs/code','/api/assets/card','/api/gallery']) assert.equal(ctx.Cinter.Web.endpoint(route),route);
+}
+"""
+        result=subprocess.run([node,'-e',js,str(source)],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_shared_code_story_source_restoration(self):
+        import shutil, subprocess
+        node=shutil.which('node')
+        if not node: self.skipTest('Node unavailable')
+        editor=Path(__file__).resolve().parents[3]/'CinterForgeWebApp/static/Code/IFPlayer/Authoring/codeoss_extension/editor/StoryEditor.js'
+        js=r"""
+const assert=require('assert');
+const uri=path=>({scheme:'cinterforge',path});
+const vscode={Uri:{parse:s=>uri(s.slice('cinterforge:'.length)),joinPath:(parent,name)=>uri(parent.path+'/'+name)},FileType:{File:1,Directory:2},window:{tabGroups:{activeTabGroup:{},close:async tab=>closed.push(tab.input.uri.path)}}};
+let closed=[];
+globalThis.CinterForgeCode={vscode};require(process.argv[1]);
+const C=globalThis.CinterForgeCode;
+const missing=()=>Object.assign(new Error('missing'),{code:'FileNotFound'});
+function fixture(entries){return {stat:async u=>{if (!(u.path in entries)) throw missing();return {type:Array.isArray(entries[u.path])?2:1}},readDirectory:async u=>entries[u.path]}};
+(async()=>{
+ const browser=fixture({'/Source':[['Code',2]],'/Source/Code':[['Lobby.inform',2]],'/Source/Code/Lobby.inform':[['Source',2]],'/Source/Code/Lobby.inform/Source':[['story.ni',1]],'/Source/Code/Lobby.inform/Source/story.ni':'story'});
+ assert.equal((await C.findActiveStorySource(browser,[{uri:uri('/')}])).path,'/Source/Code/Lobby.inform/Source/story.ni');
+ const native=fixture({'/Project/Source/story.ni':'story'});
+ assert.equal((await C.findActiveStorySource(native,[])).path,'/Project/Source/story.ni');
+ const frobozz=fixture({'/Project/cca':[['story.zil',1]],'/Project/cca/story.zil':'story'});
+ assert.equal((await C.findActiveStorySource(frobozz,[])).path,'/Project/cca/story.zil');
+ const tab={input:{uri:uri('/Lobby/story.ni')},isDirty:false};vscode.window.tabGroups.activeTabGroup.activeTab=tab;
+ await C.closeMissingStoryTab(browser);assert.deepEqual(closed,['/Lobby/story.ni']);
+ tab.isDirty=true;await C.closeMissingStoryTab(browser);assert.equal(closed.length,1);
+ tab.isDirty=false;await C.closeMissingStoryTab({stat:async()=>{throw Object.assign(new Error('offline'),{code:'Unavailable'})}});assert.equal(closed.length,1);
+ tab.input.uri=uri('/Source/Code/Lobby.inform/Source/story.ni');await C.closeMissingStoryTab(browser);assert.equal(closed.length,1);
+})().catch(e=>{console.error(e);process.exit(1)});
+"""
+        result=subprocess.run([node,'-e',js,str(editor)],capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_account_policy_navigation_projection(self):
+        import shutil, subprocess
+        node=shutil.which('node')
+        if not node: self.skipTest('Node unavailable')
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        script=r"""
+const assert=require('assert'),fs=require('fs'),vm=require('vm');global.window=new EventTarget();
+const entries=JSON.parse(fs.readFileSync('static/Code/Workspaces/Workspaces.json')).workspaces;
+const controls=new Set(), exits=[];global.Cinter={Web:{enabled:true},app_mode:'Web',gOriginalWorkspacesJSON:{workspaces:entries},gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},Accounts:{state:{status:'anonymous'}},EnsureWorkspaceControl:n=>controls.add(n),WorkspaceButtonClicked:n=>exits.push(n)};
+const source=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(source.slice(source.indexOf('Cinter.IsWorkspaceAvailable ='),source.indexOf('Cinter.RefreshDevelopmentEntitlements =')));
+Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert(controls.has('Universe'));assert(controls.has('Terminal'));
+Cinter.Accounts.state={status:'authenticated',account:{entitlements:['code']}};Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(!controls.has('Publish'));
+Cinter.gCurrentWorkspace='Code';Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert.deepEqual(exits,['Terminal']);
+Cinter.gWebFullAccess=true;Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(controls.has('Publish'));
+window.CINTERFORGE_DESKTOP_HOST=true;Cinter.app_mode='Desktop';Cinter.gDesktopDevelopmentAccess=true;
+Cinter.gCurrentWorkspace='Terminal';Cinter.ApplyDevelopmentEntitlements({revision:1,account_mode:true,entitlements:[]});assert(!controls.has('Code'));
+Cinter.Accounts.state.account.entitlements=['code'];Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));
+Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));
+Cinter.ApplyDevelopmentEntitlements({revision:2,account_mode:false,test_mode:false,entitlements:[]});assert(controls.has('Code'));assert.equal(controls.size,11);
+const menu=fs.readFileSync('../CinterForgeTerminal/webapp/client/CinterForgeMenus.js','utf8');global.CinterForgeState={browserOnly:false};window.Cinter=Cinter;
+vm.runInThisContext(menu.slice(menu.indexOf('CinterForgeState.codeEntitlementAllowed ='),menu.indexOf('CinterForgeState.terminalActionEnabled =')));
+assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=true;assert(!CinterForgeState.codeEntitlementAllowed());Cinter.Accounts.state.account.entitlements=['code'];assert(CinterForgeState.codeEntitlementAllowed());
+
+"""
+        result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_native_local_account_transport_same_database(self):
+        import http.client, http.server, sys, threading, socket
+        from http.cookies import SimpleCookie
+        terminal=Path(__file__).resolve().parents[3]/'CinterForgeTerminal/webapp'
+        sys.path.insert(0,str(terminal))
+        try:
+            import runtime.CinterForgeAccountTransport as transport
+            from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
+        finally: sys.path.pop(0)
+        serve_account=transport.serve_account
+        fixture_port=None
+        for candidate in range(20351,20360):
+            with socket.socket() as listener:
+                try: listener.bind(("127.0.0.1",candidate))
+                except OSError: continue
+                fixture_port=candidate;break
+        if fixture_port is None: self.skipTest("No isolated account test port available")
+        # Retain the native cookie/loopback proof and execute the actual adapter,
+        # real HTTP, managed child process and Server-owned account database.
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _native_if_display(self):
+                return self.client_address[0]=='127.0.0.1' and SimpleCookie(self.headers.get('Cookie','')).get('cinter_native') is not None and SimpleCookie(self.headers.get('Cookie',''))['cinter_native'].value=='fixture-native'
+            def _json(self, status, data):
+                payload=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload)
+            def do_GET(self):
+                if self.path=='/fixture/protected-code':
+                    if not test_entitlement_required(self,'code'): self._json(200,{})
+                elif not serve_account(self,'GET'): self._json(404,{})
+            def do_POST(self):
+                if not serve_account(self,'POST'): self._json(404,{})
+            def log_message(self,*args): pass
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve(); builds=root/'Builds'; hosted=builds/'Applications/UCReg/Hosted'
+            database=hosted/'Data/ucreg.sqlite3'; registry=Registry.initialize(database,'admin@example.test','local admin password')
+            (root/'CinterForgeServer').symlink_to(Path(__file__).resolve().parents[2],target_is_directory=True)
+            # Preserve the actual managed interpreter's environment and installed dependencies.
+            (hosted/'Environment').symlink_to(Path(sys.prefix),target_is_directory=True)
+            httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock()
+            httpd.development_entitlements=DevelopmentEntitlements(True);httpd.development_entitlements.apply("account")
+            thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
+            host='127.0.0.1:'+str(httpd.server_port);cookies='cinter_native=fixture-native'
+            def call(method,path,body=None,csrf=None,cookie=None,origin=None):
+                conn=http.client.HTTPConnection(host,timeout=20)
+                headers={'Cookie':cookies if cookie is None else cookie}
+                if body is not None:headers.update({'Content-Type':'application/json','Origin':origin or 'http://'+host})
+                if csrf:headers['X-CSRF-Token']=csrf
+                try:
+                    conn.request(method,path,json.dumps(body) if body is not None else None,headers); response=conn.getresponse();return response.status,json.loads(response.read()),response.getheader('Set-Cookie')
+                finally:conn.close()
+            try:
+                with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer'}), patch.object(transport,'PORT',fixture_port):
+                    self.assertEqual(call('GET','/api/me.php',cookie='')[0],403)
+                    self.assertEqual(call('POST','/api/login.php',{},origin='http://evil.invalid')[0],403)
+                    self.assertIsNone(httpd.account_service)
+                    self.assertEqual(call('GET','/api/me.php')[0],401)
+                    direct=http.client.HTTPConnection('127.0.0.1',fixture_port,timeout=5)
+                    try:
+                        direct.request('GET','/api/me.php');response=direct.getresponse();self.assertEqual(response.status,403);response.read()
+                    finally:direct.close()
+                    status,_,cookie=call('POST','/api/login.php',{'email':'admin@example.test','password':'local admin password'})
+                    self.assertEqual(status,200);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
+                    cookies+='; '+cookie.split(';',1)[0];status,me,_=call('GET','/api/me.php');self.assertEqual(status,200)
+                    from cf.hosted.ucreg import account_snapshot
+                    with registry.transaction() as db: self.assertEqual(account_snapshot(db,me['id'])['cinterforge_id'],me['cinterforge_id'])
+                    self.assertEqual(call('GET','/fixture/protected-code')[0],403)
+                    payload={'action':'grant','sku':'code','id':me['id'],'reason':'native fixture'}
+                    self.assertEqual(call('POST','/api/v1/admin/licenses',payload)[0],403)
+                    self.assertEqual(call('POST','/api/v1/admin/licenses',payload,me['csrf_token'])[0],200)
+                    self.assertEqual(call('GET','/api/me.php')[1]['entitlements'],['code'])
+                    with registry.transaction() as db: self.assertEqual(account_snapshot(db,me['id'])['entitlements'],['code'])
+                    self.assertEqual(call('GET','/fixture/protected-code')[0],200)
+                    payload['action']='revoke'
+                    self.assertEqual(call('POST','/api/v1/admin/licenses',payload,me['csrf_token'])[0],200)
+                    self.assertEqual(call('GET','/fixture/protected-code')[0],403)
+                    self.assertEqual(call('POST','/api/logout.php',{},me['csrf_token'])[0],200)
+                    self.assertEqual(call('GET','/api/me.php')[0],401)
+            finally:
+                httpd.shutdown();thread.join();httpd.server_close()
+                if httpd.account_service: httpd.account_service.stop()
+
     def test_public_project_snapshot_read_only_and_preview(self):
         import io
         import sys
@@ -872,7 +1727,9 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         try: import CinterRuntime as runtime
         finally: sys.path.pop(0)
         with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory);project=root/'STORY-Lets-All-Go-to-the-Lobby'
+            # macOS tempfile may return /var/... (a symlink to /private/var).
+            # Canonicalize the trusted fixture, not user-supplied production paths.
+            root=Path(directory).resolve(strict=True);project=root/'STORY-Lets-All-Go-to-the-Lobby'
             files={'Source/Code/story.ni':b'The Lobby is a room.','Game/index.html':b'<html>Game</html>','Site/index.html':b'<html>Site</html>','Site/style.css':b'body{}'}
             for name,data in {**files,'Source/private.txt':b'PRIVATE'}.items():
                 target=project/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
@@ -880,6 +1737,11 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
             value={'schema':'cinterforge.project.approved.v1','story_id':project.name,'redistribution_approved':True,'files':list(files)}
             approval.write_text(json.dumps(value))
             snapshot=root/'stage'/project.name
+            alias_parent=root/'linked-project-parent'
+            alias_parent.symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'Unsafe project root'):
+                stage_public_project(alias_parent/project.name,approval,root/'invalid-link')
+            self.assertFalse((root/'invalid-link').exists())
             manifest=stage_public_project(project,approval,snapshot)
             self.assertFalse((snapshot/'Source/private.txt').exists())
             self.assertEqual({v['path'] for v in manifest['files']},set(files))
@@ -905,7 +1767,12 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                 def get(path,range_header=None):
                     response=[];environ={'REQUEST_METHOD':'GET','PATH_INFO':path,'HTTP_HOST':'localhost:20380','wsgi.url_scheme':'http'}
                     if range_header: environ['HTTP_RANGE']=range_header
-                    content=b''.join(runtime.application(environ,lambda status,headers:response.append((status,dict(headers)))))
+                    denied=[]
+                    b''.join(runtime.application(environ,lambda status,headers:denied.append(status)))
+                    self.assertTrue(denied[0].startswith('403'))
+                    with patch.object(runtime,'_LOCAL_ACCOUNT_POLICY',True),patch.object(runtime,'_LOCAL_ACCOUNT_OWNER','fixture-owner'):
+                        environ['HTTP_X_CINTER_RUNTIME_OWNER']='fixture-owner'
+                        content=b''.join(runtime.application(environ,lambda status,headers:response.append((status,dict(headers)))))
                     return response[0],content
                 (status,headers),data=get(preview['url']);self.assertTrue(status.startswith('200'));self.assertEqual(data,files['Site/index.html'])
                 self.assertIn('sandbox',headers['Content-Security-Policy']);self.assertNotIn('allow-same-origin',headers['Content-Security-Policy'])
@@ -924,7 +1791,9 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         finally:
             sys.path.pop(0)
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            # macOS tempfile may return /var/... (a symlink to /private/var).
+            # Canonicalize the trusted fixture, not user-supplied production paths.
+            root = Path(directory).resolve(strict=True)
             builds = root/'Builds'
             (builds/'Assets').mkdir(parents=True)
             native = root/'Native'
@@ -1062,7 +1931,7 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
         sys.path.insert(0, str(webapp / 'runtime'))
         try:
-            from live import LiveAPI
+            from live import LiveAPI, REVISION
         finally:
             sys.path.pop(0)
         with tempfile.TemporaryDirectory() as directory:
@@ -1091,13 +1960,13 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                     page = await client.get('/')
                     self.assertIn('Hugo live', await page.text())
                     self.assertEqual(page.headers['Cache-Control'], 'no-store')
-                    self.assertEqual(page.headers['X-Cinter-WebApp-Revision'], 'Identifire-Preprocess-Fix-01')
+                    self.assertEqual(page.headers['X-Cinter-WebApp-Revision'], REVISION)
                     old_origin = await client.get('/?test=1', headers={'Host':'localhost:20350'}, allow_redirects=False)
                     self.assertEqual(old_origin.status, 307)
                     self.assertEqual(old_origin.headers['Location'], 'http://localhost:20380/?test=1')
                     self.assertEqual((await client.get('/api/me.php', headers={'Host':'localhost:20350'})).status, 401)
                     info = await (await client.get('/api/live/status')).json()
-                    self.assertEqual(info['revision'], 'Identifire-Preprocess-Fix-01')
+                    self.assertEqual(info['revision'], REVISION)
                     self.assertFalse(info['code'])
                     self.assertFalse(info['identifire_templates']['SOURCE-Timestamp'])
                     gateway.builds = Path(directory).resolve() / 'Builds'
@@ -1109,10 +1978,6 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                     self.assertEqual(await response.read(), template.read_bytes())
                     self.assertEqual((await client.get('/api/live/identifire-template?name=UCREG-MAGIC')).status, 503)
                     self.assertEqual((await client.get('/api/live/identifire-template?name=private')).status, 404)
-                    for name in ('SOURCE-Timestamp','UCREG-MAGIC','UCREG-POKEMON','UCREG-YUGIOH'):
-                        response = await client.get('/identifire/renderers/'+name+'.js')
-                        self.assertEqual(response.status, 200)
-                        self.assertIn('RegisterCinterForgePlugin', await response.text())
                     self.assertEqual((await client.get('/identifire/renderers/private.js')).status, 404)
 
                     self.assertEqual((await client.get('/api/me.php')).status, 401)
@@ -1142,6 +2007,25 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                     response = await client.post('/api/logout.php', headers={'X-CSRF-Token':csrf}, json={})
                     self.assertEqual(response.status, 200)
                     self.assertEqual((await client.get('/api/me.php')).status, 401)
+
+    async def test_live_identifire_owner_renderers(self):
+        import sys
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        if not (webapp.parent / 'CinterForgePlugins').is_dir():
+            self.skipTest('CinterForgePlugins owner checkout not supplied; real renderer delivery untested')
+        sys.path.insert(0, str(webapp / 'runtime'))
+        try:
+            from live import LiveAPI
+        finally:
+            sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Registry.initialize(Path(directory)/'test.sqlite3', 'admin@example.test', 'local admin password')
+            async with TestClient(TestServer(LiveAPI(registry).app())) as client:
+                for name in ('SOURCE-Timestamp','UCREG-MAGIC','UCREG-POKEMON','UCREG-YUGIOH'):
+                    response = await client.get('/identifire/renderers/'+name+'.js')
+                    self.assertEqual(response.status, 200, await response.text())
+                    self.assertIn('RegisterCinterForgePlugin', await response.text())
+                self.assertEqual((await client.get('/identifire/renderers/private.js')).status, 404)
 
     async def test_live_browser_component_mounts(self):
         import sys
@@ -1192,6 +2076,9 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
             import live
         finally:
             sys.path.pop(0)
+        if not live.CONVERTER.is_dir():
+            self.skipTest('CinterForgeConverter owner checkout not supplied; real Converter integration untested')
+        self.assertTrue((live.CONVERTER/'ConverterLocalServer.py').is_file(), 'Missing Converter owner launcher')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             registry = Registry.initialize(root/'test.sqlite3', 'admin@example.test', 'local admin password')

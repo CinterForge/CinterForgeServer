@@ -21,6 +21,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import re
 import secrets
 import sqlite3
@@ -247,6 +248,12 @@ class Registry:
         with self.transaction() as db:
             migrate_accounts(db)
             Accounts.migrate_license_schema(db)
+            from cf.hosted.federation import migrate
+            migrate(db)
+            db.execute('''CREATE TABLE IF NOT EXISTS account_recoveries (
+                id INTEGER PRIMARY KEY, actor_account TEXT NOT NULL REFERENCES accounts(id),
+                target_account TEXT NOT NULL REFERENCES accounts(id), reason TEXT NOT NULL,
+                identities_revoked INTEGER NOT NULL, created INTEGER NOT NULL)''')
 
     @classmethod
     def initialize(cls, path, email, password):
@@ -267,6 +274,35 @@ class Registry:
             path.unlink()
             raise
         return cls(path)
+
+    @classmethod
+    def prepare_local(cls, path):
+        """Provision a fresh local developer DB once, never reset an existing one."""
+        path = Path(path).resolve()
+        if path.is_file():
+            return cls(path)
+        import secrets
+        import json
+        email = 'admin@cinterforge.test'
+        password = secrets.token_urlsafe(32)
+        receipt = path.parent / 'local-admin.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Reserve the private credential file before creating the database. Do not
+        # overwrite a prior bootstrap or ever emit the generated password to logs.
+        fd = os.open(receipt, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, 'w') as out:
+                json.dump({'email': email, 'password': password}, out)
+                out.write('\n')
+                out.flush()
+                os.fsync(out.fileno())
+            result = cls.initialize(path, email, password)
+        except BaseException:
+            # Preserve the receipt if initialization reached the durable database.
+            if not path.exists(): receipt.unlink(missing_ok=True)
+            raise
+        print(f'Created local UCReg administrator; private credentials: {receipt}', flush=True)
+        return result
 
     @contextmanager
     def transaction(self):
@@ -453,8 +489,20 @@ async def body_json(request):
 
 
 class LocalAPI:
-    def __init__(self, registry, site_root):
+    def __init__(self, registry, site_root, *, origin=None, strict_origin=True):
         self.registry = registry
+        self.origin = origin
+        if origin is not None:
+            parts = urlsplit(origin)
+            if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
+                    or parts.path or parts.query or parts.fragment or origin != f"{parts.scheme}://{parts.netloc}"
+                    or (parts.scheme == "http" and parts.hostname not in ("localhost", "127.0.0.1"))):
+                raise ValueError("Use an exact HTTPS origin, or HTTP localhost for tests")
+        self.secure = bool(origin and origin.startswith("https://"))
+        # The live developer gateway retains its existing local API aliases.
+        # OAuth still has exactly one canonical callback origin. Hosted and
+        # restricted-preview services retain the strict origin policy.
+        self.strict_origin = bool(origin and (strict_origin or self.secure))
         self.site_root = Path(site_root).resolve() if site_root is not None else None
         if self.site_root is not None and not (self.site_root/'index.html').is_file():
             raise FileNotFoundError(f'Build the UCReg Hugo website first: {self.site_root}')
@@ -475,13 +523,21 @@ class LocalAPI:
         try:
             # Prevent local browser access via DNS rebinding or cross-origin
             # requests. Forwarded headers are deliberately not trusted.
-            if not re.fullmatch(r'(localhost|127\.0\.0\.1)(:\d{1,5})?', request.host):
-                raise RegistryError('Local UCReg host required', 403)
+            if self.strict_origin:
+                if request.host != urlsplit(self.origin).netloc or request.remote not in ('127.0.0.1','::1'):
+                    raise RegistryError('Configured account origin required',403)
+            elif (not re.fullmatch(r'(localhost|127\.0\.0\.1)(:\d{1,5})?', request.host)
+                  or (self.origin and request.remote not in ('127.0.0.1','::1'))):
+                raise RegistryError('Local UCReg host required',403)
             origin = request.headers.get('Origin')
-            if origin is not None and origin != f'http://{request.host}':
+            if origin is not None and origin != (self.origin if self.strict_origin else f'http://{request.host}'):
                 raise RegistryError('Cross-origin request refused', 403)
-            if request.headers.get('Sec-Fetch-Site') == 'cross-site' and request.path.startswith('/api/'):
+            callback = (self.origin and request.host == urlsplit(self.origin).netloc
+                        and request.method == 'GET' and request.path.startswith('/api/v1/auth/callback/'))
+            if request.headers.get('Sec-Fetch-Site') == 'cross-site' and request.path.startswith('/api/') and not callback:
                 raise RegistryError('Cross-site request refused', 403)
+            if self.strict_origin and request.method not in ('GET','HEAD','OPTIONS') and origin != self.origin:
+                raise RegistryError('Same-origin request required', 403)
             response = await handler(request)
         except (RegistryError, AccountError) as exc:
             response = web.json_response({'error': str(exc)}, status=exc.status)
@@ -493,6 +549,11 @@ class LocalAPI:
             logging.getLogger(__name__).exception('UCReg request failed: %s', request.path)
             response = web.json_response({'error': 'Server error; see local service log'}, status=500)
         response.headers['X-Content-Type-Options'] = 'nosniff'
+        if self.origin:
+            response.headers['Referrer-Policy'] = 'no-referrer'
+            response.headers['Cache-Control'] = 'no-store'
+            if self.secure:
+                response.headers['Strict-Transport-Security'] = 'max-age=86400'
         if request.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -507,16 +568,73 @@ class LocalAPI:
             raise RegistryError('Email & password required')
         token, csrf, role = await asyncio.to_thread(self.registry.login, email, password, request.cookies.get(COOKIE))
         response = success(role=role, csrf_token=csrf)
-        response.set_cookie(COOKIE, token, httponly=True, samesite='Strict', path='/', max_age=SESSION_AGE)
+        self.set_session_cookie(response, token)
+        return response
+
+    def set_session_cookie(self, response, token):
+        response.set_cookie(COOKIE, token, httponly=True, secure=self.secure,
+                            samesite='Lax' if self.origin else 'Strict', path='/', max_age=SESSION_AGE)
+
+    async def change_password(self, request):
+        import asyncio
+        self.rate(request, 'password', 10, 300)
+        body = await body_json(request)
+        with self.registry.transaction() as db:
+            user = session(db, request, mutate=True)
+            old = db.execute('SELECT password_hash,session_version FROM users WHERE id=?', (user['id'],)).fetchone()
+        if not await asyncio.to_thread(verify_password, body.get('current_password'), old['password_hash']):
+            raise RegistryError('Invalid credentials', 401)
+        hashed = await asyncio.to_thread(password_hash, body.get('new_password'))
+        with self.registry.transaction() as db:
+            actor = session(db, request, mutate=True)
+            if actor['id'] != user['id']:
+                raise RegistryError('Account changed', 409)
+            changed = db.execute('UPDATE users SET password_hash=?,session_version=session_version+1 WHERE id=? AND session_version=?', (hashed,user['id'],old['session_version'])).rowcount
+            if not changed: raise RegistryError('Account changed', 409)
+            db.execute('DELETE FROM sessions WHERE user_id=?', (user['id'],))
+        response = success()
+        response.del_cookie(COOKIE, path='/')
+        return response
+
+    async def recover_account(self, request):
+        # Staff-assisted recovery for invited staging accounts. The operator
+        # must independently verify the claimant. No email-based account merge.
+        import asyncio
+        self.rate(request,'recovery',10,300)
+        body = await body_json(request)
+        identifier, reason = row_id(body), text_field(body,'reason',required=True,maximum=500)
+        with self.registry.transaction() as db:
+            actor = session(db,request,{'admin'},True)
+            proof = db.execute('SELECT password_hash,session_version FROM users WHERE id=?',(actor['id'],)).fetchone()
+        if not await asyncio.to_thread(verify_password,body.get('current_password'),proof['password_hash']):
+            raise RegistryError('Confirm administrator password',401)
+        hashed = await asyncio.to_thread(password_hash,body.get('new_password'))
+        with self.registry.transaction() as db:
+            current = session(db,request,{'admin'},True)
+            if current['id'] != actor['id'] or db.execute('SELECT session_version FROM users WHERE id=?',(actor['id'],)).fetchone()[0]!=proof['session_version']:
+                raise RegistryError('Administrator session changed',409)
+            target = db.execute('SELECT l.account_id FROM ucreg_account_links l JOIN users u ON u.id=l.user_id WHERE u.id=? AND u.is_active=1',(identifier,)).fetchone()
+            if not target: raise RegistryError('Active user not found',404)
+            actor_account = account_snapshot(db,actor['id'])['cinterforge_id']
+            db.execute('UPDATE users SET password_hash=?,session_version=session_version+1 WHERE id=?',(hashed,identifier))
+            db.execute('DELETE FROM sessions WHERE user_id=?',(identifier,))
+            db.execute('DELETE FROM federation_flows WHERE user_id=?',(identifier,))
+            # Remove all external sign-in credentials, but retain the permanent
+            # ID, publisher codes, orders, manual grants, and audit record.
+            count = db.execute('DELETE FROM linked_identities WHERE account_id=?',(target[0],)).rowcount
+            db.execute('UPDATE credentials SET revoked=1 WHERE account_id=?',(target[0],))
+            db.execute('INSERT INTO account_recoveries(actor_account,target_account,reason,identities_revoked,created) VALUES (?,?,?,?,?)',(actor_account,target[0],reason,count,int(time.time())))
+        response=success(identities_revoked=count,cinterforge_id=target[0])
+        if identifier==actor['id']: response.del_cookie(COOKIE,path='/')
         return response
 
     async def me(self, request):
         with self.registry.transaction() as db:
             user = dict(session(db, request))
             profile = account_snapshot(db, user['id'])
-            user['cinterforge_id'] = profile['cinterforge_id']
-            for key in ('granted_skus', 'owned_skus', 'entitlements'):
-                user[key] = profile[key]
+            # Return session metadata and the canonical account snapshot from
+            # one transaction: separate requests can straddle an account switch.
+            user.update(profile)
         user['csrf_token'] = user.pop('csrf')
         user['permissions'] = {key: user['role']=='admin' for key in ('manageUsers','manageTokens')}
         return web.json_response(user)
@@ -776,7 +894,14 @@ class LocalAPI:
 
     def app(self):
         app=web.Application(middlewares=[self.guard],client_max_size=1024*1024)
+        from cf.hosted.federation import Federation
+        federation = Federation(self)
         app.add_routes([
+            web.get('/api/v1/auth/providers', federation.providers),
+            web.post('/api/v1/auth/start', federation.start),
+            web.get('/api/v1/auth/callback/{provider}', federation.callback),
+            web.post('/api/v1/auth/password', self.change_password),
+            web.post('/api/v1/admin/recovery', self.recover_account),
             web.post('/api/login.php',self.login), web.get('/api/me.php',self.me),
             web.get('/api/v1/accounts/me',self.account_me),
             web.post('/api/v1/admin/licenses',self.licenses),
@@ -792,18 +917,58 @@ class LocalAPI:
         return app
 
 
+async def serve_native(database, port=PORT):
+    """Private developer-host adapter to the SAME LocalAPI and database.
+
+    The owner sends a per-process grant over its private stdin pipe. No public
+    routes, no second account store, and no orphan service after owner exits.
+    """
+    import asyncio
+    import sys
+    grant = sys.stdin.readline().strip()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{48,128}', grant):
+        raise RuntimeError('Native account owner proof required')
+    api = LocalAPI(Registry(database), None)
+    @web.middleware
+    async def private(request, handler):
+        if not hmac.compare_digest(request.headers.get('X-Cinter-Account-Owner', ''), grant):
+            return web.json_response({'error': 'Native account owner required'}, status=403,
+                                     headers={'Cache-Control':'no-store'})
+        return await handler(request)
+    app = api.app()
+    app.middlewares.insert(0, private)
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', port).start()
+        print('CINTER_ACCOUNT_READY', flush=True)
+        await asyncio.to_thread(sys.stdin.read)
+    finally:
+        await runner.cleanup()
+
+
 def main():
     parser=argparse.ArgumentParser(description='UCReg loopback development service (not for production)')
     sub=parser.add_subparsers(dest='command',required=True)
     init=sub.add_parser('initialize')
     init.add_argument('--database',type=Path,required=True)
     init.add_argument('--email',required=True)
+    prepare=sub.add_parser('prepare-local')
+    prepare.add_argument('--database',type=Path,required=True)
     serve=sub.add_parser('serve')
     serve.add_argument('--database',type=Path,required=True)
     serve.add_argument('--site',type=Path,required=True,help='Built Hugo public_html directory')
     serve.add_argument('--port',type=int,default=PORT)
+    native=sub.add_parser('serve-native')
+    native.add_argument('--database',type=Path,required=True)
+    native.add_argument('--port',type=int,choices=range(20350,20360),default=PORT)
     args=parser.parse_args()
-    if args.command=='initialize':
+    if args.command=='serve-native':
+        import asyncio
+        asyncio.run(serve_native(args.database,args.port))
+    elif args.command=='prepare-local':
+        Registry.prepare_local(args.database)
+    elif args.command=='initialize':
         password=getpass.getpass('Local administrator password: ')
         if password!=getpass.getpass('Confirm password: '): parser.error('Passwords do not match')
         Registry.initialize(args.database,args.email,password)

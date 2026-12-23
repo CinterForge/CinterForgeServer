@@ -1,6 +1,6 @@
 # Hosted CinterForge accounts and one-time commerce
 
-This is an independently testable Python service within CinterForgeServer, not a replacement for the local Terminal HTTP/PTY listener or UCREG's existing Registry. The development launcher binds to loopback and permits only Stripe test mode. It does not start or modify the production site, create live accounts or initiate charges. The service is not yet ready for public deployment.
+The active local service is UCReg's session-based API in `ucreg.py` (below). `accounts.py` is its shared account and license ledger. The historical isolated bearer/commerce contract is covered by `test_hosted.py`; `commerce.py` and `http.py` are test-only adapters implemented against that contract after the original modules were absent from the December 23 source. They are not registered in LocalAPI, have no standalone launcher or real Stripe transport, and must not be deployed as a second account authority.
 
 ## Account and namespace contract
 
@@ -14,9 +14,9 @@ The internal `sign_in_verified_identity(provider, subject, device_token)` method
 
 Registered users can edit the active identity's display name and description without consuming any code credit. Historical display names are reserved to the owning account. Portrait and asset-package editing belongs to the existing Card IO/template infrastructure, not yet integrated here. First custom code is free; subsequent new codes consume one paid order exactly once. Switching an available, already owned code is free. `max_codes` is an explicitly configured limit, including the automatic code (ten total in the current test configuration); final allowance and price can be reviewed before release. Profile edits are not metered. Refunds/disputes revoke the purchased grant, not the publisher's historical ownership; a revoked code cannot be selected again. If the active code is revoked, it remains visible as unavailable until the user explicitly chooses an available code; no hidden code switch. The future Card writer must honor availability when connected.
 
-## Development API
+## Historical isolated test API
 
-All account requests except public publisher lookup and Stripe webhook require `Authorization: Bearer <credential>`. Use HTTPS in any non-loopback deployment. All responses are JSON with `Cache-Control: no-store`. Do not expose legacy process-wide local runtime APIs to remote accounts.
+All account requests except public publisher lookup and Stripe webhook require `Authorization: Bearer <credential>`. The test factory accepts loopback non-browser requests only; it is not a deployment server. All responses are JSON with `Cache-Control: no-store`. Do not expose legacy process-wide local runtime APIs to remote accounts.
 
 | Method | Path | Body / purpose |
 |---|---|---|
@@ -32,28 +32,22 @@ All account requests except public publisher lookup and Stripe webhook require `
 
 New public publisher lookup must be routed additively. It cannot replace legacy `/api/assets.php`, `/api/search.php`, existing UCI URL resolution or Identifire publisher archives. Reserved legacy codes are not new-service profiles. Their existing resolution must remain unchanged. Full Registry browsing (existing publishers, search, previews, downloads, recognition and acquisition) and Minecraft Card publication/discovery remain release acceptance gates.
 
-## Stripe contract
+## Isolated commerce test contract
 
-The server selects the Stripe Price ID and entitlement kind from an explicit product catalog. Client-supplied price/owner values do not affect the order. The order's account key is the immutable CinterForge ID; a browser redirect never grants a product. Checkout uses Stripe's hosted page for one-time payment; the customer is never asked to send payment details to CinterForge. Signed webhooks are verified against the original body with a 300-second timestamp tolerance; the service retrieves the actual Checkout Session, line items and expanded PaymentIntent/latest charge, checks mode, account, metadata, quantity and expected price, and transactionally records fulfillment. Duplicate events and duplicate product checkouts are rejected or idempotent as appropriate. An expired/failed pending checkout may be replaced by explicit user action. A transport error is reported; an unresolved pending order requires operator reconciliation rather than automatic retry. The development policy revokes a grant on any refund or dispute, preserves the code reservation, and does not automatically restore a revoked grant; confirm this policy, partial refunds and dispute resolution workflow before release. Corporate support Payment Links are unrelated to these orders. Cloudflare and InterServer remain independently billed providers.
+The server selects the Stripe Price ID and entitlement kind from an explicit product catalog. Client-supplied price/owner values do not affect the order. The order's account key is the immutable CinterForge ID; a browser redirect never grants a product. Checkout uses Stripe's hosted page for one-time payment; the customer is never asked to send payment details to CinterForge. Signed webhooks are verified against the original body with a 300-second timestamp tolerance; the test adapter requests the Checkout Session, line items and PaymentIntent/latest charge from its injected transport, checks mode, account, metadata, quantity and expected price, and transactionally records fulfillment. Duplicate events and duplicate product checkouts are rejected or idempotent as appropriate. An expired/failed pending checkout may be replaced by explicit user action. A transport error is reported; an unresolved pending order requires operator reconciliation rather than automatic retry. The development policy revokes a grant on any refund or dispute, preserves the code reservation, and does not automatically restore a revoked grant; confirm this policy, partial refunds and dispute resolution workflow before release. Corporate support Payment Links are unrelated to these orders. Cloudflare and InterServer remain independently billed providers.
 
-Test-mode-only config fields: `live: false`, `api_version` (actual Stripe account version selected by operator), HTTPS `return_url`, and `catalog` mapping SKU to `kind` (`license` or `publisher_code`) and actual test `price_id`. Environment variables `CINTERFORGE_STRIPE_SECRET_KEY` and `CINTERFORGE_STRIPE_WEBHOOK_SECRET` hold test credentials; never check them in. No test or live prices are fabricated. Only the configured return URL is sent to Stripe. Store-channel entitlement adapters are still required, not bypassed by this development endpoint.
+The injected transport is simulated in the tests; no Stripe credentials, provider HTTP adapter or actual checkout are configured. Live mode is rejected. The adapter is not the production fulfillment implementation; actual Stripe integration, event ordering/reconciliation, tax/refund rules and production security remain separate release gates.
 
 ## Test and run
 
-From the existing repository's parent directory, preserving the calling shell's working directory:
+Use the existing WebApp lifecycle from its repository:
 
 ```sh
-(cd CinterForgeServer && python -m unittest cf.hosted.test_hosted -v)
+./Cinter test local
+./Cinter run local
 ```
 
-For explicit local development, prepare a **new** database path and an audited JSON array of legacy six-character codes (at least `WIZCST`, `POKEMN`, `KONAMI`, and the complete inventory of other reserved codes). Use actual absolute paths, not a production database:
-
-```sh
-(cd CinterForgeServer && python -m cf.hosted initialize --database /absolute/path/accounts-test.sqlite3 --reserved-codes /absolute/path/legacy-codes.json --max-codes 10)
-(cd CinterForgeServer && python -m cf.hosted serve-test --database /absolute/path/accounts-test.sqlite3 --port 20351)
-```
-
-Port 20351 is an example for the historical standalone account test launcher (local UCReg uses 20350; Converter uses 20340). `--commerce-config` enables test Checkout with actual test credentials. No public provider-link route or artificial demo account is available; integration tests inject explicitly simulated verified subjects. For real connected sign-in, implement verified provider callbacks and account recovery, then test with fresh accounts, existing linked identities and real Stripe test webhooks. Before public deployment, complete HTTPS gateway/rate limits, credential rotation/session expiry, CSRF/CORS policy, encrypted secret storage, account recovery, namespace inventory/cutover, backups, auditing, refund policy and application/store adapters. Never deploy this loopback launcher as a public service. The ordinary owner `./Cinter` lifecycle and hosting integration are not changed by this source checkpoint.
+The test command runs both `cf.hosted.test_hosted` and `cf.hosted.test_ucreg` in the managed hosted Python environment. The launcher checks the pinned hosted dependencies and repairs missing/incompatible versions without rebuilding native Terminal or reinitializing the database. The old standalone `python -m cf.hosted serve-test` command is not present; do not use it. The actual account service remains the session-based UCReg API. Integration tests use temporary databases and explicitly simulated verified provider subjects; no provider linking route accepts client-asserted identities.
 
 ## UCReg API local development
 
@@ -65,7 +59,7 @@ Run the focused suite in the hosted environment with `python -B -m unittest cf.h
 
 ### Standalone WebApp development host
 
-Run `./Cinter setup local` and `./Cinter run local` in the sibling `CinterForgeWebApp` checkout. The WebApp-owned live host binds 20380 and the UCReg API on 20350, shares the existing local database and environment, and proxies the internal Hugo server on 20381 and existing public runtime on 20383. The loopback host is not a production deployment. The retired UCReg checkout is not required.
+Terminal `./Cinter all dev` automatically prepares the existing shared local account environment and database. Run `./Cinter run local` from Terminal or the sibling WebApp checkout. Fresh local DBs use unique private bootstrap credentials; existing DBs are never reset. Normal `run local` enables Steam federation without credentials and discovers registered OAuth providers using the existing private CinterForge developer config. No shell exports or alternate startup needed. Legacy account-policy/restricted arguments are regression diagnostics, not required for authentication or staging. Staging is a private live Cloudflare deployment; no local command deploys it. The WebApp-owned live host binds 20380 and the UCReg API on 20350, shares the existing local database and environment, and proxies the internal Hugo server on 20381 and existing public runtime on 20383. The loopback host is not a production deployment. The retired UCReg checkout is not required.
 
 
 ### Account licenses

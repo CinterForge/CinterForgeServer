@@ -242,6 +242,23 @@ class HostedTests(unittest.TestCase):
             self.paid(session)
         self.assertEqual(self.accounts.snapshot(self.account)['entitlements'], [])
 
+    def test_reject_live_mode_and_wrong_account_metadata(self):
+        with self.assertRaises(ValueError):
+            Commerce(self.accounts, self.stripe, {}, 'secret', 'https://ucreg.io/account/', True)
+        self.register()
+        order, session = self.session('code-editor')
+        other = self.accounts.enroll(secrets.token_hex(32))['cinterforge_id']
+        session['client_reference_id'] = other
+        with self.assertRaises(RuntimeError):
+            self.paid(session, 'evt_retry')
+        self.assertEqual(self.accounts.order(self.account, order['order_id'])['status'], 'pending')
+        with self.accounts.transaction() as db:
+            self.assertIsNone(db.execute('SELECT id FROM stripe_events WHERE id=?', ('evt_retry',)).fetchone())
+        session['client_reference_id'] = self.account
+        self.paid(session, 'evt_retry')
+        self.assertEqual(self.accounts.snapshot(self.account)['entitlements'], ['code'])
+        self.assertEqual(self.accounts.snapshot(other)['entitlements'], [])
+
     def test_refund_revokes_even_after_duplicate_paid_event(self):
         self.register()
         _, session = self.session('code-editor')
