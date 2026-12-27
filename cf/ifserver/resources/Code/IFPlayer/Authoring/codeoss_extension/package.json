@@ -32,7 +32,23 @@
     "onCommand:cinterforge.newTerminal",
     "onCommand:cinterforge.newStory",
     "onCommand:cinterforge.importStory",
-    "onCommand:cinterforge.loadStory"
+    "onCommand:cinterforge.loadStory",
+    "onCommand:cinterforge.openFolder",
+    "onCommand:cinterforge.openWorkspace",
+    "onCommand:cinterforge.newMacTerminal",
+    "onCommand:cinterforge.newLinuxTerminal",
+    "onCommand:cinterforge.newWindowsTerminal",
+    "onCommand:cinterforge.newServerLogTerminal",
+    "onCommand:cinterforge.openMacLauncher",
+    "onCommand:cinterforge.openWindowsLauncher",
+    "onCommand:cinterforge.openLinuxLauncher",
+    "onCommand:cinterforge.previewHtml",
+    "onCommand:cinterforge.debugStory",
+    "onLanguage:inform7",
+    "onCommand:cinterforge.previewFile",
+    "onCommand:cinterforge.previewFile.load",
+    "onLanguage:rivescript",
+    "onCommand:cinterforge.previewFile.close"
   ],
   "contributes": {
     "commands": [
@@ -50,15 +66,32 @@
       },
       {
         "command": "cinterforge.buildStory",
-        "title": "CinterForge: Build Story Package"
+        "title": "CinterForge: Build Story Package",
+        "enablement": "!cinterforge.hostTerminal || cinterforge.canBuildStory"
       },
       {
         "command": "cinterforge.newTerminal",
         "title": "CinterForge: New Terminal"
       },
       {
+        "command": "cinterforge.newMacTerminal",
+        "title": "CinterForge: New Mac Terminal"
+      },
+      {
+        "command": "cinterforge.newLinuxTerminal",
+        "title": "CinterForge: New Linux Terminal"
+      },
+      {
+        "command": "cinterforge.newWindowsTerminal",
+        "title": "CinterForge: New Windows Terminal"
+      },
+      {
+        "command": "cinterforge.newServerLogTerminal",
+        "title": "CinterForge: New Server Log Terminal"
+      },
+      {
         "command": "cinterforge.newStory",
-        "title": "New Story\u2026"
+        "title": "New Project\u2026"
       },
       {
         "command": "cinterforge.importStory",
@@ -67,6 +100,56 @@
       {
         "command": "cinterforge.loadStory",
         "title": "Open Story\u2026"
+      },
+      {
+        "command": "cinterforge.openFolder",
+        "title": "CinterForge: Open Local Folder\u2026"
+      },
+      {
+        "command": "cinterforge.openWorkspace",
+        "title": "CinterForge: Open Local Workspace\u2026"
+      },
+      {
+        "command": "cinterforge.openHostLog",
+        "title": "CinterForge: Open Host Log or File\u2026"
+      },
+      {
+        "command": "cinterforge.revealInHostOS",
+        "title": "CinterForge: Reveal in Host File Manager"
+      },
+      {
+        "command": "cinterforge.openMacLauncher",
+        "title": "Mac Launcher"
+      },
+      {
+        "command": "cinterforge.openWindowsLauncher",
+        "title": "Windows Launcher"
+      },
+      {
+        "command": "cinterforge.openLinuxLauncher",
+        "title": "Linux Launcher"
+      },
+      {
+        "command": "cinterforge.previewHtml",
+        "title": "CinterForge: Preview HTML to Side"
+      },
+      {
+        "command": "cinterforge.debugStory",
+        "title": "CinterForge: Build and Play Story",
+        "enablement": "!cinterforge.hostTerminal || cinterforge.canBuildStory"
+      },
+      {
+        "command": "cinterforge.previewFile",
+        "title": "CinterForge: Preview File"
+      },
+      {
+        "command": "cinterforge.storyWorkspace.refresh",
+        "title": "Refresh Story Workspace",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "cinterforge.storySource",
+        "title": "Edit Story Source"
       }
     ],
     "configuration": {
@@ -113,6 +196,16 @@
           ".zil"
         ],
         "configuration": "./zil-language-configuration.json"
+      },
+      {
+        "id": "rivescript",
+        "aliases": [
+          "RiveScript"
+        ],
+        "extensions": [
+          ".rive"
+        ],
+        "configuration": "./rivescript-language-configuration.json"
       }
     ],
     "grammars": [
@@ -130,6 +223,11 @@
         "language": "zil",
         "scopeName": "source.zil",
         "path": "./syntaxes/zil.tmLanguage.json"
+      },
+      {
+        "language": "rivescript",
+        "scopeName": "source.rivescript",
+        "path": "./syntaxes/rivescript.tmLanguage.json"
       }
     ],
     "terminal": {
@@ -137,6 +235,105 @@
         {
           "id": "cinterforge.native",
           "title": "CinterForge Terminal"
+        }
+      ]
+    },
+    "configurationDefaults": {
+      "workbench.colorTheme": "Default Dark Modern"
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "cinterforge.revealInHostOS",
+          "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
+          "group": "navigation@30"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
+          "group": "navigation@35"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "cinterforge.revealInHostOS",
+          "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
+          "group": "navigation@30"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "cinterforge.revealInHostOS",
+          "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
+          "group": "navigation@30"
+        },
+        {
+          "command": "cinterforge.buildStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@40"
+        },
+        {
+          "command": "cinterforge.debugStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@41"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
+          "group": "navigation@35"
+        }
+      ],
+      "openEditors/context": [
+        {
+          "command": "cinterforge.revealInHostOS",
+          "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
+          "group": "navigation@30"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
+          "group": "navigation@35"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "cinterforge.buildStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@40"
+        },
+        {
+          "command": "cinterforge.debugStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@41"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
+          "group": "navigation@35"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "cinterforge.storyWorkspace.refresh",
+          "when": "view == cinterforge.storyWorkspace",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "cinterforge.storySource",
+          "when": "view == cinterforge.storyWorkspace && viewItem == storySource",
+          "group": "inline"
+        }
+      ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "cinterforge.storyWorkspace",
+          "name": "Story",
+          "when": "cinterforge.hostTerminal",
+          "visibility": "visible"
         }
       ]
     }

@@ -13,22 +13,23 @@ SERVER=Path(__file__).resolve().parents[4]
 REPO=SERVER.parent
 if str(SERVER) not in sys.path:
     sys.path.insert(0, str(SERVER))
-from cf.ifserver.engine.build_layout import if_browser_code_root
-
-EXTENSION=if_browser_code_root(REPO)/'IFPlayer'/'Authoring'/'codeoss_extension'/'extension.js'
+from cf.ifserver.maintenance.extension_bundle import authored_extension, render_extension_bundle
 HARNESS=Path(__file__).with_name('codeoss_extension_acceptance.js')
 def _compile(body:dict)->dict:
     return {'compiled':True,'artifact':'story.zblorb','diagnostics':[{'path':str(body.get('path') or '/story.ni'),'line':2,'column':3,'message':'fixture diagnostic'}]}
 def run(codeoss_build:Path,node:Path)->None:
     from cf.ifserver.engine.code_bridge import CodeBridge
     workbench=codeoss_build/'out'/'vs'/'code'/'browser'/'workbench'/'workbench.html'
-    staged_extension=codeoss_build/'extensions'/'cinterforge-if'/'extension.js'
+    staged_extension=codeoss_build/'extensions'/'cinterforge-if'/'extension.bundle.js'
     if not workbench.is_file(): raise RuntimeError(f'Staged Code - OSS workbench is missing: {workbench}')
     if not staged_extension.is_file(): raise RuntimeError(f'Staged CinterForge Code - OSS extension is missing: {staged_extension}')
-    if staged_extension.read_bytes()!=EXTENSION.read_bytes(): raise RuntimeError('Staged CinterForge extension does not match maintained source')
+    if staged_extension.read_bytes()!=render_extension_bundle(authored_extension()).encode(): raise RuntimeError('Staged CinterForge extension does not match maintained source')
     if not node.is_file(): raise RuntimeError(f'Pinned Code - OSS Node executable is missing: {node}')
-    with tempfile.TemporaryDirectory(prefix='cinterforge-code-acceptance-') as tmp:
+    from cf.ifserver.engine.build_layout import if_intermediates_root
+    tests=if_intermediates_root(REPO)/'Tests'; tests.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='CodeAcceptance-',dir=tests) as tmp:
         project=Path(tmp)/'project'; project.mkdir(); (project/'story.ni').write_text('"Acceptance" by CinterForge\nThe Lab is a room.\n',encoding='ascii')
+        source=project/'Project/Source'; source.mkdir(parents=True); (source/'story.ni').write_text((project/'story.ni').read_text())
         bridge=CodeBridge(project,compile_callback=_compile); session={'last_command':'','last_response':'','current_room':'Lab'}
         class Handler(BaseHTTPRequestHandler):
             def _cors(self): self.send_header('Access-Control-Allow-Origin','*'); self.send_header('Access-Control-Allow-Headers','Content-Type')
@@ -65,6 +66,7 @@ def run(codeoss_build:Path,node:Path)->None:
                     elif self.path=='/host/code-shell-open': payload={'ok':True,'id':str(body.get('id') or 'terminal-1'),'shell':'fixture','pid':1}
                     elif self.path in ('/host/code-shell-write','/host/code-shell-close'): payload={'ok':True}
                     else: status,payload=404,{'ok':False,'error':'not found'}
+                except FileNotFoundError as exc: status,payload=404,{'ok':False,'error':str(exc),'error_code':'not_found'}
                 except Exception as exc: status,payload=400,{'ok':False,'error':str(exc)}
                 data=json.dumps(payload).encode('utf-8'); self.send_response(status); self._cors(); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
             def log_message(self,*_args): pass

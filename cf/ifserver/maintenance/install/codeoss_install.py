@@ -898,18 +898,9 @@ def _ensure_extension_nls_files(web: Path) -> int:
 
 def _stage_cinterforge_extension(web: Path) -> None:
     """Refresh the CinterForge-owned extension without rebuilding upstream Code - OSS."""
+    from ..extension_bundle import stage_extension
     extension_source = if_browser_code_root(_project_root()) / "IFPlayer" / "Authoring" / "codeoss_extension"
-    extension_target = web / "extensions" / "cinterforge-if"
-    if not (extension_source / "package.json").is_file() or not (extension_source / "extension.js").is_file():
-        raise RuntimeError(f"CinterForge Code - OSS extension is incomplete: {extension_source}")
-    if extension_target.exists():
-        shutil.rmtree(extension_target)
-    extension_target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(extension_source, extension_target)
-    # Publish one self-contained browser-worker entry. The worker cannot use
-    # vscode.workspace.fs + new Function to load its own split source at startup.
-    from ..extension_bundle import build_extension_bundle
-    build_extension_bundle(extension_target)
+    stage_extension(extension_source, web / "extensions" / "cinterforge-if")
 
 
 def _referenced_root_node_modules(*roots: Path) -> set[str]:

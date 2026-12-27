@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish one built IF Player closure. Shared Asset URLs are external runtime references."""
+"""Publish the selected built Story Site with its embedded playable Game."""
 from __future__ import annotations
 
 import sys
@@ -9,10 +9,9 @@ from pathlib import Path
 _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parents[3]
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shutil
 from pathlib import Path
 
-from cf.io.CinterIO import cinterforgeBuildsRootPath
 
 DEFAULT_PROVIDER='cloudflare_r2_usdz'
 DEFAULT_PREFIX='interactive-fiction/games'
@@ -106,42 +105,161 @@ def stage_public_project(project: Path, approval: Path, destination: Path) -> di
         raise
 
 
-def publish(repo:Path, story_id:str, *, config:Path|None=None, provider:str|None=None, prefix:str|None=None, public_project_files:Path|None=None)->str:
-    repo=repo.resolve(); story_id=story_id.strip()
-    if not story_id or '/' in story_id or '\\' in story_id or '..' in story_id: raise RuntimeError(f'Invalid story id: {story_id!r}')
-    from cf.ifserver.data.project_paths import project_game_root, story_root
-    game=project_game_root(story_root()/story_id)
-    if not game.is_dir(): raise RuntimeError(f'Built IF game missing: {game}')
-    if (game/'Assets').exists(): raise RuntimeError(f'{story_id}: shared Assets leaked into built game')
-    if not (game/'index.html').is_file(): raise RuntimeError(f'{story_id}: Play/index.html missing from built game')
-    config=_config_path(config); provider=(provider or os.environ.get('CINTERFORGE_IF_GAME_PUBLISH_PROVIDER') or os.environ.get('CINTERFORGE_ASSETS_CLOUDFLARE_PROVIDER') or DEFAULT_PROVIDER).strip()
-    base_prefix=(prefix or os.environ.get('CINTERFORGE_IF_GAME_PUBLISH_PREFIX') or DEFAULT_PREFIX).strip('/')
-    remote_prefix=f'{base_prefix}/{story_id}'
-    cfg=_provider_config(config,provider); public=_public_base(cfg)
-    sync=repo/'CinterForgeServer/cf/build_cinterforge/publishing/cloudflare_r2_sync.py'
-    if not sync.is_file(): raise RuntimeError(f'Cloudflare sync tool missing: {sync}')
-    # Shared Assets are external runtime references. Build/publish deliberately
-    # does not require, upload, or validate a local Assets tree; the generated
-    # Cloudflare URLs are trusted here and resolved by the Player at runtime.
-    command=[sys.executable,str(sync),'upload-sync','--config',str(config),'--provider',provider,'--prefix',remote_prefix,'--local',str(game),'--extension','','--allow-upload']
-    print(f'[if-game-publish] START story={story_id} local={game} remote={remote_prefix}',flush=True)
-    subprocess.run(command,cwd=repo,check=True)
-    if public_project_files is not None:
-        builds=Path(cinterforgeBuildsRootPath())
-        scratch=builds/'Intermediates/InteractiveFiction/PublicProject'
-        scratch.mkdir(parents=True,exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='publish-',dir=scratch) as directory:
-            snapshot=Path(directory)/story_id
-            stage_public_project(story_root()/story_id,public_project_files,snapshot)
-            project_prefix=f'interactive-fiction/projects/{story_id}'
-            subprocess.run([sys.executable,str(sync),'upload-sync','--config',str(config),'--provider',provider,'--prefix',project_prefix,'--local',str(snapshot),'--extension','','--allow-upload'],cwd=repo,check=True)
-            print(f'[if-game-publish] Public project manifest {public}/{project_prefix}/manifest.json',flush=True)
-    print(f'[if-game-publish] COMPLETE story={story_id}',flush=True)
-    return f"{public}/{remote_prefix}/index.html"
+
+def _project(project: Path) -> Path:
+    project = Path(project).expanduser()
+    if (not project.is_absolute() or not re.fullmatch(r'STORY-[A-Za-z0-9][A-Za-z0-9_-]*', project.name)
+            or not project.is_dir() or any(p.is_symlink() for p in (project, *project.parents))):
+        raise ValueError(f'Invalid selected Story project: {project}')
+    return project.resolve()
+
+
+def _inventory(site: Path) -> dict[str, Path]:
+    """Select generated public members only; never stage another Site copy."""
+    if site.is_symlink() or not site.is_dir():
+        raise RuntimeError(f'Build the Story before publishing: {site}')
+    files = {}
+    ignored = {'.DS_Store', 'Thumbs.db', 'desktop.ini', 'Icon\r', '__MACOSX'}
+    private = {'source', 'intermediates', 'validation', 'sitebuild', 'authoring', 'server',
+               '__pycache__', 'worlddata', 'assets'}
+    suffixes = {'.ni', '.i7x', '.inf', '.rive', '.py', '.pyc', '.sh', '.bat', '.ps1',
+                '.zip', '.tar', '.gz', '.log', '.pem', '.key', '.env', '.bak', '.tmp', '.partial'}
+    for path in sorted(site.rglob('*')):
+        rel = path.relative_to(site)
+        if path.is_symlink():
+            raise RuntimeError(f'Private or scratch member in Story Site: {rel}')
+        if any(part in ignored or part.startswith('._') for part in rel.parts):
+            continue
+        if (any(part.startswith('.') or part.casefold() in private for part in rel.parts)
+                or path.suffix.casefold() in suffixes):
+            raise RuntimeError(f'Private or scratch member in Story Site: {rel}')
+        if path.is_file():
+            files[rel.as_posix()] = path
+        elif not path.is_dir():
+            raise RuntimeError(f'Unsupported Story Site member: {rel}')
+    return files
+
+
+def _validated_site(project: Path) -> tuple[dict, dict[str, Path]]:
+    from cf.build_cinterforge.interactiveFiction.build_if_packs import _validate_pack
+    from cf.ifserver.data.project_source import verify_inform7_candidate_source
+    site = project / 'Site'
+    files = _inventory(site)
+    required = {'index.html', 'play.html', 'site-manifest.json', 'Game/index.html', 'Game/manifest.json'}
+    if not required <= files.keys():
+        raise RuntimeError('Build the Story before publishing: missing Site or playable Game')
+    manifest = json.loads(files['site-manifest.json'].read_text(encoding='utf-8'))
+    game = json.loads(files['Game/manifest.json'].read_text(encoding='utf-8'))
+    if (manifest.get('schema') != 'cinterforge.story.site.v1' or manifest.get('game_entry') != 'Game/index.html'
+            or game.get('story_id') != project.name or game.get('presentation') != 'terminal'
+            or game.get('interpreter') != 'glulxe'):
+        raise RuntimeError('Invalid Site/Game identity; rebuild the Story')
+    _validate_pack(site / 'Game', project.name)
+    # Terminal validation already verified every sealed Game member. Only
+    # the authored-input freshness check remains; do not hash the Game twice.
+    receipt = json.loads(files['Game/Story/candidate.json'].read_text(encoding='utf-8'))
+    verify_inform7_candidate_source(project, receipt)
+    if receipt.get('source_sha256') != manifest.get('source_sha256'):
+        raise RuntimeError('Site and Game source mismatch; rebuild the Story')
+    return manifest, files
+
+
+def _remote_keys(remote: dict, prefix: str) -> None:
+    # Never act on an object outside the exact selected Story and channel.
+    if any(row.get('key') != prefix + '/' + rel for rel, row in remote.items()):
+        raise RuntimeError(f'Unexpected remote object outside Story prefix: {prefix}')
+
+
+def _md5(path: Path) -> str:
+    h = hashlib.md5(usedforsecurity=False)
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _connection(channel: str, config: Path | None, provider: str):
+    from cf.build_cinterforge.publishing import content_catalog, cloudflare_r2_sync as r2
+    if os.environ.get('CINTERFORGE_SETUP_DISABLE_UPLOADS') == '1':
+        raise RuntimeError('Publication disabled for Setup/tester')
+    route = content_catalog.destination(channel)
+    # The transport owns config discovery and selects the exact channel bucket.
+    cfg = r2._load_config(config or Path.home() / 'cfdev/config.json', provider, required_bucket=route['bucket'])
+    return route, cfg
+
+
+def publish(project: Path, *, channel: str, config: Path | None = None, provider: str = 'auto') -> str:
+    from cf.build_cinterforge.publishing import content_catalog, cloudflare_r2_sync as r2
+    project = _project(project)
+    manifest, files = _validated_site(project)
+    route, cfg = _connection(channel, config, provider)
+    prefix = route['games'] + '/' + project.name
+    print(f'[story-publish] {channel}: {cfg["bucket"]}/{prefix} ({len(files)} files)', flush=True)
+    games, etag_revision = content_catalog.read_games(cfg, route)
+    remote = r2._list_remote(cfg, prefix)
+    _remote_keys(remote, prefix)
+    # No timestamped releases or upload cache in Site. Same-content members
+    # are reused; unknown/multipart ETags never imply equality by size alone.
+    digests = {}
+    for rel, path in files.items():
+        old = remote.get(rel, {})
+        etag = str(old.get('etag', '')).strip('"').lower()
+        if old.get('size') == path.stat().st_size and re.fullmatch(r'[0-9a-f]{32}', etag):
+            digests[rel] = _md5(path)
+            if digests[rel] == etag:
+                continue
+        r2._put_file(cfg, prefix + '/' + rel, path)
+    verified = r2._list_remote(cfg, prefix)
+    _remote_keys(verified, prefix)
+    for rel, path in files.items():
+        row = verified.get(rel, {})
+        etag = str(row.get('etag', '')).strip('"').lower()
+        if (row.get('size') != path.stat().st_size or
+                (re.fullmatch(r'[0-9a-f]{32}', etag) and (digests.get(rel) or _md5(path)) != etag)):
+            raise RuntimeError(f'Story upload verification failed: {rel}')
+    for rel in sorted(verified.keys() - files.keys()):
+        r2._delete(cfg, prefix + '/' + rel)
+    # Register only a complete verified Site. Conditional catalog writes avoid
+    # losing a concurrent publisher's other Story entries.
+    games[project.name] = {'title': manifest.get('title') or project.name,
+                           'site': '/' + prefix + '/index.html', 'game': '/' + prefix + '/Game/index.html'}
+    content_catalog.write_landing(cfg, channel, route)
+    content_catalog.write_games(cfg, route, games, etag_revision)
+    url = route['domain'] + '/' + prefix + '/index.html'
+    print(f'[story-publish] URL {url}', flush=True)
+    return url
+
+
+def unpublish(project: Path, *, channel: str, config: Path | None = None, provider: str = 'auto') -> None:
+    from cf.build_cinterforge.publishing import content_catalog, cloudflare_r2_sync as r2
+    project = _project(project)
+    route, cfg = _connection(channel, config, provider)
+    prefix = route['games'] + '/' + project.name
+    remote = r2._list_remote(cfg, prefix)
+    _remote_keys(remote, prefix)
+    games, etag = content_catalog.read_games(cfg, route)
+    if project.name in games:
+        del games[project.name]
+        content_catalog.write_games(cfg, route, games, etag)
+    for rel in sorted(remote):
+        r2._delete(cfg, prefix + '/' + rel)
+    if r2._list_remote(cfg, prefix):
+        raise RuntimeError(f'Story unpublish incomplete: {prefix}')
+    print(f'[story-unpublish] Removed {channel}: {project.name}', flush=True)
 
 
 def main(argv=None):
-    ap=argparse.ArgumentParser(); ap.add_argument('--repo-root',type=Path,required=True); ap.add_argument('--story-id',required=True); ap.add_argument('--config',type=Path); ap.add_argument('--provider'); ap.add_argument('--prefix'); ap.add_argument('--public-project-files',type=Path,help='Explicit reviewed project file list; do not expose source by default'); a=ap.parse_args(argv)
-    url=publish(a.repo_root,a.story_id,config=a.config,provider=a.provider,prefix=a.prefix,public_project_files=a.public_project_files)
-    print(f'[if-game-publish] URL {url}',flush=True); return 0
-if __name__=='__main__': raise SystemExit(main())
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--project', type=Path, required=True)
+    ap.add_argument('--config', type=Path)
+    ap.add_argument('--channel', choices=('internal', 'beta', 'release'), required=True)
+    ap.add_argument('--provider', default='auto')
+    ap.add_argument('--unpublish', action='store_true')
+    a = ap.parse_args(argv)
+    operation = unpublish if a.unpublish else publish
+    operation(a.project, channel=a.channel, config=a.config, provider=a.provider)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

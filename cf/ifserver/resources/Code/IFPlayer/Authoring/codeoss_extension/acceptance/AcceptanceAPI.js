@@ -1,3 +1,19 @@
+/*
+ * CINTERFORGE SOURCE HEADER — cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/acceptance/AcceptanceAPI.js
+ * PURPOSE: Provides the AcceptanceAPI integration within the existing Code-OSS extension and authenticated Terminal host bridge.
+ * OWNERSHIP: Server owns this shared extension; native Terminal, WebApp and IFPlayer consume it.
+ * STARTUP: Called or loaded by the existing lifecycle/entry point; no
+ *          hidden dependency provisioning or alternate VM is allowed.
+ * SHUTDOWN: Release only resources explicitly owned by this component.
+ * CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
+ * KEY CLASSES / METHODS:
+ *   acceptanceCodeCommand: Handle acceptance code command through this component's established interfaces.
+ *   acceptanceSessionCommand: Handle acceptance session command through this component's established interfaces.
+ *   acceptanceSessionState: Handle acceptance session state through this component's established interfaces.
+ * MAINTENANCE: Keep generated outputs in sibling Builds or the actual
+ * Steam library; do not change Lagomorph timings, user assets or guest
+ * readiness without tracing their real callers and failure boundaries.
+*/
 /* CinterForge Code - OSS classic front-end script. ASCII source only. */
 (function (C) {
     'use strict';

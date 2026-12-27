@@ -1,3 +1,20 @@
+/*
+ * CINTERFORGE SOURCE HEADER — cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/terminals/ZMachineTerminal.js
+ * PURPOSE: Provides the ZMachineTerminal integration within the existing Code-OSS extension and authenticated Terminal host bridge.
+ * OWNERSHIP: Server owns this shared extension; native Terminal, WebApp and IFPlayer consume it.
+ * STARTUP: Called or loaded by the existing lifecycle/entry point; no
+ *          hidden dependency provisioning or alternate VM is allowed.
+ * SHUTDOWN: Release only resources explicitly owned by this component.
+ * CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
+ * KEY CLASSES / METHODS:
+ *   ZMachineTerminal: Handle zmachine terminal through this component's established interfaces.
+ *   delay: Handle delay through this component's established interfaces.
+ *   poll: Poll poll for this module.
+ *   loop: Handle loop through this component's established interfaces.
+ * MAINTENANCE: Keep generated outputs in sibling Builds or the actual
+ * Steam library; do not change Lagomorph timings, user assets or guest
+ * readiness without tracing their real callers and failure boundaries.
+*/
 /* CinterForge Code - OSS classic front-end script. ASCII source only. */
 (function (C) {
     'use strict';
@@ -44,9 +61,31 @@
             this.lastInputPacketAt = -Infinity;
 
             this.submittedCommands = [];
+            this.hostChannel = null;
+            this.hostSubscriptionId = 'zmachine-' + Math.random().toString(36).slice(2);
         }
 
         open() {
+            if (C.browserProjectEnabled) { this.writeEmitter.fire('Published project — play opens the built game; site opens the built website.\r\n> '); return; }
+            // Inside the Terminal-hosted workbench, the original interpreter is
+            // owned by CinterForgeTerminal.js. Its actual output/input is bridged here;
+            // do not call IFPlayer-only /host/player-session endpoints.
+            if (C.terminalHostEnabled) {
+                if (typeof BroadcastChannel !== 'function') {
+                    this.writeEmitter.fire('ERROR: Z-Machine host channel unavailable\r\n');
+                    return;
+                }
+                this.hostChannel = new BroadcastChannel('cinterforge-terminal-zmachine');
+                this.hostChannel.onmessage = event => {
+                    const message = event.data || {};
+                    if (message.id !== this.hostSubscriptionId) return;
+                    if (message.type === 'output' && typeof message.text === 'string') {
+                        this.writeEmitter.fire(message.text.replace(/\r?\n/g, '\r\n'));
+                    }
+                };
+                this.hostChannel.postMessage({type: 'subscribe', id: this.hostSubscriptionId});
+                return;
+            }
             this.writeEmitter.fire(
                 'Z-Machine Interpreter\r\n> '
             );
@@ -242,6 +281,11 @@
 
         close() {
             this.timer = null;
+            if (this.hostChannel) {
+                this.hostChannel.postMessage({type: 'unsubscribe', id: this.hostSubscriptionId});
+                this.hostChannel.close();
+                this.hostChannel = null;
+            }
         }
 
         async submit() {
@@ -252,6 +296,14 @@
 
             this.writeEmitter.fire('\r\n');
 
+            if (C.browserProjectEnabled) {
+                try {
+                    if (command === 'play') await vscode.commands.executeCommand('cinterforge.playPublishedStory');
+                    else if (command === 'site') await vscode.commands.executeCommand('cinterforge.previewFile',vscode.Uri.from({scheme:'cinterforge',path:'/Site/index.html'}),true,true);
+                    else if (command) this.writeEmitter.fire('Commands: play, site. Native shell/build requires Terminal.\r\n');
+                } catch (error) { this.writeEmitter.fire('ERROR: '+error.message+'\r\n'); }
+                this.writeEmitter.fire('> '); return;
+            }
             if (command) {
                 this.submittedCommands.push(
                     command
@@ -263,6 +315,12 @@
                 return;
             }
 
+            if (this.hostChannel) {
+                this.hostChannel.postMessage({
+                    type: 'input', id: this.hostSubscriptionId, text: command
+                });
+                return;
+            }
             this.busy = true;
 
             try {

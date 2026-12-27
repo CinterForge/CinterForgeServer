@@ -222,7 +222,8 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             'CINTER_AUTH_DISCORD_CLIENT_ID':'incomplete',
             'CINTER_AUTH_APPLE_CLIENT_ID':'apple-client',
             'CINTER_AUTH_APPLE_CLIENT_SECRET':'apple-secret'}}}}))
-        with patch('cf.hosted.federation.Path.home',return_value=root), patch.dict(os.environ,{},clear=True):
+        with patch('cf.hosted.federation.Path.home',return_value=root), patch.dict(os.environ,{},clear=True), \
+                self.assertLogs('cf.hosted.federation',level='WARNING') as messages:
             config = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config
             self.assertEqual(set(config),{'steam','google'})
             self.assertEqual(config['google'],('google-client','google-secret'))
@@ -231,6 +232,8 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Federation(LocalAPI(self.registry,None)).config,{})
             path.write_text('{invalid json')
             self.assertEqual(set(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config),{'steam'})
+        self.assertTrue(any('incomplete developer provider configuration: discord' in line for line in messages.output))
+        self.assertTrue(any('unable to read private developer provider configuration' in line for line in messages.output))
 
     async def test_login_me_logout_and_reopen(self):
         self.assertEqual((await self.client.get('/api/me.php')).status,401)
@@ -680,29 +683,124 @@ class UCRegStorageTests(unittest.TestCase):
         self.assertEqual(lifecycle['HUGO_PORT'],20381)
         self.assertNotEqual(PORT,20340)
 
-    def test_managed_hosted_dependency_repair(self):
-        import subprocess
+    def test_shared_runtimeenv_dependency_repair(self):
+        import subprocess, contextlib, io
         from unittest.mock import Mock
         root = Path(__file__).resolve().parents[3]
         lifecycle = runpy.run_path(str(root/'CinterForgeWebApp/Cinter'))
         require = lifecycle['require_environment']
         with tempfile.TemporaryDirectory() as directory:
-            python = Path(directory)/'python'
+            runtime = Path(directory)/'RuntimeEnv'
+            python = runtime/'python/bin/cinter-python'
+            python.parent.mkdir(parents=True)
             python.touch()
-            for code in (0, 1):
-                with self.subTest(probe_returncode=code):
+            for results, archive, builds, succeeds in (
+                    ([0], None, False, True),
+                    ([1, 0], None, True, True),
+                    ([1, 0], (runtime/'RuntimeEnv.zip', {}), False, True),
+                    ([1, 1], (runtime/'RuntimeEnv.zip', {}), False, False)):
+                with self.subTest(results=results, archive=archive):
+                    owner = Mock()
+                    owner._server_environment_target.return_value = ('linux', 'x64')
+                    owner._server_environment_root.return_value = runtime
+                    owner.runtime_python_environment.return_value = {'PYTHONNOUSERSITE':'1'}
                     execute = Mock()
-                    with patch.dict(require.__globals__, {'PYTHON': python, 'execute': execute}), \
-                            patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], code)) as probe:
-                        require()
-                    self.assertEqual(probe.call_count, 1)
-                    if code == 0:
-                        execute.assert_not_called()
+                    accepted = Mock(return_value=archive)
+                    with patch.dict(require.__globals__, {'runtime_owner': lambda: owner, 'execute': execute,
+                                                          'accepted_account_archive': accepted}), \
+                            patch.object(subprocess, 'run', side_effect=[subprocess.CompletedProcess([], code, 'RuntimeEnv verified\n' if code == 0 else '', 'fixture diagnostic' if code else '') for code in results]) as probe, \
+                            contextlib.redirect_stdout(io.StringIO()) as captured:
+                        if succeeds:
+                            self.assertEqual(require(), python)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, 'No repeated rebuild'):
+                                require()
+                    self.assertNotIn('fixture diagnostic', captured.getvalue())
+                    self.assertNotIn('probe failed', captured.getvalue())
+                    self.assertEqual(probe.call_count, len(results))
+                    for call in probe.call_args_list:
+                        self.assertEqual(call.args[0][:4], [str(python), '-B', '-I', '-c'])
+                        self.assertEqual(call.kwargs['cwd'], runtime)
+                        self.assertEqual(call.kwargs['env'], {'PYTHONNOUSERSITE':'1'})
+                    owner._server_environment_root.assert_called_once_with(lifecycle['BUILDS'])
+                    if builds:
+                        execute.assert_called_once()
+                        self.assertEqual(execute.call_args.args[-3:], ('all', 'runtimeenv', 'linux'))
                     else:
-                        self.assertEqual(execute.call_count, 3)
-                        self.assertEqual(execute.call_args_list[0].args[1:4], ('-m', 'pip', 'install'))
-                        self.assertEqual(execute.call_args_list[1].args[1:], ('-m', 'pip', 'check'))
-                        self.assertEqual(execute.call_args_list[2].args[0], str(python))
+                        execute.assert_not_called()
+                    if results[0] == 0:
+                        owner.prepare_runtime_environment.assert_not_called()
+                        accepted.assert_not_called()
+                    else:
+                        owner.prepare_runtime_environment.assert_called_once_with(lifecycle['BUILDS'], 'linux')
+
+    def test_local_acceptance_never_builds_runtime(self):
+        from unittest.mock import Mock
+        import subprocess
+        lifecycle=runpy.run_path(str(Path(__file__).resolve().parents[3]/'CinterForgeWebApp/Cinter'))
+        require=lifecycle['require_environment']
+        with tempfile.TemporaryDirectory() as directory:
+            runtime=Path(directory)/'RuntimeEnv'; python=runtime/'python/bin/cinter-python'
+            python.parent.mkdir(parents=True); python.touch()
+            owner=Mock(); owner._server_environment_target.return_value=('linux','x64'); owner._server_environment_root.return_value=runtime; owner.runtime_python_environment.return_value={}
+            execute=Mock(); accepted=Mock()
+            with patch.dict(require.__globals__, {'runtime_owner':lambda:owner, 'execute':execute, 'accepted_account_archive':accepted}), patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','missing bcrypt')):
+                with self.assertRaisesRegex(RuntimeError,'not ready for Test'):
+                    lifecycle['test']()
+            execute.assert_not_called(); accepted.assert_not_called(); owner.prepare_runtime_environment.assert_not_called()
+
+    def test_accepted_account_archive_requires_current_pins(self):
+        import zipfile
+        from unittest.mock import Mock
+        root = Path(__file__).resolve().parents[3]
+        lifecycle = runpy.run_path(str(root/'CinterForgeWebApp/Cinter'))
+        pins = lifecycle['account_pins']()
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory)/'RuntimeEnv.zip'
+            owner = Mock()
+            owner._runtime_owner_archive.return_value = archive
+            owner._cached_runtime_candidate.return_value = (archive, {'verified': True})
+            for omitted in (None, 'bcrypt'):
+                wheels = {f'{name}-{version}-py3-none-any.whl': 'fixture' for name, version in pins.items() if name != omitted}
+                with zipfile.ZipFile(archive, 'w') as payload:
+                    payload.writestr('manifest.json', json.dumps({'wheels': wheels}))
+                result = lifecycle['accepted_account_archive'](owner, 'linux', pins)
+                if omitted:
+                    self.assertIsNone(result)
+                else:
+                    self.assertEqual(result, (archive, {'verified': True}))
+
+    def test_runtimeenv_consumer_python_isolation(self):
+        import subprocess, sys
+        root = Path(__file__).resolve().parents[3]
+        lifecycle = runpy.run_path(str(root/'CinterForgeWebApp/Cinter'))
+        owner = lifecycle['runtime_owner']()
+        poisoned = dict(os.environ, PYTHONPATH='/invalid', PYTHONHOME='/invalid',
+                        PYTHONEXECUTABLE='/invalid', __PYVENV_LAUNCHER__='/invalid',
+                        VIRTUAL_ENV='/invalid', DYLD_LIBRARY_PATH='/invalid')
+        clean = owner.runtime_python_environment(poisoned)
+        for key in ('PYTHONPATH','PYTHONHOME','PYTHONEXECUTABLE','__PYVENV_LAUNCHER__','VIRTUAL_ENV','DYLD_LIBRARY_PATH'):
+            self.assertNotIn(key, clean)
+        self.assertEqual(clean['PYTHONNOUSERSITE'], '1')
+        result = subprocess.run([sys.executable, '-B', '-I', '-c', 'import sys; print(sys.executable)'],
+                                env=clean, capture_output=True, text=True, check=True)
+        self.assertEqual(Path(result.stdout.strip()).resolve(), Path(sys.executable).resolve())
+        from unittest.mock import Mock
+        execute = Mock()
+        run = lifecycle['runtime_execute']
+        with patch.dict(run.__globals__, {'execute':execute, 'runtime_owner':lambda:owner}):
+            run(sys.executable, '-m', 'cf.hosted.ucreg', cwd=root, env=poisoned)
+        self.assertEqual(execute.call_args.args[1:4], ('-B','-E','-s'))
+        self.assertNotIn('PYTHONHOME', execute.call_args.kwargs['env'])
+
+    def test_runtimeenv_account_dependencies_are_canonical(self):
+        from cf.build_cinterforge.runtime import developer_runtime_bundle as runtime
+        requirements = (Path(__file__).resolve().parents[2]/'requirements.txt').read_text()
+        names = {'aiohttp', 'bcrypt', 'pyjwt', 'cryptography'}
+        for inform in (False, True):
+            selected = runtime._runtime_requirements_text(requirements, inform=inform).splitlines()
+            self.assertEqual(names, {line.split('==', 1)[0].lower() for line in selected} & names)
+        self.assertNotIn('aiohttp==', (Path(__file__).parent/'requirements.txt').read_text())
 
     def test_existing_database_migrates_without_replacing_records(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -854,15 +952,17 @@ class UCRegStorageTests(unittest.TestCase):
             run(True)
         prepare.assert_called_once()
         self.assertIn('--account-policy', execute.call_args.args)
-        self.assertIn(lifecycle['DATABASE'], execute.call_args.args)
+        self.assertNotIn('--database', execute.call_args.args)
+        self.assertNotIn('--cloudflare', execute.call_args.args)
         restricted = lifecycle['run_restricted']
         execute.reset_mock()
         build = Mock()
-        with patch.dict(restricted.__globals__, {'build_restricted': build, 'execute': execute}):
+        with patch.dict(restricted.__globals__, {'build_restricted': build, 'execute': execute, 'RESTRICTED': Path(tempfile.gettempdir())}):
             restricted()
         build.assert_called_once()
         self.assertIn('--restricted', execute.call_args.args)
-        self.assertIn(lifecycle['DATABASE'], execute.call_args.args)
+        self.assertNotIn('--database', execute.call_args.args)
+        self.assertNotIn('--cloudflare', execute.call_args.args)
         self.assertIn(lifecycle['LOCAL_ORIGIN'], execute.call_args.args)
 
     def test_terminal_run_local_delegates_to_shared_owner(self):
@@ -873,13 +973,15 @@ class UCRegStorageTests(unittest.TestCase):
         sys.path.insert(0, str(terminal))
         try:
             from host.lifecycle import development
-            from webapp.runtime import CinterForgePaths
-            execute = Mock()
-            with patch.object(development, 'managed_build_environment', return_value=(Path('/managed/python'), {'PATH':'/managed'})), \
-                 patch.object(development, 'run', execute), \
-                 patch.object(CinterForgePaths, 'application_root', return_value=Path('/managed/root')):
-                self.assertEqual(development.command(terminal, root/'Builds', ['run','local','--account-policy']), 0)
-            execute.assert_called_once_with(root/'CinterForgeWebApp', Path('/managed/python'), '-B', root/'CinterForgeWebApp/Cinter', 'run','local','--account-policy', env={'PATH':'/managed'})
+            lifecycle=runpy.run_path(str(terminal/'Cinter'))
+            for args in (['run','local'], ['run','local','--account-policy']):
+                with self.subTest(args=args):
+                    execute=Mock()
+                    with patch.object(development, 'managed_build_environment') as build_env, \
+                         patch.object(development, 'run', execute):
+                        self.assertEqual(lifecycle['main'](args), 0)
+                    execute.assert_called_once_with(root/'CinterForgeWebApp', sys.executable, '-B', root/'CinterForgeWebApp/Cinter', *args)
+                    build_env.assert_not_called()
         finally:
             sys.path.remove(str(terminal))
 
@@ -921,13 +1023,12 @@ class UCRegLiveWebAppTests(unittest.IsolatedAsyncioTestCase):
         webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
         script = r'''
 const fs=require('fs'), vm=require('vm'), assert=require('assert');
-global.window=global; global.Cinter={gWorkspaceLocalPreview:true,gUCRegData:{private:'keep'}};
+global.window=global; global.location=new URL('http://localhost:20380'); global.document={documentElement:{dataset:{}}};
 const root='static/Code/';
 const run=path=>vm.runInThisContext(fs.readFileSync(root+path,'utf8'),{filename:path});
 run('Cinter/Document/CinterUCI.js');
 run('Components/CardSearchProvider.js');
-const main=fs.readFileSync(root+'CinterForge.js','utf8');
-vm.runInThisContext(main.slice(main.indexOf('Cinter._parseRegistryCsvLine ='),main.indexOf('/*\nStage Manager',main.indexOf('Cinter._parseRegistryCsvLine ='))));
+run('CinterForge.js'); Object.assign(Cinter,{gWorkspaceLocalPreview:true,gUCRegData:{private:'keep'}});
 global.JSZip=require('./static/Code/Libs/Zip/jszip.min.js');
 run('Workspaces/Identifire/Identifire.js');
 run('Workspaces/Universe/Universe.js');
@@ -1134,16 +1235,17 @@ vm.runInThisContext(fs.readFileSync('static/Code/Workspaces/Universe/Universe.js
         script = r"""
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
 const source=fs.readFileSync('static/Code/CinterForge.js','utf8');
-const start=source.indexOf('Cinter.Accounts = {');
-const end=source.indexOf('/*\n * Public site capability adapter.',start);
-const Cinter={}, window=new EventTarget();
+const window=new EventTarget(), document=new EventTarget();
+window.location=new URL('http://localhost:20380');document.documentElement={dataset:{}};
+let intervals=[];window.setInterval=(fn,ms)=>intervals.push({fn,ms});document.hidden=false;
 let events=0; window.addEventListener('cinterforge-account-changed',()=>events++);
-let current=null, next=null;
+let current=null, next=null, waitForAbort=false, deadline=null;
 const profile=(id,rights=[])=>({cinterforge_id:id,csrf_token:'csrf-'+id,owned_skus:rights,entitlements:rights});
 const response=(status,data)=>({status,ok:status===200,json:async()=>data});
 const fetch=async(path,options)=>{
  assert.equal(options.cache,'no-store'); assert.equal(options.credentials,'same-origin');
  if(path==='/api/me.php') {
+   if(waitForAbort) { waitForAbort=false; return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true})); }
    if(next){const promise=next;next=null;return promise;}
    return current?response(200,current):response(401,{error:'Not logged in'});
  }
@@ -1151,7 +1253,9 @@ const fetch=async(path,options)=>{
  if(path==='/api/logout.php'){assert.equal(options.headers['X-CSRF-Token'],current.csrf_token);current=null;return response(200,{});}
  throw Error(path);
 };
-vm.runInNewContext(source.slice(start,end),{Cinter,window,fetch,Event,Error,Promise,JSON,Array});
+const context={window,document,fetch,Event,Error,Promise,JSON,Array,URL,URLSearchParams,AbortController,setTimeout:(fn,ms)=>{assert.equal(ms,12000);deadline=fn;return fn;},clearTimeout:()=>{}};
+vm.runInNewContext(source,context,{filename:'CinterForge.js'});
+const {Cinter}=context;
 (async()=>{
  const a=Cinter.Accounts;
  await a.refresh();assert.equal(a.state.status,'anonymous');
@@ -1161,8 +1265,18 @@ vm.runInNewContext(source.slice(start,end),{Cinter,window,fetch,Event,Error,Prom
  await a.login('new@example.test','fixture');assert.equal(a.state.account.cinterforge_id,'NEW123');
  resolve(response(200,profile('OLD123',['code'])));await old;
  assert.equal(a.state.account.cinterforge_id,'NEW123');assert.equal(a.state.account.owned_skus.length,0);
- current=profile('NEW123',['publisher']);await a.refresh();assert.equal(a.state.account.owned_skus[0],'publisher');
+ // An already-started poll cannot overwrite a newer committed grant/revoke.
+ let staleGrant;next=new Promise(r=>staleGrant=r);const beforeGrant=a.refresh();
+ current=profile('NEW123',['publisher']);await a.refresh({fresh:true});assert.equal(a.state.account.owned_skus[0],'publisher');
+ staleGrant(response(200,profile('NEW123')));await beforeGrant;assert.equal(a.state.account.owned_skus[0],'publisher');
+ // The same existing polling loop refreshes when a tab becomes visible again.
+ a.start();await a.refresh();a.start();assert.equal(intervals.length,1);assert.equal(intervals[0].ms,15000);
+ document.hidden=true;current=profile('NEW123');intervals[0].fn();assert.equal(a.state.account.owned_skus[0],'publisher');
+ document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));await a.refresh();assert.equal(a.state.account.owned_skus.length,0);
+ current=profile('NEW123',['publisher']);window.dispatchEvent(new Event('pageshow'));await a.refresh();assert.equal(a.state.account.owned_skus[0],'publisher');
  next=Promise.reject(new Error('network unavailable'));await a.refresh();assert.equal(a.state.status,'offline');assert.equal(a.state.account,null);
+ await a.refresh();assert.equal(a.state.status,'authenticated');
+ waitForAbort=true;const stalled=a.refresh();deadline();await stalled;assert.equal(a.state.status,'offline');assert.equal(a.state.error,'Account refresh timed out');assert.equal(a.state.account,null);
  await a.refresh();assert.equal(a.state.status,'authenticated');
  current=null;await a.refresh();assert.equal(a.state.status,'expired');assert.equal(a.state.account,null);
  await a.login('new@example.test','fixture');
@@ -1176,6 +1290,37 @@ vm.runInNewContext(source.slice(start,end),{Cinter,window,fetch,Event,Error,Prom
         result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_store_account_ownership_projection(self):
+        import shutil, subprocess
+        node=shutil.which('node')
+        if not node: self.skipTest('Node unavailable')
+        webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        script=r"""
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const window=new EventTarget();window.innerWidth=1200;window.innerHeight=900;
+const account={status:'authenticated',account:{owned_skus:[]}};window.Cinter={Accounts:{state:account,refresh:async()=>account}};
+const catalog=JSON.parse(fs.readFileSync('data/store.json','utf8'));
+const node=()=>({hidden:false,textContent:'',innerHTML:'',focus(){},offsetWidth:500,offsetHeight:400});
+const elements=new Map(), buttons=['studio','developer','code','publisher','companion'].map(sku=>({dataset:{storeProduct:sku},indicator:{hidden:true},unowned:{hidden:false},querySelector(s){return s==='[data-store-ownership]'?this.indicator:this.unowned;}}));
+const panel=new EventTarget();Object.assign(panel,{dataset:{storeCatalog:JSON.stringify(catalog)},open:false,style:{getPropertyValue:()=>'',setProperty(){}},showModal(){this.open=true;},close(){this.open=false;},contains:()=>true,querySelectorAll:s=>s==='[data-store-home] [data-store-product]'?buttons:[],querySelector(s){if(!elements.has(s))elements.set(s,node());return elements.get(s);}});
+const document=new EventTarget();document.querySelector=s=>s==='[data-store-panel]'?panel:null;document.body={setAttribute(){},removeAttribute(){}};
+const context={window,document,Event,CustomEvent};vm.runInNewContext(fs.readFileSync('static/Code/Components/StorePanel.js','utf8'),context,{filename:'StorePanel.js'});
+assert(window.CinterStorePanel.open());
+function click(dataset){const event=new Event('click');Object.defineProperty(event,'target',{value:{closest:()=>({dataset,disabled:false})}});panel.dispatchEvent(event);}
+const grant=()=>window.dispatchEvent(new Event('cinterforge-account-changed'));
+click({storeProduct:'code'});click({storeAdd:'code'});click({storeProduct:'media'});click({storeAdd:'media'});
+assert.equal(panel.querySelector('[data-store-count]').textContent,'(2)');
+account.account.owned_skus=['developer','code','publisher'];grant();
+assert.equal(panel.querySelector('[data-store-count]').textContent,'(1)');assert.match(panel.querySelector('[data-store-status]').textContent,/Already-owned/);
+assert.equal(buttons[0].indicator.hidden,true);assert.equal(buttons[1].indicator.hidden,false);assert.equal(buttons[2].indicator.hidden,false);assert.equal(buttons[1].unowned.hidden,true);
+click({storeProduct:'code'});grant();assert.equal(panel.querySelector('[data-store-add]').disabled,true);assert.equal(panel.querySelector('[data-store-add]').textContent,'Owned');
+account.account.owned_skus=[];grant();assert.equal(buttons[2].indicator.hidden,true);assert.equal(panel.querySelector('[data-store-add]').disabled,false);
+account.account.owned_skus=['code'];account.status='offline';grant();assert.equal(panel.querySelector('[data-store-add]').disabled,false);
+account.status='authenticated';window.CINTERFORGE_DESKTOP_HOST=true;window.Cinter.gDesktopEntitlementTest=true;window.CinterStorePanel.refreshTestMode();assert.equal(buttons[2].indicator.hidden,true);
+"""
+        result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
     def test_browser_uses_authored_workspace_dispatch(self):
         import shutil
         import subprocess
@@ -1185,14 +1330,14 @@ vm.runInNewContext(source.slice(start,end),{Cinter,window,fetch,Event,Error,Prom
         webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
         script = r"""
 const fs=require('fs'),vm=require('vm'),assert=require('assert');global.window=global;
-const nodes=new Map();global.document={getElementById:id=>{if(id==='SplashFrame')return null;if(!nodes.has(id))nodes.set(id,{style:{},setAttribute(){},replaceChildren(){}});return nodes.get(id);},querySelector:()=>null};
+global.location=new URL('http://localhost:20380');global.addEventListener=()=>{};
+const nodes=new Map();global.document={documentElement:{dataset:{}},getElementById:id=>{if(id==='SplashFrame')return null;if(!nodes.has(id))nodes.set(id,{style:{},setAttribute(){},replaceChildren(){}});return nodes.get(id);},querySelector:()=>null};
 global.requestAnimationFrame=()=>{};global.Z={showImage(){}};
 const requests=[],events=[],initialized=[];
 for(const name of ['Collection','Vault','Identifire','Forge','Cinter','Universe','Lobby'])global[name+'Workspace']=class{init(c,p,done){initialized.push(name);done();}HandleEvent(c,e){events.push([name,e.type]);}};
 const metadata=JSON.parse(fs.readFileSync('static/Code/Workspaces/Workspaces.json','utf8'));
-global.Cinter={Web:{enabled:true},app_mode:'Web',gWorkspaceSettings:{},gOriginalWorkspacesJSON:metadata,gComponents:{},DownloadItem(url,path,kind,cb){requests.push(url);cb('AUTHORED '+url);}};
-const code=fs.readFileSync('static/Code/CinterForge.js','utf8');
-for(const [a,b] of [['Cinter.IsHostedBrowser =','Cinter.LoadMasterWorkspaceJSON ='],['Cinter.InitializeWorkspace =','Cinter.IsWorkspaceAvailable ='],['Cinter.WorkspaceButtonClicked =','Cinter.HandleCommand =']])vm.runInThisContext(code.slice(code.indexOf(a),code.indexOf(b)));
+const code=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(code,{filename:'CinterForge.js'});
+Object.assign(Cinter,{Web:{enabled:true},app_mode:'Web',gWorkspaceSettings:{},gOriginalWorkspacesJSON:metadata,gComponents:{},DownloadItem(url,path,kind,cb){requests.push(url);cb('AUTHORED '+url);}});
 assert(!code.includes('CinterBrowserCore'));assert(!code.includes('RenderBrowserCoreWorkspace'));
 assert(!fs.readFileSync('layouts/partials/loaders/jsCodeFiles.html','utf8').includes('BrowserCore.js'));
 const shared=[];Cinter.RenderSharedWorkspace=entry=>{assert.equal(entry.name,'Terminal');shared.push(entry.tools[0].route);};
@@ -1209,7 +1354,6 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
 
     def test_workspace_motion_setting_in_browser_and_native_host(self):
         """Exercise the actual shared switcher and Settings click handler in a DOM."""
-        import re
         import shutil
         executable = shutil.which('chromium') or shutil.which('chromium-browser')
         if not executable:
@@ -1221,25 +1365,25 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
         components = webapp / 'static/Code/Components'
         settings = (webapp / 'layouts/partials/overlays/settings_panel.html').read_text()
-        row = re.search(r'<div[^>]*data-browser-motion-setting>.*?</div>', settings, re.S).group()
         css = (webapp / 'Assets/SASS/components/_workspaceSwitcher.sass').read_text()
         native = 'html[data-cinter-desktop] [data-workspace-switcher][data-workspace-switcher-style="label-group"]'
         self.assertIn(native + ':not(.is-fixed-navigation)', css)
         self.assertIn(native + '.is-fixed-navigation', css)
         self.assertNotIn(native + '\n', css)
         with sync_playwright() as engine:
-            browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+            browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'], timeout=10000)
             try:
                 def open_page(desktop, saved):
                     page = browser.new_page()
+                    page.set_default_timeout(5000)
                     page.set_content('<div data-workspace-switcher data-workspace-switcher-style="label-group" '
                                      'data-position="top-center" data-workspace-switcher-motion="animated"></div>'
-                                     '<div data-settings-panel hidden>' + row + '</div>')
+                                     + settings)
                     page.evaluate('''({desktop,saved})=>{
                         window.CINTERFORGE_DESKTOP_HOST=desktop;
                         if(desktop)document.documentElement.dataset.cinterDesktop='true';
                         // set_content uses an opaque origin; isolate storage without a network server.
-                        const storage=new Map();
+                        const storage=new Map([['cinter.deprecatedWorkspaceSwitcherVisible','true']]);
                         if(saved!==null)storage.set('cinter.workspaceSwitcherMotion',saved);
                         Object.defineProperty(window,'localStorage',{configurable:true,value:{
                             getItem:key=>storage.get(key)??null,
@@ -1270,14 +1414,15 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                         self.assertIn('is-expanded', nav.get_attribute('class'))
                         nav.dispatch_event('pointerleave')
                         self.assertIn('is-collapsed', nav.get_attribute('class'))
-                        toggle.click()
+                        toggle.dispatch_event('click')
                         self.assertEqual(toggle.get_attribute('aria-pressed'), 'false')
                         self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
                         self.assertIn('is-expanded', nav.get_attribute('class'))
                         nav.dispatch_event('pointerenter')
                         nav.dispatch_event('pointerleave')
                         self.assertNotIn('is-collapsed', nav.get_attribute('class'))
-                        page.locator('#collection-test').click()
+                        self.assertTrue(page.locator('#collection-test').is_visible())
+                        page.locator('#collection-test').dispatch_event('click')
                         self.assertEqual(page.evaluate('Cinter.gCurrentWorkspaceName'), 'Collection')
                         self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
                         saved = page.evaluate('localStorage.getItem("cinter.workspaceSwitcherMotion")')
@@ -1288,7 +1433,7 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                         toggle = page.locator('[data-action="toggle-workspace-motion"]')
                         self.assertEqual(toggle.get_attribute('aria-pressed'), 'false')
                         self.assertIn('is-fixed-navigation', nav.get_attribute('class'))
-                        toggle.click()
+                        toggle.dispatch_event('click')
                         self.assertEqual(toggle.get_attribute('aria-pressed'), 'true')
                         self.assertNotIn('is-fixed-navigation', nav.get_attribute('class'))
                         self.assertIn('is-collapsed', nav.get_attribute('class'))
@@ -1534,9 +1679,7 @@ const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>inp
 const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>controls};
 const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
 const source=fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8');
-global.UniverseWorkspace=function(){};
-const start=source.indexOf('UniverseWorkspace.prototype.RenderUCRegProviders ='),end=source.indexOf('UniverseWorkspace.prototype.RefreshUCRegUsers =',start);
-vm.runInThisContext(source.slice(start,end));
+vm.runInThisContext(source,{filename:'Universe.js'});
 const workspace=new UniverseWorkspace();workspace.gCinter={Accounts:{state:null}};
 let providers=[],calls=[],redirects=[];global.window={location:{assign:url=>redirects.push(url)}};
 workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers};return {url:'https://provider.example.test/authorize'};};
@@ -1568,11 +1711,10 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
         js=r"""
 const fs=require('fs'), vm=require('vm'), assert=require('assert');
 const text=fs.readFileSync(process.argv[1],'utf8');
-const start=text.indexOf('Cinter.Web = {'), end=text.indexOf('\n};',start)+3;
 for(const origin of ['http://localhost:20380','https://stage.example.test']) {
  const location=new URL(origin+'/?cinterApi=local');
  const ctx={Cinter:{},window:{CINTERFORGE_ACCOUNT_GATEWAY:true,CINTERFORGE_WEB_MODE:true,location},document:{documentElement:{dataset:{}}},URL,URLSearchParams};
- vm.runInNewContext(text.slice(start,end),ctx);
+ vm.runInNewContext(text,ctx,{filename:'CinterForge.js'});
  assert(ctx.Cinter.Web.enabled);assert.equal(ctx.Cinter.Web.apiBase(),'/api');
  for(const route of ['/api/initialize','/api/packs','/api/packs/code','/api/assets/card','/api/gallery']) assert.equal(ctx.Cinter.Web.endpoint(route),route);
 }
@@ -1580,35 +1722,117 @@ for(const origin of ['http://localhost:20380','https://stage.example.test']) {
         result=subprocess.run([node,'-e',js,str(source)],capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_single_code_extension_stages_identical_worker(self):
+        """Exercise the real Server and Terminal staging owners without rebuilding Code."""
+        import shutil, subprocess, sys
+        from cf.ifserver.maintenance import extension_bundle as owner
+        from cf.ifserver.maintenance.install import codeoss_install
+        from cf.ifserver.engine.http_paths import resolve_ifplayer_http_path
+        workspace = Path(__file__).resolve().parents[3]
+        terminal = workspace / 'CinterForgeTerminal'
+        if str(terminal) not in sys.path:
+            sys.path.insert(0, str(terminal))
+        from host.codeoss import extension_bundle as adapter, producer, setup
+        source = owner.authored_extension()
+        self.assertEqual(adapter.authored_extension(), source)
+        self.assertIs(adapter.render_extension_bundle, owner.render_extension_bundle)
+        self.assertFalse(owner.source_files(terminal / 'webapp/codeoss/extension'))
+        self.assertFalse(owner.source_files(workspace / 'CinterForgeWebApp/static/Code/IFPlayer/Authoring/codeoss_extension'))
+        fingerprint = owner.extension_fingerprint(source)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server_web, terminal_web = root/'ServerWeb', root/'TerminalWeb'
+            codeoss_install._stage_cinterforge_extension(server_web)
+            producer._stage_cinterforge_extension(terminal_web)
+            server_ext = server_web/'extensions/cinterforge-if'
+            terminal_ext = terminal_web/'extensions/cinterforge-if'
+            expected = owner.render_extension_bundle(source).encode()
+            for ext in (server_ext, terminal_ext):
+                self.assertEqual((ext/'extension.bundle.js').read_bytes(), expected)
+                self.assertEqual(json.loads((ext/'package.json').read_text())['browser'], './extension.bundle.js')
+                for path in owner.source_files(source):
+                    if path.name != 'package.json':
+                        self.assertEqual((ext/path.relative_to(source)).read_bytes(), path.read_bytes())
+            self.assertEqual((server_ext/'package.json').read_bytes(), (terminal_ext/'package.json').read_bytes())
+            self.assertTrue(setup._extension_matches_source(terminal_web))
+            self.assertEqual((terminal_ext/'Preview.css').read_bytes(), (terminal/'webapp/css/12-code.css').read_bytes())
+            publication = root/'Publication'; publication.mkdir()
+            with patch.object(codeoss_install, 'codeoss_web_root', return_value=server_web):
+                served = resolve_ifplayer_http_path('/codeoss/extensions/cinterforge-if/package.json', publication)
+                self.assertEqual(served, server_ext/'package.json')
+                self.assertEqual(json.loads(served.read_text())['browser'], './extension.bundle.js')
+            # A source bundle with missing or malformed language resources must
+            # be rejected before replacing the previously staged extension.
+            incomplete = root / 'IncompleteExtension'
+            shutil.copytree(source, incomplete)
+            for relative in ('package.nls.json', 'language-configuration.json',
+                             'syntaxes/inform6.tmLanguage.json',
+                             'syntaxes/inform7.tmLanguage.json', 'syntaxes/zil.tmLanguage.json'):
+                resource = incomplete / relative
+                original = resource.read_bytes()
+                with self.subTest(missing=relative):
+                    resource.unlink()
+                    with self.assertRaisesRegex(FileNotFoundError, relative):
+                        owner.stage_extension(incomplete, server_ext)
+                    with self.assertRaisesRegex(FileNotFoundError, relative):
+                        owner.extension_fingerprint(incomplete)
+                    self.assertEqual((server_ext/'extension.bundle.js').read_bytes(), expected)
+                    resource.write_bytes(original)
+                with self.subTest(invalid=relative):
+                    resource.write_text('{invalid')
+                    with self.assertRaisesRegex(ValueError, relative):
+                        owner.stage_extension(incomplete, server_ext)
+                    self.assertEqual((server_ext/'extension.bundle.js').read_bytes(), expected)
+                    resource.write_bytes(original)
+            manifest_path = incomplete / 'package.json'
+            manifest = json.loads(manifest_path.read_text())
+            manifest['contributes']['grammars'][0]['path'] = '../outside.json'
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'Unsafe Code-OSS extension resource path'):
+                owner.stage_extension(incomplete, server_ext)
+            self.assertEqual((server_ext/'extension.bundle.js').read_bytes(), expected)
+            # Re-staging removes obsolete generated members and never edits source.
+            (terminal_ext/'retired.js').write_text('old')
+            producer._stage_cinterforge_extension(terminal_web)
+            self.assertFalse((terminal_ext/'retired.js').exists())
+            self.assertEqual(owner.extension_fingerprint(source), fingerprint)
+            node = shutil.which('node')
+            if node:
+                for path in (server_ext/'extension.bundle.js', terminal_ext/'workbench_ui.js'):
+                    result = subprocess.run([node, '--check', str(path)], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_shared_code_story_source_restoration(self):
         import shutil, subprocess
         node=shutil.which('node')
         if not node: self.skipTest('Node unavailable')
-        editor=Path(__file__).resolve().parents[3]/'CinterForgeWebApp/static/Code/IFPlayer/Authoring/codeoss_extension/editor/StoryEditor.js'
+        from cf.ifserver.maintenance.extension_bundle import authored_extension
+        editors=[authored_extension() / 'editor/StoryEditor.js']
         js=r"""
-const assert=require('assert');
+const assert=require('node:assert/strict'), fs=require('node:fs'),vm=require('node:vm');
 const uri=path=>({scheme:'cinterforge',path});
-const vscode={Uri:{parse:s=>uri(s.slice('cinterforge:'.length)),joinPath:(parent,name)=>uri(parent.path+'/'+name)},FileType:{File:1,Directory:2},window:{tabGroups:{activeTabGroup:{},close:async tab=>closed.push(tab.input.uri.path)}}};
-let closed=[];
-globalThis.CinterForgeCode={vscode};require(process.argv[1]);
-const C=globalThis.CinterForgeCode;
 const missing=()=>Object.assign(new Error('missing'),{code:'FileNotFound'});
 function fixture(entries){return {stat:async u=>{if (!(u.path in entries)) throw missing();return {type:Array.isArray(entries[u.path])?2:1}},readDirectory:async u=>entries[u.path]}};
 (async()=>{
- const browser=fixture({'/Source':[['Code',2]],'/Source/Code':[['Lobby.inform',2]],'/Source/Code/Lobby.inform':[['Source',2]],'/Source/Code/Lobby.inform/Source':[['story.ni',1]],'/Source/Code/Lobby.inform/Source/story.ni':'story'});
- assert.equal((await C.findActiveStorySource(browser,[{uri:uri('/')}])).path,'/Source/Code/Lobby.inform/Source/story.ni');
- const native=fixture({'/Project/Source/story.ni':'story'});
- assert.equal((await C.findActiveStorySource(native,[])).path,'/Project/Source/story.ni');
- const frobozz=fixture({'/Project/cca':[['story.zil',1]],'/Project/cca/story.zil':'story'});
- assert.equal((await C.findActiveStorySource(frobozz,[])).path,'/Project/cca/story.zil');
- const tab={input:{uri:uri('/Lobby/story.ni')},isDirty:false};vscode.window.tabGroups.activeTabGroup.activeTab=tab;
- await C.closeMissingStoryTab(browser);assert.deepEqual(closed,['/Lobby/story.ni']);
- tab.isDirty=true;await C.closeMissingStoryTab(browser);assert.equal(closed.length,1);
- tab.isDirty=false;await C.closeMissingStoryTab({stat:async()=>{throw Object.assign(new Error('offline'),{code:'Unavailable'})}});assert.equal(closed.length,1);
- tab.input.uri=uri('/Source/Code/Lobby.inform/Source/story.ni');await C.closeMissingStoryTab(browser);assert.equal(closed.length,1);
+ for(const path of process.argv.slice(1)){
+  let closed=[],shown=[];
+  const vscode={Uri:{parse:s=>uri(s.slice('cinterforge:'.length)),joinPath:(parent,name)=>uri(parent.path+'/'+name)},FileType:{File:1,Directory:2},window:{activeTextEditor:null,showTextDocument:async doc=>shown.push(doc.uri.path)},workspace:{openTextDocument:async uri=>({uri})},commands:{executeCommand:async cmd=>{assert.equal(cmd,'workbench.action.closeActiveEditor');closed.push(vscode.window.activeTextEditor.document.uri.path);vscode.window.activeTextEditor=null;}}};
+  const context={CinterForgeCode:{vscode}};vm.runInNewContext(fs.readFileSync(path,'utf8'),context,{filename:path});const C=context.CinterForgeCode;
+  const browser=fixture({'/Source':[['Code',2]],'/Source/Code':[['Lobby.inform',2]],'/Source/Code/Lobby.inform':[['Source',2]],'/Source/Code/Lobby.inform/Source':[['story.ni',1]],'/Source/Code/Lobby.inform/Source/story.ni':'story'});
+  const options={candidates:['/Project/Source/story.ni'],roots:['/Project/Source','/Source','/Project/cca']};
+  vscode.window.activeTextEditor={document:{uri:uri('/Lobby/story.ni'),isDirty:false}};
+  await C.restoreStoryEditor(browser,options);assert.deepEqual(closed,['/Lobby/story.ni']);assert.equal(shown.at(-1),'/Source/Code/Lobby.inform/Source/story.ni');
+  vscode.window.activeTextEditor={document:{uri:uri('/Lobby/story.ni'),isDirty:true}};await C.restoreStoryEditor(browser,options);assert.equal(closed.length,1);
+  vscode.window.activeTextEditor.document.isDirty=false;
+  await assert.rejects(C.restoreStoryEditor({stat:async()=>{throw Object.assign(new Error('offline'),{code:'Unavailable'})}},options),/offline/);assert.equal(closed.length,1);
+  vscode.window.activeTextEditor=null;
+  await C.restoreStoryEditor(fixture({'/Project/Source/story.ni':'story'}),options);assert.equal(shown.at(-1),'/Project/Source/story.ni');
+  await C.restoreStoryEditor(fixture({'/Project/cca':[['story.zil',1]],'/Project/cca/story.zil':'story'}),options);assert.equal(shown.at(-1),'/Project/cca/story.zil');
+  await assert.rejects(C.restoreStoryEditor(fixture({}),options),/no active Inform or ZIL source/);
+ }
 })().catch(e=>{console.error(e);process.exit(1)});
 """
-        result=subprocess.run([node,'-e',js,str(editor)],capture_output=True,text=True,timeout=10)
+        result=subprocess.run([node,'-e',js,*map(str,editors)],capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_account_policy_navigation_projection(self):
@@ -1618,9 +1842,11 @@ function fixture(entries){return {stat:async u=>{if (!(u.path in entries)) throw
         webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
         script=r"""
 const assert=require('assert'),fs=require('fs'),vm=require('vm');global.window=new EventTarget();
+window.location=new URL('http://localhost:20380');global.document={documentElement:{dataset:{}}};
 const entries=JSON.parse(fs.readFileSync('static/Code/Workspaces/Workspaces.json')).workspaces;
-const controls=new Set(), exits=[];global.Cinter={Web:{enabled:true},app_mode:'Web',gOriginalWorkspacesJSON:{workspaces:entries},gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},Accounts:{state:{status:'anonymous'}},EnsureWorkspaceControl:n=>controls.add(n),WorkspaceButtonClicked:n=>exits.push(n)};
-const source=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(source.slice(source.indexOf('Cinter.IsWorkspaceAvailable ='),source.indexOf('Cinter.RefreshDevelopmentEntitlements =')));
+const controls=new Set(), exits=[];
+const source=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(source,{filename:'CinterForge.js'});
+Object.assign(Cinter,{Web:{enabled:true},app_mode:'Web',gOriginalWorkspacesJSON:{workspaces:entries},gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},Accounts:{state:{status:'anonymous'}},EnsureWorkspaceControl:n=>controls.add(n),WorkspaceButtonClicked:n=>exits.push(n)});
 Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert(controls.has('Universe'));assert(controls.has('Terminal'));
 Cinter.Accounts.state={status:'authenticated',account:{entitlements:['code']}};Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(!controls.has('Publish'));
 Cinter.gCurrentWorkspace='Code';Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert.deepEqual(exits,['Terminal']);
@@ -1630,9 +1856,13 @@ Cinter.gCurrentWorkspace='Terminal';Cinter.ApplyDevelopmentEntitlements({revisio
 Cinter.Accounts.state.account.entitlements=['code'];Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));
 Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));
 Cinter.ApplyDevelopmentEntitlements({revision:2,account_mode:false,test_mode:false,entitlements:[]});assert(controls.has('Code'));assert.equal(controls.size,11);
-const menu=fs.readFileSync('../CinterForgeTerminal/webapp/client/CinterForgeMenus.js','utf8');global.CinterForgeState={browserOnly:false};window.Cinter=Cinter;
-vm.runInThisContext(menu.slice(menu.indexOf('CinterForgeState.codeEntitlementAllowed ='),menu.indexOf('CinterForgeState.terminalActionEnabled =')));
-assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=true;assert(!CinterForgeState.codeEntitlementAllowed());Cinter.Accounts.state.account.entitlements=['code'];assert(CinterForgeState.codeEntitlementAllowed());
+const menu=fs.readFileSync('../CinterForgeTerminal/webapp/client/CinterForgeMenus.js','utf8');window.Cinter=Cinter;
+window.CinterForgeClientState={browserOnly:false,$:()=>null,CODE_MENU_NAMES:[],platform:'mac'};
+vm.runInThisContext(menu,{filename:'CinterForgeMenus.js'});const menus=window.CinterForgeClientState;
+assert(menus.terminalItems().find(x=>x.action==='terminal:code').enabled);
+Cinter.gDesktopAccountPolicy=true;assert(!menus.terminalItems().find(x=>x.action==='terminal:code').enabled);
+Cinter.Accounts.state.account.entitlements=['code'];assert(menus.terminalItems().find(x=>x.action==='terminal:code').enabled);
+Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find(x=>x.action==='terminal:code').enabled);
 
 """
         result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
@@ -1646,6 +1876,7 @@ assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=t
         try:
             import runtime.CinterForgeAccountTransport as transport
             from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
+            from runtime.CinterForgeDevTools import _server_environment_root
         finally: sys.path.pop(0)
         serve_account=transport.serve_account
         fixture_port=None
@@ -1673,8 +1904,40 @@ assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=t
             root=Path(directory).resolve(); builds=root/'Builds'; hosted=builds/'Applications/UCReg/Hosted'
             database=hosted/'Data/ucreg.sqlite3'; registry=Registry.initialize(database,'admin@example.test','local admin password')
             (root/'CinterForgeServer').symlink_to(Path(__file__).resolve().parents[2],target_is_directory=True)
-            # Preserve the actual managed interpreter's environment and installed dependencies.
-            (hosted/'Environment').symlink_to(Path(sys.prefix),target_is_directory=True)
+            # Simulate the relocated RuntimeEnv launcher, using the actual test interpreter.
+            # The account adapter must find this canonical path, not Hosted/Environment.
+            runtime = _server_environment_root(builds)
+            launcher = runtime / ('python/python.exe' if os.name == 'nt' else 'python/bin/cinter-python')
+            launcher.parent.mkdir(parents=True)
+            if os.name == 'nt':
+                launcher.symlink_to(Path(sys.executable))
+            else:
+                import shlex
+                launcher.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
+                launcher.chmod(0o755)
+            self.assertFalse((hosted/'Environment').exists())
+            # Substitute only the upstream workerd process at the HTTP boundary.
+            # Use the same shared application adapter and real SQLite transactions.
+            from cf.hosted.cloudflare_account import AccountTransport
+            from unittest.mock import Mock
+            from io import BytesIO
+            grant = 'a'*64
+            adapter = AccountTransport(registry.apply)
+            class Worker(http.server.BaseHTTPRequestHandler):
+                def do_GET(self): self.route()
+                def do_POST(self): self.route()
+                def route(self):
+                    if self.headers.get('X-Cinter-Probe') != grant:
+                        self.send_error(404); return
+                    result = adapter.dispatch(self.command,self.path,dict(self.headers),self.rfile.read(int(self.headers.get('Content-Length','0'))).decode())
+                    self.send_response(result['status'])
+                    for k,v in result['headers'].items(): self.send_header(k,v)
+                    self.end_headers(); self.wfile.write(result['body'].encode())
+                def log_message(self,*args): pass
+            worker = http.server.HTTPServer(('127.0.0.1',fixture_port), Worker)
+            worker_thread = threading.Thread(target=worker.serve_forever,daemon=True); worker_thread.start()
+            child = Mock(stdin=BytesIO(),stdout=BytesIO(json.dumps({'port':fixture_port,'token':grant}).encode()+b'\n'))
+            child.poll.return_value = None
             httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock()
             httpd.development_entitlements=DevelopmentEntitlements(True);httpd.development_entitlements.apply("account")
             thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
@@ -1688,14 +1951,14 @@ assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=t
                     conn.request(method,path,json.dumps(body) if body is not None else None,headers); response=conn.getresponse();return response.status,json.loads(response.read()),response.getheader('Set-Cookie')
                 finally:conn.close()
             try:
-                with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer'}), patch.object(transport,'PORT',fixture_port):
+                with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer'}), patch.object(transport,'PORT',fixture_port), patch.object(transport.subprocess,'Popen',return_value=child):
                     self.assertEqual(call('GET','/api/me.php',cookie='')[0],403)
                     self.assertEqual(call('POST','/api/login.php',{},origin='http://evil.invalid')[0],403)
                     self.assertIsNone(httpd.account_service)
                     self.assertEqual(call('GET','/api/me.php')[0],401)
                     direct=http.client.HTTPConnection('127.0.0.1',fixture_port,timeout=5)
                     try:
-                        direct.request('GET','/api/me.php');response=direct.getresponse();self.assertEqual(response.status,403);response.read()
+                        direct.request('GET','/api/me.php');response=direct.getresponse();self.assertEqual(response.status,404);response.read()
                     finally:direct.close()
                     status,_,cookie=call('POST','/api/login.php',{'email':'admin@example.test','password':'local admin password'})
                     self.assertEqual(status,200);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
@@ -1717,6 +1980,7 @@ assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=t
             finally:
                 httpd.shutdown();thread.join();httpd.server_close()
                 if httpd.account_service: httpd.account_service.stop()
+                worker.shutdown();worker_thread.join();worker.server_close()
 
     def test_public_project_snapshot_read_only_and_preview(self):
         import io
@@ -1910,10 +2174,10 @@ assert(CinterForgeState.codeEntitlementAllowed());Cinter.gDesktopAccountPolicy=t
             existing.bind(('127.0.0.1', 0))
             existing.listen(1)
             port = existing.getsockname()[1]
-            with patch.object(live, 'UCREG_PORT', port), \
+            with patch.object(live, 'WEBAPP_PORT', port), \
                     patch.object(live, 'Registry') as registry, \
                     patch('asyncio.create_subprocess_exec') as launch:
-                with self.assertRaisesRegex(RuntimeError, 'retired ucreg_website'):
+                with self.assertRaisesRegex(RuntimeError, 'WebApp gateway cannot listen'):
                     await live.run_live(SimpleNamespace())
                 registry.assert_not_called()
                 launch.assert_not_called()

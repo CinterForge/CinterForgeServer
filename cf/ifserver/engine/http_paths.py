@@ -90,17 +90,6 @@ def resolve_ifplayer_http_path(request_target: str, publication_root: Path) -> P
         candidate = _safe_child(Path(blockbench_web_root()), path[len("/blockbench/"):])
         return candidate if candidate and candidate.is_file() else None
 
-    if path.startswith("/codeoss/extensions/cinterforge-if/"):
-        from cf.io.CinterFileIO import resource_path
-        extension_root = (
-            Path(resource_path("Code/IFPlayer/ifeditor.html")).resolve().parent
-            / "Authoring" / "codeoss_extension"
-        ).resolve()
-        if extension_root.is_dir():
-            candidate = _safe_child(extension_root, path[len("/codeoss/extensions/cinterforge-if/"):])
-            if candidate and candidate.is_file():
-                return candidate
-
     if path.startswith("/codeoss/"):
         from cf.ifserver.maintenance.install.codeoss_install import codeoss_web_root
         candidate = _safe_child(Path(codeoss_web_root()), path[len("/codeoss/"):])

@@ -641,11 +641,12 @@ def _environment_bases(platform, log):
 _RUNTIME_REQUIREMENTS = frozenset({
     'pillow', 'requests', 'piexif', 'openpyxl', 'numpy', 'scipy',
     'pygltflib', 'pytesseract', 'cairosvg', 'pypdf', 'mini-racer',
+    'aiohttp', 'bcrypt', 'pyjwt', 'cryptography',
 })
 
 
 def _runtime_requirements_text(requirements, *, inform=False):
-    roots = _RUNTIME_REQUIREMENTS | ({"aiohttp", "networkx", "playwright", "mistune"} if inform else set())
+    roots = _RUNTIME_REQUIREMENTS | ({"networkx", "playwright", "mistune"} if inform else set())
     import re
     selected = {}
     for line in requirements.splitlines():
@@ -4180,7 +4181,7 @@ def _test_environments(root, selection, log, *, runtime_only=False):
                         import inspect
                         code = inspect.getsource(_exercise_mac_fonts) + '\nimport sys\n_exercise_mac_fonts(sys.argv[1])'
                         execute(['-c', code, expected])
-                    execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg; print("Runtime Python imports loaded")'])
+                    execute(['-c', 'import PIL, piexif, requests, pypdf, cairosvg, aiohttp, bcrypt, jwt, cryptography; print("Runtime Python imports loaded")'])
                     if profile == 'RuntimeEnv':
                         import inspect
                         work = scratch / 'IFAcceptance'

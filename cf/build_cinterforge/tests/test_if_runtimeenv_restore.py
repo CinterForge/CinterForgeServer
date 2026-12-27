@@ -2521,6 +2521,9 @@ Carry out completing:
     monkeypatch.setattr(stage, 'cinterforgeBuildsRootPath', lambda *a: tmp_path/'Builds')
     original_story_root = project_paths.story_root
     monkeypatch.setattr(project_paths, 'story_root', lambda: projects)
+    # lifecycle imports the canonical resolver directly. Bind its test input
+    # too, otherwise aggregate Stage checks the real user's Projects instead.
+    monkeypatch.setattr(i, 'story_root', lambda: projects)
     monkeypatch.setattr(stage, '_registry', lambda *a: [])
     monkeypatch.setattr(packs, '_registry', lambda *a: [])
     monkeypatch.setenv('CINTERFORGE_IF_OFFLINE', '1')
@@ -2671,6 +2674,13 @@ Carry out completing:
     assert json.loads(remote[catalog_key])['games']=={}
     assert not any(key.startswith(prefix+'/') for key in remote)
     assert remote[legacy]==b'world' and remote[release]==b'release'
+    # A changed authored source cannot publish the previous generated Site.
+    source.write_bytes(original_source+b'\n[Changed source.]\n')
+    committed = dict(remote)
+    with pytest.raises(RuntimeError, match='Stale or mismatched'):
+        publisher.publish(project, channel='beta')
+    assert remote == committed
+    source.write_bytes(original_source)
     assert publisher.publish(project,channel='beta')==f'https://cinterforge.ucreg.io/{prefix}/index.html'
     assert content.destination('internal')['bucket']=='cdn-assets-dev'
     assert content.destination('release')['root']=='index.html'

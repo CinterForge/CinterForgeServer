@@ -1,0 +1,144 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "RiveScript",
+  "scopeName": "source.rivescript",
+  "patterns": [
+    {
+      "name": "comment.block.rivescript",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "comment.line.double-slash.rivescript",
+      "match": "^\\s*//.*$"
+    },
+    {
+      "name": "meta.object.rivescript",
+      "begin": "^\\s*(>)\\s+(object)\\s+(\\S+)(?:\\s+(\\S+))?",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.rivescript"
+        },
+        "2": {
+          "name": "keyword.declaration.rivescript"
+        },
+        "3": {
+          "name": "entity.name.function.rivescript"
+        },
+        "4": {
+          "name": "storage.type.rivescript"
+        }
+      },
+      "end": "^\\s*<\\s*object\\b.*$",
+      "endCaptures": {
+        "0": {
+          "name": "keyword.control.rivescript"
+        }
+      },
+      "patterns": []
+    },
+    {
+      "name": "meta.definition.rivescript",
+      "match": "^\\s*(!)\\s*(version|local|global|var|array|sub|person)\\b(?:\\s+([^=]+?))?\\s*(=)(.*)$",
+      "captures": {
+        "1": {
+          "name": "keyword.control.rivescript"
+        },
+        "2": {
+          "name": "storage.type.rivescript"
+        },
+        "3": {
+          "name": "variable.other.definition.rivescript"
+        },
+        "4": {
+          "name": "keyword.operator.assignment.rivescript"
+        },
+        "5": {
+          "name": "string.unquoted.rivescript"
+        }
+      }
+    },
+    {
+      "name": "meta.trigger.rivescript",
+      "begin": "^\\s*(\\+|%)\\s*",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.rivescript"
+        }
+      },
+      "end": "$",
+      "patterns": [
+        {
+          "include": "#tags"
+        },
+        {
+          "name": "constant.language.wildcard.rivescript",
+          "match": "[*_#]"
+        },
+        {
+          "name": "variable.other.array.rivescript",
+          "match": "@\\w+"
+        },
+        {
+          "name": "keyword.operator.alternative.rivescript",
+          "match": "[\\[\\]()|]"
+        }
+      ]
+    },
+    {
+      "name": "meta.reply.rivescript",
+      "begin": "^\\s*(-|\\*|@|\\^)\\s*",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.rivescript"
+        }
+      },
+      "end": "$",
+      "patterns": [
+        {
+          "include": "#tags"
+        },
+        {
+          "name": "keyword.operator.comparison.rivescript",
+          "match": "==|!=|<=|>=|=>|\\beq\\b|\\bne\\b"
+        }
+      ]
+    },
+    {
+      "name": "meta.topic.rivescript",
+      "match": "^\\s*([><])\\s*(begin|topic|object)\\b(.*)$",
+      "captures": {
+        "1": {
+          "name": "keyword.control.rivescript"
+        },
+        "2": {
+          "name": "storage.type.rivescript"
+        },
+        "3": {
+          "name": "entity.name.section.rivescript"
+        }
+      }
+    },
+    {
+      "include": "#tags"
+    }
+  ],
+  "repository": {
+    "tags": {
+      "patterns": [
+        {
+          "name": "variable.other.rivescript",
+          "match": "<(?:star\\d*|botstar\\d*|input\\d*|reply\\d*|id|bot|env|get|set|add|sub|mult|div|formal|sentence|uppercase|lowercase|person|call|\\/call)\\b[^>]*>"
+        },
+        {
+          "name": "keyword.control.tag.rivescript",
+          "match": "\\{(?:/?(?:random|person|formal|sentence|uppercase|lowercase)|weight=\\d+|topic=[^}]+|@[^}]+|ok)\\}"
+        },
+        {
+          "name": "constant.character.escape.rivescript",
+          "match": "\\\\[sn#]"
+        }
+      ]
+    }
+  }
+}

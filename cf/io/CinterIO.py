@@ -29,14 +29,21 @@ def cinterforgeSourceRootPath(repo_root=None):
         imported = Path(__file__).resolve().parents[2]
         if (source / "cf/io/CinterIO.py").is_file() and source == imported:
             return source
-        # The Plugins local development producer deliberately uses the current
-        # sibling Server source with sealed RuntimeEnv native tools. Keep the
-        # installed/release source binding strict outside this explicit mode.
-        if os.environ.get("CINTERFORGE_LOCAL_DEV") == "1":
+        # Terminal developer sessions and the Plugins development producer use
+        # the current sibling Server with sealed RuntimeEnv native tools. The
+        # native host already supplies its mode and shared Builds authority;
+        # do not require a separate lifecycle flag in an editor subprocess.
+        mode = os.environ.get("CINTER_TERMINAL_RUNTIME_MODE")
+        terminal_dev = mode == "developer"
+        producer_dev = mode != "installed" and os.environ.get("CINTERFORGE_LOCAL_DEV") == "1"
+        if terminal_dev or producer_dev:
             storage = os.environ.get("CINTERFORGE_STORAGE_ROOT", "").strip()
             if storage:
                 builds = Path(storage).expanduser()
-                if (builds.is_absolute() and builds.name == "Builds"
+                shared = os.environ.get("CINTER_BUILDS_ROOT", "").strip()
+                if (builds.is_absolute() and builds.name == "Builds" and not builds.is_symlink()
+                        and (not terminal_dev or (shared and Path(shared).is_absolute()
+                             and Path(shared).resolve() == builds.resolve()))
                         and imported == builds.resolve().parent / "CinterForgeServer"
                         and (imported / "CinterCore.py").is_file()
                         and (source / "cf/io/CinterIO.py").is_file()

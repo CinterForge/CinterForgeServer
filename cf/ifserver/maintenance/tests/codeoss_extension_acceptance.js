@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const extensionPath = path.resolve(process.argv[2]);
 const runtimeBase = String(process.argv[3] || '').replace(/\/$/, '');
+globalThis.location = new URL(runtimeBase);
 const commands = new Map();
 const executedCommands = [];
 let provider = null;
@@ -24,6 +25,7 @@ class Uri {
   }
   toString() { return this.value; }
   static parse(value) { return new Uri(value); }
+  static from(value) { return new Uri(`${value.scheme}:${value.path}`); }
   static file(value) { return new Uri(`file:${path.resolve(value)}`); }
   static joinPath(base, ...segments) {
     const joined = path.posix.join(base.path, ...segments);
@@ -35,7 +37,7 @@ class Diagnostic { constructor(range,message,severity) { this.range=range; this.
 const diagnostics = new Map();
 async function bridgeRequest(operation, uri, extra={}) {
   const response=await fetch(`${runtimeBase}/code/command`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operation,path:uri?.path||'',...extra})});
-  const payload=await response.json(); if(!response.ok||payload.ok===false) throw new Error(payload.error||`HTTP ${response.status}`); return payload;
+  const payload=await response.json(); if(!response.ok||payload.ok===false) throw Object.assign(new Error(payload.error||`HTTP ${response.status}`),{code:payload.error_code==='not_found'?'FileNotFound':'Unavailable'}); return payload;
 }
 const workspaceFs={
   async stat(uri){const p=await bridgeRequest('stat',uri);return {type:p.type==='directory'?2:1,ctime:0,mtime:p.mtime||0,size:p.size||0};},
@@ -60,12 +62,15 @@ const vscode = {
     textDocuments:[],
     fs:workspaceFs,
     onDidOpenTextDocument:()=>new Disposable(),
+    onDidChangeTextDocument:()=>new Disposable(),
+    onDidSaveTextDocument:()=>new Disposable(),
     openTextDocument:async(uri)=>({uri,isDirty:false,languageId:'plaintext',save:async()=>true}),
-    getConfiguration:(section)=>({get:()=>'',update:async(key,value)=>{configurationUpdates.push({section,key,value});}}),
+    getConfiguration:(section)=>({get:key=>section==='cinterforge'&&key==='controlBase'?runtimeBase:'',update:async(key,value)=>{configurationUpdates.push({section,key,value});}}),
     registerFileSystemProvider:(_scheme,p)=>{provider=p; return new Disposable();},
     updateWorkspaceFolders:()=>true
   },
-  languages:{setTextDocumentLanguage:async(doc,language)=>{doc.languageId=language; return doc;},createDiagnosticCollection:()=>{ diagnosticCollection={clear:()=>diagnostics.clear(),set:(uri,items)=>diagnostics.set(uri.toString(),items)}; return diagnosticCollection; }},
+  extensions:{all:[]}, ColorThemeKind:{Dark:2,HighContrast:3},
+  languages:{getLanguages:async()=>['inform7','inform6','rivescript'],setTextDocumentLanguage:async(doc,language)=>{doc.languageId=language; return doc;},createDiagnosticCollection:()=>{ diagnosticCollection={clear:()=>diagnostics.clear(),set:(uri,items)=>diagnostics.set(uri.toString(),items)}; return diagnosticCollection; }},
   commands:{registerCommand:(name,fn)=>{commands.set(name,fn); return new Disposable();}, executeCommand:async(name,...args)=>{executedCommands.push([name,...args]); if(commands.has(name)) return commands.get(name)(...args); if(name==='workbench.action.focusPanel' || name==='workbench.action.terminal.focus') return undefined; throw new Error(`missing command ${name}`);}},
   window:{
     activeTextEditor:null,
@@ -73,6 +78,11 @@ const vscode = {
     terminals:[],
     showTextDocument:async()=>({}),
     onDidChangeActiveTextEditor:()=>new Disposable(),
+    onDidChangeTextEditorSelection:()=>new Disposable(),
+    showErrorMessage:message=>{throw new Error(message);},
+    showWarningMessage:message=>{throw new Error(message);},
+    showInformationMessage:async()=>{},
+    activeColorTheme:{kind:2},
     createOutputChannel:()=>({clear:()=>{},appendLine:()=>{},show:()=>{},dispose:()=>{}}),
     createTerminal:(options)=>{terminalCreateCount++; const created={name:String(options.name||''),options,sendText:(text)=>options.pty.handleInput(String(text)+'\r'),show:()=>{vscode.window.activeTerminal=created;},dispose:()=>{options.pty.close(); vscode.window.terminals=vscode.window.terminals.filter(t=>t!==created); for(const fn of terminalCloseListeners) fn(created);}}; terminal=created; vscode.window.terminals.push(created); options.pty.open(); return created;},
     onDidCloseTerminal:(fn)=>{terminalCloseListeners.push(fn); return new Disposable();}
@@ -85,7 +95,8 @@ async function main(){
   const extension=require(extensionPath);
   const context={
     subscriptions:[],
-    extensionUri:Uri.file(path.dirname(extensionPath))
+    extensionUri:Uri.file(path.dirname(extensionPath)),
+    globalState:{get:(_key,fallback)=>fallback,update:async()=>{}}
   };
   const api=await extension.activate(context);
   api.setRuntimeBaseForTests(runtimeBase);
@@ -94,7 +105,7 @@ async function main(){
   // host to register a duplicate provider.
   provider=api.acceptanceFileSystemProvider;
   assert(provider,'CinterForge filesystem adapter was not exposed for acceptance');
-  await new Promise(r=>setTimeout(r,25));
+  for(let attempt=0;terminalCreateCount<2&&attempt<100;attempt++) await new Promise(r=>setTimeout(r,25));
   assert(terminalCreateCount===2,`extension activation must create exactly the two required workbench terminals, got ${terminalCreateCount}`);
   assert((vscode.window.terminals||[]).some(item=>item.name==='Z-Machine'),'extension activation did not create the required Z-Machine terminal');
   assert((vscode.window.terminals||[]).some(item=>item.name==='Terminal 1'),'extension activation did not create the required native Terminal 1');

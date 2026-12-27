@@ -37,11 +37,7 @@ FLOW_COOKIE = 'cinterforge_auth_flow'
 AGE = 600
 
 
-def migrate(db):
-    db.execute('''CREATE TABLE IF NOT EXISTS federation_flows (
-        state TEXT PRIMARY KEY, browser TEXT NOT NULL, provider TEXT NOT NULL,
-        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
-        session_digest TEXT, verifier TEXT NOT NULL, expires INTEGER NOT NULL)''')
+from cf.hosted.ucreg_core import migrate
 
 
 def developer_credentials():

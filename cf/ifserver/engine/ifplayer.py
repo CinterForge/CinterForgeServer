@@ -2309,35 +2309,14 @@ def _stage_static_browser_runtime(root: Path, runtime: Path, *, alias: str, titl
                 shutil.rmtree(codeoss_target)
             session_workbench = codeoss_target / "out/vs/code/browser/workbench/workbench.html"
             session_workbench.parent.mkdir(parents=True, exist_ok=True)
-            # The Code-OSS customization is one current-source implementation, not a
-            # second inline copy.  Stage that exact script beside the session workbench
-            # so the browser executes the same code we syntax-test and ship.
-            workbench_ui_source = _editor_source_root() / "Authoring" / "codeoss_extension" / "workbench_ui.js"
-            if not workbench_ui_source.is_file():
-                raise FileNotFoundError(f"Missing CinterForge Code UI source: {workbench_ui_source}")
-            workbench_ui_target = codeoss_target / "cinterforge" / "workbench_ui.js"
-            workbench_ui_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(workbench_ui_source, workbench_ui_target)
-            # The CinterForge-owned extension is first-party session code, just like
-            # workbench_ui.js. Overlay the current source on every launch so fixes to
-            # Terminal/Z-Machine behavior do not require rebuilding the packaged
-            # third-party Code-OSS distribution with --update-data.
-            extension_source = _editor_source_root() / "Authoring" / "codeoss_extension"
+            # One owner; the packaged IF browser tree is a generated distribution
+            # of the same source, never a second authored WebApp extension.
+            from ..maintenance.extension_bundle import authored_extension, stage_extension
+            extension_source = authored_extension()
+            if not (extension_source / "package.json").is_file():
+                extension_source = _editor_source_root() / "Authoring" / "codeoss_extension"
             extension_target = codeoss_target / "extensions" / "cinterforge-if"
-            if not (extension_source / "package.json").is_file() or not (extension_source / "extension.js").is_file():
-                raise FileNotFoundError(f"Missing CinterForge Code extension source: {extension_source}")
-            # Stage the maintained extension scripts without generating artifacts.
-            # The extension worker loads them through extension.js on activation.
-            shutil.copytree(
-                extension_source,
-                extension_target,
-                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "extension.bundle.js"),
-            )
-            # Compile the readable extension sources into one worker entry point.
-            # Web extension hosts cannot load extra CommonJS files or reliably
-            # fetch/evaluate them from their own extension filesystem.
-            from ..maintenance.extension_bundle import build_extension_bundle
-            build_extension_bundle(extension_target)
+            stage_extension(extension_source, extension_target)
 
             # The installed Code-OSS Web product includes the CinterForge patch to
             # its built-in extension scanner. That scanner reads the DOM manifest
@@ -2431,7 +2410,7 @@ body.cinterforge-terminal-tabs-ready .part.panel .tabs-list-container{display:no
             if len(ui_script_pattern.findall(html)) != 1:
                 raise RuntimeError("Code-OSS workbench must contain exactly one customization script")
             html = ui_script_pattern.sub(
-                lambda match: match.group(1) + "/codeoss/cinterforge/workbench_ui.js" + match.group(3),
+                lambda match: match.group(1) + "/codeoss/extensions/cinterforge-if/workbench_ui.js" + match.group(3),
                 html,
                 count=1,
             )

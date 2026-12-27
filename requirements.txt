@@ -65,7 +65,11 @@ jsonpickle==3.3.0
 PyYAML==6.0.2
 dload==0.6
 expecttest==0.2.1
-aiohttp==3.10.10
+aiohttp==3.13.3
+# Shared account runtime (native CPython; also consumed by the hosted owner).
+bcrypt==4.2.0
+PyJWT==2.13.0
+cryptography==46.0.4
 # ============================================================
 # Steam / Discord / APIs
 # ============================================================

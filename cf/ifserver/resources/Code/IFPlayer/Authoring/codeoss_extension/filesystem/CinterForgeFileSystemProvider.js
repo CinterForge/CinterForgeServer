@@ -1,3 +1,21 @@
+/*
+ * CINTERFORGE SOURCE HEADER — cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/filesystem/CinterForgeFileSystemProvider.js
+ * PURPOSE: Provides the CinterForgeFileSystemProvider integration within the existing Code-OSS extension and authenticated Terminal host bridge.
+ * OWNERSHIP: Server owns this shared extension; native Terminal, WebApp and IFPlayer consume it.
+ * STARTUP: Called or loaded by the existing lifecycle/entry point; no
+ *          hidden dependency provisioning or alternate VM is allowed.
+ * SHUTDOWN: Release only resources explicitly owned by this component.
+ * CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
+ * KEY CLASSES / METHODS:
+ *   optionalProbe: Handle optional probe through this component's established interfaces.
+ *   remains: Handle remains through this component's established interfaces.
+ *   CinterForgeFileSystemProvider: Handle cinter forge file system provider through this component's established interfaces.
+ *   HostFileSystemProvider: Handle host file system provider through this component's established interfaces.
+ *   poll: Poll poll for this module.
+ * MAINTENANCE: Keep generated outputs in sibling Builds or the actual
+ * Steam library; do not change Lagomorph timings, user assets or guest
+ * readiness without tracing their real callers and failure boundaries.
+*/
 /* CinterForge Code - OSS classic front-end script. ASCII source only. */
 (function (C) {
     'use strict';
@@ -352,5 +370,50 @@
     }
 
     C.optionalProbe = optionalProbe;
+    // A second scheme is intentionally read-only: it opens real log files that
+    // live outside the selected workspace without adding Logs to Explorer.
+    // The host validates every path against the workspace and designated Logs.
+    class HostFileSystemProvider {
+        constructor() {
+            this.emitter = new vscode.EventEmitter();
+            this.onDidChangeFile = this.emitter.event;
+        }
+
+        watch() {
+            return new vscode.Disposable(() => {});
+        }
+
+        async call(uri, operation) {
+            return request('/code/command', {operation, path: uri.path});
+        }
+
+        async stat(uri) {
+            const result = await this.call(uri, 'host-stat');
+            return {type: result.type === 'directory' ? vscode.FileType.Directory : vscode.FileType.File,
+                    ctime: 0, mtime: result.mtime || 0, size: result.size || 0};
+        }
+
+        async readDirectory(uri) {
+            const result = await this.call(uri, 'host-read-directory');
+            return (result.entries || []).map(entry => [entry.name,
+                entry.type === 'directory' ? vscode.FileType.Directory : vscode.FileType.File]);
+        }
+
+        async readFile(uri) {
+            const result = await this.call(uri, 'host-read-file');
+            return decodeBase64(result.data);
+        }
+
+        // Code-OSS validates the *complete* provider interface before it
+        // applies isReadonly. Missing methods cause extension activation to
+        // fail even though the host-log scheme is intentionally read-only.
+        // Refuse every write; do not widen host filesystem permissions.
+        writeFile(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+        createDirectory(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+        delete(uri) { throw vscode.FileSystemError.NoPermissions(uri); }
+        rename(oldUri) { throw vscode.FileSystemError.NoPermissions(oldUri); }
+    }
+
+    C.HostFileSystemProvider = HostFileSystemProvider;
     C.CinterForgeFileSystemProvider = CinterForgeFileSystemProvider;
 })(globalThis.CinterForgeCode);

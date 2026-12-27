@@ -35,7 +35,8 @@ def blockbench_root(repo_root: Path) -> Path:
 
 def codeoss_root(repo_root: Path) -> Path:
     # Terminal owns the maintained CinterForgeCode fork at CodeOSS. The
-    # historical IFPlayer browser adapter has different source and extensions.
+    # historical IFPlayer workbench has different upstream dependencies; both
+    # consume the same Server-owned CinterForge extension.
     return if_tool_root(repo_root, "IFPlayerCodeOSS")
 
 

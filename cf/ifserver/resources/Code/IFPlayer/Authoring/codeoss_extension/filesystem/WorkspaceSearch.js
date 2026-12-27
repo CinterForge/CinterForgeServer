@@ -1,3 +1,19 @@
+/*
+ * CINTERFORGE SOURCE HEADER — cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/filesystem/WorkspaceSearch.js
+ * PURPOSE: Provides the WorkspaceSearch integration within the existing Code-OSS extension and authenticated Terminal host bridge.
+ * OWNERSHIP: Server owns this shared extension; native Terminal, WebApp and IFPlayer consume it.
+ * STARTUP: Called or loaded by the existing lifecycle/entry point; no
+ *          hidden dependency provisioning or alternate VM is allowed.
+ * SHUTDOWN: Release only resources explicitly owned by this component.
+ * CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
+ * KEY CLASSES / METHODS:
+ *   searchPatternMatch: Handle search pattern match through this component's established interfaces.
+ *   walkWorkspace: Handle walk workspace through this component's established interfaces.
+ *   registerSearchProviders: Handle register search providers through this component's established interfaces.
+ * MAINTENANCE: Keep generated outputs in sibling Builds or the actual
+ * Steam library; do not change Lagomorph timings, user assets or guest
+ * readiness without tracing their real callers and failure boundaries.
+*/
 /* CinterForge Code - OSS classic front-end script. ASCII source only. */
 (function (C) {
     'use strict';
@@ -63,7 +79,7 @@
             if (
                 name === 'node_modules' ||
                 name === '.git' ||
-                name === '.DS_Store'
+                name === '.DS_Store' || name === '__MACOSX' || name.startsWith('._')
             ) {
                 continue;
             }
@@ -108,9 +124,7 @@
                             token
                         ) {
                             const results = [];
-                            const root = vscode.Uri.parse(
-                                'cinterforge:/'
-                            );
+                            const root = options?.folder || vscode.Uri.parse('cinterforge:/');
 
                             const maxResults = Number(
                                 options?.maxResults || 10000
@@ -175,9 +189,7 @@
                             )
                         );
 
-                        const root = vscode.Uri.parse(
-                            'cinterforge:/'
-                        );
+                        const root = options?.folder || vscode.Uri.parse('cinterforge:/');
 
                         const source = String(
                             query?.pattern || ''
