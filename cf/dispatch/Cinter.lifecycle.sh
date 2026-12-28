@@ -25,6 +25,16 @@ done
 
 SCRIPT_DIR="${CINTER_REPO_ROOT:?Cinter launcher must supply repository root}"
 CINTER_SERVER_ROOT="${CINTER_SERVER_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeServer}"
+# Federation is an independently publishable Server target, not a native build.
+# Its own Publish establishes the prerequisite; never recursively preflight it.
+if [[ "${2:-}" == federation ]]; then
+  cd "$CINTER_SERVER_ROOT"
+  exec python3 -B -m cf.hosted.federation_publish "$@"
+fi
+# Guard every explicit publication before owner delegation or packaging.
+if [[ "${1:-}" == publish || "${1:-}" == steam-publish || ( "${1:-}" == all && ( "${3:-}" == publish || "${4:-}" == publish ) ) ]]; then
+  (cd "$CINTER_SERVER_ROOT" && python3 -B -m cf.hosted.federation_publish server "$@")
+fi
 CINTER_WEBAPP_ROOT="${CINTER_WEBAPP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeWebApp}"
 CINTER_DESKTOP_ROOT="${CINTER_DESKTOP_ROOT:-$(dirname "$SCRIPT_DIR")/CinterForgeSteam}"
 # The generic ServerSDK is a platform-neutral source distribution.

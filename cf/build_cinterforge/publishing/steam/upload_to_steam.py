@@ -916,6 +916,10 @@ def main() -> int:
     parser.add_argument("--steam-publish-config", default=None, help="DLC AppID/DepotID registry JSON. Relative to CinterForge root when not absolute.")
     parser.add_argument("--dry-run", action="store_true", help="Generate/validate VDFs and print the plan without running SteamCMD.")
     args = parser.parse_args()
+    if not args.dry_run:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+        from cf.hosted.federation_publish import require_live
+        require_live()
 
     cinter_root = _find_cinter_root(Path.cwd())
     repo_root = cinter_root

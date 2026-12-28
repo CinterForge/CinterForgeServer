@@ -20,15 +20,59 @@ from cf.hosted import cloudflare_runtime as runtime
 from cf.hosted.cloudflare_target import prepare_fixture
 
 SERVER = Path(__file__).resolve().parents[2]
-BUILDS = SERVER.parent / "Builds"
-INTERMEDIATES = BUILDS / "Intermediates/WebApps"
 
 
 @contextmanager
 def reference_folder():
-    INTERMEDIATES.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='CloudflareReference-', dir=INTERMEDIATES) as folder:
+    from cf.io.CinterIO import cinterforgeBuildsRootPath
+    intermediates = cinterforgeBuildsRootPath(SERVER) / "Intermediates/WebApps"
+    intermediates.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='CloudflareReference-', dir=intermediates) as folder:
         yield Path(folder)
+
+
+def verify_relay_contract(node, worker):
+    """Execute the existing callback contract against the supplied module."""
+    import subprocess
+    script = r"""
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const worker = (await import(pathToFileURL(process.argv[1]))).default;
+const prefix = 'https://ucreg.io/api/v1/auth/relay/';
+const state = 'a'.repeat(64), code = 'opaque+code/=';
+const send = (path, init) => worker.fetch(new Request(prefix + path, init));
+const post = body => send('apple', {method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
+let r = await send('health'); assert.equal(r.status,200); assert.equal(await r.text(),'CinterForge federation relay v1');
+for (const provider of ['apple','cloudflare']) {
+    const data = new URLSearchParams({state,code,redirect_uri:'https://evil.example',user:'private-data',id_token:'secret'});
+    r = provider==='apple' ? await post(data) : await send(provider+'?'+data);
+    assert.equal(r.status,303); assert.equal(r.headers.get('Set-Cookie'),null);
+    assert.match(r.headers.get('Cache-Control'),/no-store/); assert.equal(r.headers.get('Referrer-Policy'),'no-referrer');
+    const location = new URL(r.headers.get('Location'));
+    assert.equal(location.origin,'http://localhost:20380');
+    assert.equal(location.pathname,'/api/v1/auth/callback/'+provider);
+    assert.deepEqual([...location.searchParams], [['state',state],['code',code]]);
+    assert(!((await r.text()).includes(code)));
+}
+r = await post(new URLSearchParams({state,error:'user_cancelled',error_description:'private-data'}));
+assert.equal(r.status,303); assert.deepEqual([...new URL(r.headers.get('Location')).searchParams],[['state',state],['error','access_denied']]);
+for (const form of ['state=x&code=c',`state=${state}&code=c&state=${state}`,`state=${state}&code=c&error=x`,`state=${state}&code=`, `state=${state}&code=%0D%0A`, `state=${state}&code=${'c'.repeat(4097)}`, `state=${state}&code=c&x=${'a'.repeat(17000)}`]) {
+    r=await post(form); assert.equal(r.status,400); assert.equal(r.headers.get('Location'),null);
+}
+assert.equal((await send('apple?state='+state+'&code=c')).status,405);
+assert.equal((await send('cloudflare',{method:'POST',body:'x'})).status,405);
+assert.equal((await send('apple',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,400);
+assert.equal((await send('apple?x=1',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:`state=${state}&code=c`})).status,400);
+assert.equal((await send('interserver')).status,404);
+assert.equal((await worker.fetch(new Request('https://evil.example/api/v1/auth/relay/health'))).status,404);
+assert.equal((await worker.fetch(new Request('https://ucreg.io/'))).status,404);
+console.log('Relay route, POST/GET, fixed destination, privacy, rejection and cancellation verified');
+"""
+    result = subprocess.run([str(node), '--input-type=module', '-e', script, str(worker)],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError('Federation relay contract failed: ' + (result.stderr or result.stdout).strip())
+    return result.stdout.strip()
 
 
 class ReferenceTests(unittest.TestCase):
@@ -131,8 +175,212 @@ class ReferenceTests(unittest.TestCase):
                 'wrangler.jsonc', 'pyproject.toml', 'src/main.py', 'src/cf/__init__.py',
                 'src/cf/hosted/accounts.py', 'src/cf/hosted/ucreg_core.py',
                 'src/cf/hosted/cloudflare_probe.py', 'src/cf/hosted/account_api.py',
-                'src/cf/hosted/cloudflare_account.py'})
+                'src/cf/hosted/cloudflare_account.py', 'src/cf/hosted/federation.py'})
 
+
+    def test_federation_callback_relay_is_fixed_and_stateless(self):
+        from cf.hosted import federation_publish as gate
+        try:
+            node = gate.relay_node()
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+        verify_relay_contract(node, SERVER/'cf/hosted/federation_relay.mjs')
+
+    def test_publish_relay_guard_is_early_and_recovers_only_on_failure(self):
+        from cf.hosted import federation_publish as gate
+        for owner, args, expected in (
+            ('terminal', ['all','dev'], False), ('terminal', ['all','all'], False),
+            ('terminal', ['all','all','publish','beta'], True),
+            ('terminal', ['all','all','publish'], False),
+            ('terminal', ['publish','cfterminal','all','internal'], True),
+            ('terminal', ['publish','devtools','public'], True),
+            ('terminal', ['publish','world','Candlewood','beta'], True),
+            ('terminal', ['publish','stories','internal'], True),
+            ('terminal', ['host','publish','all','--channel','production'], True),
+            ('terminal', ['publish','cfterminal','all','dryrun'], False),
+            ('server', ['all','runtimeenv','mac','publish','release'], True),
+            ('server', ['publish','sdk','internal'], True),
+            ('server', ['steam-publish','--dry-run'], False),
+            ('plugins', ['all','UCReg'], True), ('plugins', ['all','all','publish','beta'], True),
+            ('craftmaster', ['publish','interserver','[REDACTED]'], True),
+            ('craftmaster', ['deploy','beta','interserver'], True),
+            ('craftmaster', ['publish','world'], False), ('craftmaster', ['all','linux'], False),
+        ):
+            with self.subTest(owner=owner,args=args):
+                self.assertEqual(gate.requested(owner,args),expected)
+        for action in ('setup','build','stage','test','run'):
+            for owner in ('server','terminal','plugins','craftmaster'):
+                self.assertFalse(gate.requested(owner,[action,'all']))
+        # Do not involve real provider endpoints or deployment credentials.
+        with patch.object(gate,'healthy',return_value=True), patch.object(gate,'FederationTarget') as owner:
+            gate.require_live()
+            owner.assert_not_called()
+        with reference_folder() as folder:
+            instance = gate.FederationTarget(folder)
+            source = gate.SOURCE.read_bytes()
+            with patch.object(gate,'FederationTarget',return_value=instance), patch.object(gate,'healthy',side_effect=[False,True]), patch.object(gate,'install') as install:
+                gate.require_live()
+                install.assert_called_once_with(source)
+            with patch.object(gate,'FederationTarget',return_value=instance), patch.object(gate,'healthy',return_value=False), patch.object(gate,'install') as install, patch.object(gate.time,'sleep'):
+                with self.assertRaisesRegex(RuntimeError,'publication stopped before upload'):
+                    gate.require_live()
+                install.assert_called_once_with(source)
+            with patch.object(gate,'FederationTarget',return_value=instance), patch.object(gate,'healthy',return_value=False), patch.object(gate,'install',side_effect=RuntimeError('insufficient permission')):
+                with self.assertRaisesRegex(RuntimeError,'insufficient permission'):
+                    gate.require_live()
+
+    def test_federation_owner_lifecycle_uses_tested_stage_and_only_publishes_explicitly(self):
+        from cf.hosted import federation_publish as gate
+        # Exercise the public launcher without site initialization: a host
+        # that happens to preload stdlib http can mask direct-script shadowing
+        # by cf/hosted/http.py. Reject incomplete arguments before any I/O.
+        import os, shlex, subprocess
+        with reference_folder() as folder:
+            if os.name != 'nt':
+                python = folder / 'python3'
+                python.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' -S "$@"\n')
+                python.chmod(0o755)
+                env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ.get('PATH', ''))
+                result = subprocess.run([str(SERVER / 'Cinter'), 'all', 'federation', 'publish'],
+                                        cwd=folder, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('all federation accepts only publish <channel>', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+            result = subprocess.run([sys.executable, '-S', '-B', '-m', 'cf.hosted.federation_publish',
+                                     'server', 'publish', 'sdk', 'dryrun'], cwd=SERVER,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, '')
+        with reference_folder() as folder:
+            instance = gate.FederationTarget(folder)
+            source = gate.SOURCE.read_bytes()
+            authored = folder/'Authored.mjs'
+            authored.write_bytes(source)
+            with patch.object(gate,'SOURCE',authored), patch.object(gate,'healthy') as health, patch.object(gate,'install') as install:
+                with self.assertRaisesRegex(RuntimeError,'Test'):
+                    instance.publish('beta')
+                instance.setup()
+                instance.build()
+                instance.stage()
+                with self.assertRaisesRegex(RuntimeError,'Test'):
+                    instance.publish('beta')
+                instance.test()
+                original = instance.staged.read_bytes()
+                times = (instance.built.stat().st_mtime_ns, instance.staged.stat().st_mtime_ns)
+                instance.build(); instance.stage(); instance.test()
+                self.assertEqual(times,(instance.built.stat().st_mtime_ns, instance.staged.stat().st_mtime_ns))
+                instance.publish('dryrun')
+                health.assert_not_called(); install.assert_not_called()
+                # Authored source edits after testing do not reject a sealed publication.
+                authored.write_bytes(source + b'\n// New source revision\n')
+                health.return_value = True
+                instance.publish('beta')
+                install.assert_called_once_with(original)
+                health.assert_called_once_with(report=instance.report)
+                instance.build(); instance.stage()
+                with self.assertRaisesRegex(RuntimeError,'Test'):
+                    instance.publish('beta')
+                install.assert_called_once_with(original)
+                instance.test()
+                self.assertEqual(instance.accepted(), authored.read_bytes())
+                # A corrupt Stage never becomes deployable or reaches the provider.
+                instance.staged.write_bytes(b'broken')
+                with self.assertRaisesRegex(RuntimeError,'Test'):
+                    instance.publish('beta')
+                install.assert_called_once_with(original)
+
+    def test_publish_relay_health_and_install_are_scoped(self):
+        from cf.hosted import federation_publish as gate
+        from urllib.parse import urlsplit
+        seen = []
+        def reply(url, *, method='GET', data=None, headers=None):
+            seen.append((url,method))
+            header = {'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer'}
+            if url.endswith('/health'):
+                return 200,header,b'CinterForge federation relay v1'
+            parts = urlsplit(url)
+            query = data.decode() if method == 'POST' else parts.query
+            return 303,{**header,'Location':gate.LOCAL+parts.path.rsplit('/',1)[1]+'?'+query},b''
+        with patch.object(gate,'request',side_effect=reply):
+            self.assertTrue(gate.healthy())
+        self.assertEqual([method for _,method in seen],['GET','POST','GET'])
+        self.assertTrue(all(url.startswith(gate.PUBLIC) for url,_ in seen))
+        with patch.object(gate,'request',return_value=(200,{},b'CinterForge federation relay v1')):
+            self.assertFalse(gate.healthy())
+        # A successful API deployment is not evidence of public reachability.
+        # Each failing probe identifies the exact phase/check without logging
+        # arbitrary response values (including potential callback credentials).
+        import socket, ssl, urllib.error
+        marker = b'CinterForge federation relay v1'
+        safe = {'Cache-Control': 'no-store, private', 'Referrer-Policy': 'no-referrer'}
+        for responses, expected in (
+            ([(404, {}, b'private response')], 'GET health: HTTP 404'),
+            ([(200, safe, b'private response')], 'GET health: HTTP 200 but response is not'),
+            ([(200, {}, marker)], 'GET health: Health response missing Cache-Control'),
+            ([(200, safe, marker), (403, {}, b'private response')], 'POST apple: HTTP 403'),
+            ([(200, safe, marker), (303, {**safe, 'Location': 'https://other.example/?code=private'}, b'')], 'POST apple: HTTP 303 but callback Location differs'),
+            ([urllib.error.URLError(socket.gaierror('private'))], 'GET health: DNS resolution failed'),
+            ([urllib.error.URLError(ssl.SSLError('private'))], 'GET health: TLS verification'),
+            ([TimeoutError('private')], 'GET health: HTTPS request timed out'),
+        ):
+            with self.subTest(expected=expected), patch.object(gate, 'request', side_effect=responses):
+                messages = []
+                self.assertFalse(gate.healthy(report=messages.append))
+                self.assertEqual(len(messages), 1)
+                self.assertIn(expected, messages[0])
+                self.assertNotIn('private', messages[0])
+        def changed_header(url, **kwargs):
+            status, headers, body = reply(url, **kwargs)
+            if '/cloudflare?' in url:
+                headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+            return status, headers, body
+        with patch.object(gate, 'request', side_effect=changed_header):
+            messages = []
+            self.assertFalse(gate.healthy(report=messages.append))
+            self.assertIn('GET cloudflare: Callback response missing exact Referrer-Policy', messages[0])
+        zone, account = 'a'*32, 'b'*32
+        target = {'id':zone,'name':'ucreg.io','status':'active','account':{'id':account}}
+        calls = []
+        def api(token, method, path, payload=None, **kwargs):
+            self.assertEqual(token,'fixture-token')
+            calls.append((method,path,payload,kwargs))
+            if path == '/zones/'+zone:
+                return target
+            if method == 'GET':
+                return [{'pattern':'ucreg.io/*','script':'existing-site'}]
+            return {}
+        with patch.object(gate,'credentials',return_value=('fixture-token',zone,account)), patch.object(gate,'cf_request',side_effect=api):
+            gate.install(gate.SOURCE.read_bytes())
+        self.assertEqual([c[0] for c in calls],['GET','GET','PUT','POST','POST'])
+        self.assertEqual(calls[2][1],'/accounts/'+account+'/workers/scripts/'+gate.SCRIPT)
+        self.assertIn(b'"main_module": "federation_relay.mjs"',calls[2][2])
+        self.assertIn(b'"enabled": false',calls[2][2])
+        self.assertEqual(calls[3][2],{'enabled':False,'previews_enabled':False})
+        self.assertEqual(calls[4][2],{'pattern':gate.ROUTE,'script':gate.SCRIPT})
+        with patch.object(gate,'credentials',return_value=('fixture-token',zone,account)), patch.object(gate,'cf_request',side_effect=[target,[{'pattern':gate.ROUTE,'script':'other-owner'}]]) as api:
+            with self.assertRaisesRegex(RuntimeError,'conflicts'):
+                gate.install(gate.SOURCE.read_bytes())
+            self.assertEqual(api.call_count,2)
+        with patch.object(gate,'credentials',return_value=('fixture-token',zone,account)), patch.object(gate,'cf_request',return_value={**target,'name':'other.example'}) as api:
+            with self.assertRaisesRegex(RuntimeError,'not the active ucreg.io zone'):
+                gate.install(gate.SOURCE.read_bytes())
+            api.assert_called_once()
+
+    def test_if_publish_confirms_route_before_preflight_output(self):
+        from cf.hosted import federation_publish as gate
+        from cf.build_cinterforge.interactiveFiction import publish_interactive_fiction as publisher
+        def unavailable():
+            print('[AUTH PUBLISH] Checking live federation callback service')
+            raise RuntimeError('fixture unavailable')
+        output = io.StringIO()
+        with patch.object(sys, 'argv', ['publish_interactive_fiction', '--repo-root', str(SERVER.parent),
+                '--config', 'unused.json', '--channel', 'beta']), patch.object(gate, 'require_live', side_effect=unavailable) as check, redirect_stdout(output):
+            with self.assertRaisesRegex(RuntimeError, 'fixture unavailable'):
+                publisher.main()
+        self.assertEqual(output.getvalue().splitlines(), [
+            '[if-publish] Channel beta: cinterforge/CinterForgeServer/Distribution/beta/InteractiveFiction',
+            '[AUTH PUBLISH] Checking live federation callback service'])
+        check.assert_called_once_with()
 
     def test_runtime_gate_has_no_side_effects(self):
         with reference_folder() as folder:
@@ -521,6 +769,8 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
         from aiohttp import DummyCookieJar
         from aiohttp.test_utils import TestClient, TestServer
         from cf.hosted.ucreg_core import COOKIE
+        from cf.hosted.federation import FederationCore, FLOW_COOKIE
+        from urllib.parse import parse_qs, urlsplit, urlencode
         webapp = SERVER.parent / "CinterForgeWebApp/runtime"
         terminal = SERVER.parent / "CinterForgeTerminal/webapp"
         sys.path[:0] = [str(webapp), str(terminal)]
@@ -537,7 +787,23 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     db.execute('PRAGMA foreign_keys=ON')
                     db.execute('BEGIN IMMEDIATE')
                     return callback(db)
-            transport = AccountTransport(transaction)
+            origin = 'http://localhost:20380'
+            exchanges = []
+            async def provider_http(method,url,*,data=None,headers=None):
+                exchanges.append((method,url))
+                if (method,url) == ('POST','https://oauth2.googleapis.com/token'):
+                    self.assertEqual(data['client_id'],'fixture-client')
+                    self.assertEqual(data['client_secret'],'fixture-secret')
+                    self.assertEqual(data['redirect_uri'],origin+'/api/v1/auth/callback/google')
+                    self.assertTrue(data['code_verifier'])
+                    if data['code'] == 'rejected': return 400,b'{}'
+                    self.assertIn(data['code'],('fixture-code','native-fixture-code'))
+                    return 200,json.dumps({'access_token': 'native-fixture-token' if data['code']=='native-fixture-code' else 'fixture-token'}).encode()
+                self.assertEqual((method,url),('GET','https://openidconnect.googleapis.com/v1/userinfo'))
+                self.assertIn(headers,({'Authorization':'Bearer fixture-token'},{'Authorization':'Bearer native-fixture-token'}))
+                return 200,json.dumps({'sub':'verified-native-fixture-subject' if headers['Authorization']=='Bearer native-fixture-token' else 'verified-fixture-subject'}).encode()
+            federation = FederationCore(transaction,origin,{'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret'},provider_http)
+            transport = AccountTransport(transaction,federation=federation)
             token = 'a' * 64
             class Handler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self): self.route()
@@ -548,10 +814,14 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     if self.path == '/ready':
                         self.send_response(200); self.end_headers(); self.wfile.write(runtime.READY.encode()); return
                     body = self.rfile.read(int(self.headers.get('Content-Length','0'))).decode()
-                    result = transport.dispatch(self.command, self.path, dict(self.headers), body)
+                    if urlsplit(self.path).path in ('/api/v1/auth/providers','/api/v1/auth/start') or self.path.startswith(('/api/v1/auth/callback/','/api/v1/auth/native/')):
+                        result = asyncio.run(transport.dispatch_federation(self.command,self.path,dict(self.headers),body))
+                    else:
+                        result = transport.dispatch(self.command, self.path, dict(self.headers), body)
                     payload = result['body'].encode()
                     self.send_response(result['status'])
                     for key, value in result['headers'].items(): self.send_header(key,value)
+                    if result.get('flow_cookie'): self.send_header('Set-Cookie',result['flow_cookie'])
                     self.send_header('Content-Length', str(len(payload)))
                     self.end_headers(); self.wfile.write(payload)
                 def log_message(self, *args): pass
@@ -603,7 +873,8 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             self.assertEqual((await get('/api/live/status', origin_headers)).status, 200)
                             self.assertEqual((await get('/codeoss/out/workbench.js', origin_headers)).status, 401)
                             self.assertEqual((await get('/bootstrap', origin_headers)).status, 404)
-                            self.assertEqual((await get('/api/v1/auth/providers', origin_headers)).status, 200)
+                            discovery = await get('/api/v1/auth/providers', origin_headers)
+                            self.assertEqual((await discovery.json())['providers'], ['google','steam'])
                             created = await (await post('/api/manage_users.php', dict(credentials,action='create',role='member'),admin_headers)).json()
                             await post('/api/login.php', credentials, dict(origin_headers, Origin='http://evil.invalid'),403)
                             logged = await post('/api/login.php', credentials, origin_headers)
@@ -632,8 +903,142 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             await post('/api/v1/admin/licenses',dict(grant,action='revoke'),admin_headers)
                             self.assertEqual((await asyncio.to_thread(native_me))['entitlements'], [])
                             self.assertEqual((await get('/codeoss/out/workbench.js',headers)).status,403)
+                            # Real gateway -> HTTP -> Worker adapter -> SQLite.
+                            # The only substituted provider boundary is token/userinfo HTTPS.
+                            async def begin(mode, active, code='fixture-code'):
+                                response = await post('/api/v1/auth/start',{'provider':'google','mode':mode,**({'current_password':credentials['password']} if mode=='link' else {})},active)
+                                if mode == 'link':
+                                    self.assertEqual(len(response.headers.getall('Set-Cookie')),2)
+                                    self.assertEqual(response.cookies[COOKIE]['samesite'],'Lax')
+                                self.assertEqual(response.headers['Referrer-Policy'],'no-referrer')
+                                authorization = parse_qs(urlsplit((await response.json())['url']).query)
+                                self.assertEqual(authorization['code_challenge_method'],['S256'])
+                                cookie = FLOW_COOKIE+'='+response.cookies[FLOW_COOKIE].value
+                                callback = '/api/v1/auth/callback/google?'+urlencode({'state':authorization['state'][0],'code':code})
+                                callback_headers = dict(active, Cookie=(active.get('Cookie','')+'; '+cookie).lstrip('; '))
+                                callback_headers.pop('Origin',None)
+                                return callback,callback_headers
+                            callback, proof = await begin('link',headers)
+                            rejected = await client.get(callback+'&state=duplicate',headers=proof,allow_redirects=False)
+                            self.assertEqual(rejected.status,401)
+                            self.assertFalse(exchanges)
+                            linked = await client.get(callback,headers=proof,allow_redirects=False)
+                            self.assertEqual(linked.status,303,await linked.text())
+                            self.assertEqual(linked.headers['Location'],'/?account=1')
+                            self.assertEqual(linked.cookies[FLOW_COOKIE]['max-age'],'0')
+                            self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,401)
+                            self.assertEqual((await (await get('/api/me.php',headers)).json())['connected_providers'],['google'])
                             await post('/api/logout.php',{},headers)
                             self.assertEqual((await get('/api/me.php',headers)).status,401)
+                            callback,proof = await begin('login',origin_headers,'rejected')
+                            self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,401)
+                            callback,proof = await begin('login',origin_headers)
+                            signed = await client.get(callback,headers=proof,allow_redirects=False)
+                            self.assertEqual(signed.status,303,await signed.text())
+                            self.assertEqual(len(signed.headers.getall('Set-Cookie')),2)
+                            signed_headers = dict(origin_headers,Cookie=COOKIE+'='+signed.cookies[COOKIE].value)
+                            self.assertEqual((await (await get('/api/me.php',signed_headers)).json())['cinterforge_id'],me['cinterforge_id'])
+                            self.assertEqual(len(exchanges),5)
+                            # Exercise the actual native POST adapter, its OS-browser
+                            # launch boundary, the existing Card-service callback
+                            # middleware and the private Worker HTTP transport.
+                            from cf.io.CinterLocalHTTP import (local_http_middleware,
+                                configure_native_authorization)
+                            from cf.hosted.cloudflare_account import NATIVE_FLOW_COOKIE
+                            from aiohttp import web
+                            from aiohttp.test_utils import make_mocked_request
+                            from unittest.mock import Mock
+                            from contextlib import ExitStack
+                            owner.server_port = 20300
+                            owner.card_service = Mock()
+                            browser_app = web.Application()
+                            configure_native_authorization(browser_app,'b'*48)
+                            def native_post(path, data, csrf=None):
+                                payload = json.dumps(data).encode()
+                                h = SimpleNamespace(server=owner,path=path,headers={
+                                    'Host':'127.0.0.1:20300','Origin':'http://127.0.0.1:20300',
+                                    'Content-Type':'application/json','Content-Length':str(len(payload)),
+                                    **handler.headers,**({'X-CSRF-Token':csrf} if csrf else {})},
+                                    _native_if_display=lambda:True,rfile=io.BytesIO(payload),wfile=io.BytesIO(),
+                                    send_response=Mock(),send_header=Mock(),end_headers=Mock(),_json=Mock())
+                                self.assertTrue(native.serve_account(h,'POST'))
+                                if h._json.called:
+                                    return h._json.call_args.args[0],h._json.call_args.args[1],{}
+                                code = h.send_response.call_args.args[0]
+                                result_headers = dict(call.args for call in h.send_header.call_args_list)
+                                return code,json.loads(h.wfile.getvalue()),result_headers
+                            async def browser_get(target, cookie='', **extra):
+                                # The only substituted ingress boundary is the
+                                # loopback socket address: no production port is
+                                # bound in the reference suite. Actual middleware
+                                # and account HTTP connection are used.
+                                socket_transport = Mock()
+                                socket_transport.get_extra_info.return_value = ('127.0.0.1',20380)
+                                request = make_mocked_request('GET',target,headers={
+                                    'Host':'localhost:20380','Sec-Fetch-Site':'cross-site',
+                                    'Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document',
+                                    **({'Cookie':cookie} if cookie else {}),**extra},
+                                    app=browser_app,transport=socket_transport)
+                                async def forbidden(_):
+                                    self.fail('Native browser ingress bypassed the account handoff')
+                                return await local_http_middleware(request,forbidden)
+                            async def native_flow(mode, csrf=None):
+                                code,result,headers = await asyncio.to_thread(native_post,'/api/v1/auth/start',
+                                    {'provider':'google','mode':mode,**({'current_password':credentials['password']} if mode=='link' else {})},csrf)
+                                self.assertEqual(code,200,result)
+                                self.assertEqual(set(result),{'success','claim'})
+                                self.assertNotIn('Set-Cookie',headers)
+                                launch_url = urlsplit(open_browser.call_args.args[0])
+                                self.assertEqual((launch_url.scheme,launch_url.netloc),('http','localhost:20380'))
+                                launch_path = launch_url.path+'?'+launch_url.query
+                                launched = await browser_get(launch_path)
+                                self.assertEqual(launched.status,303)
+                                proof = launched.headers['Set-Cookie'].split(';',1)[0]
+                                self.assertTrue(proof.startswith(NATIVE_FLOW_COOKIE+'='))
+                                self.assertNotIn(COOKIE+'=',proof)
+                                self.assertNotIn(parse_qs(launch_url.query)['ticket'][0],proof)
+                                self.assertEqual((await browser_get(launch_path)).status,401)
+                                callback = '/api/v1/auth/callback/google?'+urlencode({'state':parse_qs(urlsplit(launched.headers['Location']).query)['state'][0],'code':'native-fixture-code'})
+                                claim = {'claim':result['claim']}
+                                self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim))[1],{'status':'pending'})
+                                self.assertEqual((await browser_get(callback)).status,401)
+                                self.assertEqual((await browser_get(callback,proof,**{'Sec-Fetch-Mode':'cors'})).status,403)
+                                # A spoofed browser session cannot replace the
+                                # native link intent. No native cookie is returned.
+                                returned = await browser_get(callback,proof+'; '+admin_headers['Cookie'])
+                                self.assertEqual(returned.status,200,returned.text)
+                                self.assertTrue(returned.headers['Set-Cookie'].startswith(NATIVE_FLOW_COOKIE+'=;'))
+                                self.assertEqual((await browser_get(callback,proof)).status,401)
+                                # Recreate the actual account/federation adapters
+                                # after provider return; durable claim survives.
+                                nonlocal transport
+                                transport = AccountTransport(transaction,federation=FederationCore(transaction,origin,
+                                    {'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret'},provider_http))
+                                result = await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim)
+                                self.assertEqual(result[:2],(200,{'status':'complete'}))
+                                self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim))[0],401)
+                                return result[2]
+                            with ExitStack() as stack:
+                                stack.enter_context(patch.dict('os.environ',{'CINTER_TERMINAL_RUNTIME_MODE':'developer',
+                                    'CINTERFORGE_BUILD_MODE':'Debug','CINTERFORGE_DESKTOP_APP_ROOT':str(builds),
+                                    'CINTERFORGE_STORAGE_ROOT':str(builds)}))
+                                open_browser = stack.enter_context(patch.object(native.webbrowser,'open',return_value=True))
+                                # Link a second verified Google subject in the
+                                # native app, then sign in through that subject.
+                                # It must map to the same CinterForge account.
+                                before_native = await asyncio.to_thread(native_me)
+                                self.assertNotIn('Set-Cookie',await native_flow('link',before_native['csrf_token']))
+                                self.assertEqual(await asyncio.to_thread(native_me),before_native)
+                                self.assertEqual(transaction(lambda db: db.execute('SELECT COUNT(*) FROM linked_identities WHERE provider=? AND subject=?',('google','verified-native-fixture-subject')).fetchone()[0]),1)
+                                code,_,_ = await asyncio.to_thread(native_post,'/api/logout.php',{},before_native['csrf_token'])
+                                self.assertEqual(code,200)
+                                handler.headers.pop('Cookie',None)
+                                returned = await native_flow('login')
+                                self.assertIn(COOKIE+'=',returned['Set-Cookie'])
+                                self.assertIn('SameSite=Strict',returned['Set-Cookie'])
+                                handler.headers['Cookie'] = returned['Set-Cookie'].split(';',1)[0]
+                                self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],me['cinterforge_id'])
+                                self.assertEqual((await asyncio.to_thread(native_me))['connected_providers'],['google'])
                             self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],me['cinterforge_id'])
                             # A failed selected Worker owner must fail closed,
                             # not quietly start the native account database.
@@ -661,7 +1066,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     with patch.object(native,'HTTPConnection',side_effect=native_connection), patch.object(native.subprocess,'Popen',return_value=child) as launch:
                         asyncio.run(both_clients())
                         self.assertIn('serve-local', launch.call_args.args[0])
-                    transport = AccountTransport(transaction)
+                    transport = AccountTransport(transaction,federation=FederationCore(transaction,origin,{},provider_http))
                     runtime.verify_application(token, state)
             finally:
                 httpd.shutdown(); thread.join(); httpd.server_close()

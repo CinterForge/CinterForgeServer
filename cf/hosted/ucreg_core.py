@@ -240,15 +240,22 @@ def session(db, request, roles=None, mutate=False):
     token = request.cookies.get(COOKIE, '')
     if not re.fullmatch(r'[0-9a-f]{64}', token):
         raise RegistryError('Not logged in', 401)
+    return session_by_digest(db,digest(token),roles,mutate,request.headers if mutate else None)
+
+
+def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None):
+    """Recheck an already authenticated server-side session reference."""
+    if not isinstance(token_digest,str) or not re.fullmatch(r'[0-9a-f]{64}',token_digest):
+        raise RegistryError('Not logged in',401)
     user = db.execute('''SELECT u.id,u.email,u.role,s.csrf FROM sessions s
         JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>?
         AND u.is_active=1 AND u.session_version=s.session_version''',
-        (digest(token), int(time.time()))).fetchone()
+        (token_digest, int(time.time()))).fetchone()
     if not user:
         raise RegistryError('Session expired or account access changed', 401)
     if roles and user['role'] not in roles:
         raise RegistryError('Forbidden', 403)
-    if mutate and not valid_csrf(user['csrf'], request.headers.get('X-CSRF-Token','')):
+    if mutate and not valid_csrf(user['csrf'], (headers or {}).get('X-CSRF-Token','')):
         raise RegistryError('Invalid CSRF token', 403)
     return user
 

@@ -256,6 +256,9 @@ def main(argv=None):
     ap.add_argument('--provider', default='auto')
     ap.add_argument('--unpublish', action='store_true')
     a = ap.parse_args(argv)
+    if not a.unpublish:
+        from cf.hosted.federation_publish import require_live
+        require_live()
     operation = unpublish if a.unpublish else publish
     operation(a.project, channel=a.channel, config=a.config, provider=a.provider)
     return 0

@@ -1,5 +1,5 @@
 """Python Worker entrypoint for private local application and compatibility tests."""
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 import hmac
 import json
 import sqlite3
@@ -9,6 +9,8 @@ from pyodide.ffi import create_proxy, JsException
 from cf.hosted.cloudflare_account import AccountTransport, HEADER_NAMES, body_limit
 
 from cf.hosted.cloudflare_probe import check_crypto, check_persisted, initialize
+from cf.hosted.federation import FederationCore
+from cf.hosted.ucreg_core import RegistryError
 
 
 class Row:
@@ -101,11 +103,52 @@ class CompatibilityObject(SQLObject):
         return self._transaction(check_persisted)
 
 
+async def provider_http(method, url, *, data=None, headers=None):
+    # Only the shared provider verifier constructs destinations. Workerd's
+    # network service denies private addresses; no browser URL is fetched.
+    from js import fetch, AbortSignal, Headers, Object
+    from pyodide.ffi import to_js
+    if urlsplit(url).scheme != 'https':
+        raise RegistryError('Invalid provider endpoint',503)
+    outgoing = Headers.new()
+    for name, value in (headers or {}).items():
+        outgoing.set(name,value)
+    options = {'method':method,'headers':outgoing,'redirect':'error','signal':AbortSignal.timeout(15000)}
+    if data is not None:
+        outgoing.set('Content-Type','application/x-www-form-urlencoded')
+        options['body'] = urlencode(data)
+    response = await fetch(url,to_js(options,dict_converter=Object.fromEntries))
+    body = bytearray()
+    if response.body is not None:
+        reader = response.body.getReader()
+        try:
+            while True:
+                chunk = await reader.read()
+                if chunk.done:
+                    break
+                body.extend(chunk.value.to_py())
+                if len(body)>1024*1024:
+                    await reader.cancel()
+                    raise RegistryError('Provider response too large',503)
+        finally:
+            reader.releaseLock()
+    return int(response.status),bytes(body)
+
+
 class AccountObject(SQLObject):
     async def dispatch(self, message):
         if not hasattr(self, 'transport'):
-            self.transport = AccountTransport(self._transaction)
-        return json.dumps(self.transport.dispatch(*json.loads(message)))
+            federation = None
+            origin = getattr(self.env,'FEDERATION_ORIGIN',None)
+            if origin:
+                settings = json.loads(getattr(self.env,'FEDERATION_SETTINGS','{}'))
+                federation = FederationCore(self._transaction,origin,settings,provider_http)
+            self.transport = AccountTransport(self._transaction,federation=federation)
+        args = json.loads(message)
+        path = urlsplit(args[1]).path
+        if path in ('/api/v1/auth/providers', '/api/v1/auth/start') or path.startswith(('/api/v1/auth/callback/', '/api/v1/auth/native/')):
+            return json.dumps(await self.transport.dispatch_federation(*args))
+        return json.dumps(self.transport.dispatch(*args))
 
 
 class Default(WorkerEntrypoint):
@@ -131,5 +174,8 @@ class Default(WorkerEntrypoint):
             stub = self.env.ACCOUNTS.getByName('local-accounts')
             target = path + ('?' + parts.query if parts.query else '')
             result = json.loads(await stub.dispatch(json.dumps([request.method, target, headers, payload])))
-            return Response(result['body'], status=result['status'], headers=result['headers'])
+            response = Response(result['body'], status=result['status'], headers=result['headers'])
+            if result.get('flow_cookie'):
+                response.headers.append('Set-Cookie',result['flow_cookie'])
+            return response
         return Response('Not found', status=404)

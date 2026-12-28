@@ -225,7 +225,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         with patch('cf.hosted.federation.Path.home',return_value=root), patch.dict(os.environ,{},clear=True), \
                 self.assertLogs('cf.hosted.federation',level='WARNING') as messages:
             config = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config
-            self.assertEqual(set(config),{'steam','google'})
+            self.assertEqual(set(config),{'steam','google','apple'})
             self.assertEqual(config['google'],('google-client','google-secret'))
             # No private local config is read for an HTTPS deployment or native adapter.
             self.assertEqual(Federation(LocalAPI(self.registry,None,origin='https://stage.example.test')).config,{})
@@ -234,6 +234,58 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config),{'steam'})
         self.assertTrue(any('incomplete developer provider configuration: discord' in line for line in messages.output))
         self.assertTrue(any('unable to read private developer provider configuration' in line for line in messages.output))
+
+    async def test_local_https_relay_registration_and_one_use_return(self):
+        from cf.hosted.federation import FederationCore, FLOW_COOKIE, LOCAL_ORIGIN, RELAY_ORIGIN, provider_settings
+        from cf.hosted.ucreg_core import RegistryError
+        from urllib.parse import parse_qs, urlsplit
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        settings = {'CINTER_AUTH_APPLE_CLIENT_ID':'fixture-apple',
+                    'CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-secret', 'CINTER_AUTH_CLOUDFLARE_TEAM':'fixture-team',
+                    'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'fixture-client', 'CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET':'fixture-secret'}
+        request = SimpleNamespace(host='localhost:20380',headers={'Origin':LOCAL_ORIGIN},cookies={})
+        self.assertEqual(provider_settings(settings),settings)
+        unconfigured = FederationCore(self.registry.apply,LOCAL_ORIGIN,{},AsyncMock())
+        self.assertEqual(set(unconfigured.config),{'steam'})
+        invalid = FederationCore(self.registry.apply,LOCAL_ORIGIN,{**settings,'CINTER_AUTH_CLOUDFLARE_TEAM':'bad/team'},AsyncMock())
+        self.assertNotIn('cloudflare',invalid.config)
+        local = FederationCore(self.registry.apply,LOCAL_ORIGIN,settings,AsyncMock())
+        self.assertEqual(set(local.config),{'steam','apple','cloudflare'})
+        self.assertEqual(local.redirect_uri('steam'),LOCAL_ORIGIN+'/api/v1/auth/callback/steam')
+        remote = FederationCore(self.registry.apply,'https://stage.example.test',settings,AsyncMock())
+        self.assertEqual(remote.redirect_uri('apple'),'https://stage.example.test/api/v1/auth/callback/apple')
+        self.assertFalse(FederationCore(self.registry.apply,'http://127.0.0.1:20380',settings,AsyncMock()).relay)
+        for provider in ('apple','cloudflare'):
+            url,browser = await local.begin(request,{'provider':provider,'mode':'login'})
+            params = parse_qs(urlsplit(url).query)
+            self.assertEqual(params['redirect_uri'],[RELAY_ORIGIN+provider])
+            self.assertIn('nonce',params)
+            if provider=='apple': self.assertEqual(params['response_mode'],['form_post'])
+            else: self.assertEqual(params['code_challenge_method'],['S256'])
+            pairs = [('state',params['state'][0]),('code','fixture-code')]
+            # A public callback alone is insufficient. The original browser
+            # cookie is required, and the state can only be consumed once.
+            with self.assertRaises(RegistryError) as exc:
+                await local.complete(request,provider,pairs)
+            self.assertEqual(exc.exception.status,401)
+            verified = AsyncMock(return_value='unlinked-identity')
+            with patch.object(local,'verified_subject',verified):
+                original = SimpleNamespace(host=request.host,headers=request.headers,cookies={FLOW_COOKIE:browser})
+                with self.assertRaises(RegistryError) as exc:
+                    await local.complete(original,provider,pairs)
+                self.assertEqual(exc.exception.status,403)
+                verified.assert_awaited_once_with(provider,'fixture-code',params['nonce'][0])
+                with self.assertRaises(RegistryError) as exc:
+                    await local.complete(original,provider,pairs)
+                self.assertEqual(exc.exception.status,401)
+                self.assertEqual(verified.await_count,1)
+        # A provider code exchange must use the public URI, not the local
+        # return URI. Rejection from the provider cannot grant an identity.
+        local.request_http = AsyncMock(return_value=(400,b'{}'))
+        with self.assertRaises(RegistryError):
+            await local.verified_subject('apple','code','nonce')
+        self.assertEqual(local.request_http.await_args.kwargs['data']['redirect_uri'],RELAY_ORIGIN+'apple')
 
     async def test_login_me_logout_and_reopen(self):
         self.assertEqual((await self.client.get('/api/me.php')).status,401)
@@ -596,6 +648,37 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,200)
         self.assertEqual((await self.request('GET','/api/me.php',cookie=old)).status,401)
         self.assertEqual((await self.login(password='new secure password'))['cinterforge_id'],me['cinterforge_id'])
+
+    async def test_cloudflare_access_verified_issuer_subject(self):
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cf.hosted.federation import FederationCore
+        from cf.hosted.ucreg_core import RegistryError
+        key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+        public['kid'] = 'fixture-key'
+        issuer = 'https://fixture-team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/fixture-client'
+        claims = {'iss':issuer,'aud':'fixture-client','sub':'stable-user','nonce':'fixture-nonce',
+                  'iat':int(time.time()),'exp':int(time.time())+300}
+        async def provider_http(method,url,*,data=None,headers=None):
+            if method == 'POST':
+                self.assertEqual(url,issuer+'/token')
+                self.assertEqual(data['code_verifier'],'fixture-nonce')
+                return 200,json.dumps({'id_token':jwt.encode(claims,key,algorithm='RS256',headers={'kid':'fixture-key'})}).encode()
+            self.assertEqual(url,issuer+'/jwks')
+            return 200,json.dumps({'keys':[public]}).encode()
+        settings = {'CINTER_AUTH_CLOUDFLARE_TEAM':'fixture-team','CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'fixture-client','CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET':'fixture-secret'}
+        federation = FederationCore(self.registry.apply,'https://stage.example.test',settings,provider_http)
+        self.assertIn('cloudflare',federation.config)
+        self.assertNotIn('interserver',federation.config)
+        self.assertEqual(await federation.verified_subject('cloudflare','proof','fixture-nonce'),hashlib.sha256((issuer+'\0stable-user').encode()).hexdigest())
+        for claim,bad in [('iss','https://wrong.example.test'),('aud','wrong-client'),('nonce','wrong-nonce')]:
+            before=claims[claim]; claims[claim]=bad
+            with self.assertRaises(RegistryError) as error:
+                await federation.verified_subject('cloudflare','proof','fixture-nonce')
+            self.assertEqual(error.exception.status,401)
+            claims[claim]=before
+        self.assertIn('cloudflare',FederationCore(self.registry.apply,'http://localhost:20380',settings,provider_http).config)
 
     async def test_link_login_conflicts_state_and_replay(self):
         from cf.hosted.federation import Federation
@@ -1672,32 +1755,44 @@ const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('n
 const html=fs.readFileSync('layouts/workspace/universe.html','utf8');
 const section=html.match(/<section data-ucreg-federation([^>]*)>([\s\S]*?)<\/section>/);
 assert(section);assert(!/\bhidden\b/.test(section[1]));
-const controls=[...section[2].matchAll(/<button type="button" data-ucreg-provider="(\w+)" data-label="([^"]+)" disabled>([^<]+)<\/button>/g)].map(m=>({dataset:{ucregProvider:m[1],label:m[2]},disabled:true,textContent:m[3]}));
-assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','google','discord']);
-const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
+const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provider-button" data-ucreg-provider="(\w+)" data-order="(\d+)" data-label="([^"]+)" disabled>([\s\S]*?)<\/button>/g)].map(m=>{
+ const label={textContent:m[3]},badge={textContent:'Not configured'};
+ assert(m[4].includes('data-ucreg-provider-label')&&m[4].includes('data-ucreg-provider-badge'));
+ if(m[1]!=='interserver'){assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));}
+ return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,querySelector:s=>s==='[data-ucreg-provider-label]'?label:badge};
+});
+assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','google','discord','cloudflare','interserver']);
+const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
 const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
+const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-unavailable-buttons]'];
+for(const container of [active,other])container.appendChild=button=>{button.parent=container;};
 const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>controls};
 const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
 const source=fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8');
 vm.runInThisContext(source,{filename:'Universe.js'});
 const workspace=new UniverseWorkspace();workspace.gCinter={Accounts:{state:null}};
-let providers=[],calls=[],redirects=[];global.window={location:{assign:url=>redirects.push(url)}};
+let providers=[],calls=[],redirects=[];global.window={location:{protocol:'http:',assign:url=>redirects.push(url)}};
 workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers};return {url:'https://provider.example.test/authorize'};};
 const render=state=>{workspace.gCinter.Accounts.state=state;return workspace.RenderUCRegProviders(root,state);};
 const allDisabled=()=>assert(controls.every(b=>b.disabled));
 const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
 (async()=>{
- await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.textContent.startsWith('Sign in with ')&&b.textContent.includes('Not configured')));assert(nodes['[data-ucreg-link-password]'].hidden);
+ await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert(button('interserver').badge.textContent==='Not supported yet');assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
  const account={csrf_token:'fixture-csrf',connected_providers:['google']};
- await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.textContent.startsWith('Connect ')));assert(button('google').textContent.includes('Connected'));assert(nodes['[data-ucreg-linked]'].textContent.includes('Google'));
- providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('google').disabled);assert(button('apple').disabled);assert(!nodes['[data-ucreg-link-password]'].hidden);
+ await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('google').badge.textContent==='Connected');assert(button('google').parent===active);assert(controls.filter(b=>b!==button('google')).every(b=>b.parent===other));
+ providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(button('google').disabled);assert(button('apple').disabled);assert(!nodes['[data-ucreg-link-password]'].hidden);
  input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);
  await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
+ // Native uses the host-opened browser and polls a one-use claim; it never navigates the WebView.
+ window.CINTERFORGE_DESKTOP_HOST=true;let polls=0,refreshed=0;const claim='C'.repeat(64);
+ workspace.UCRegRequest=async (path,body)=>{if(path.endsWith('/providers'))return {providers:['steam']};if(path.endsWith('/start'))return {claim};assert.equal(path,'/api/v1/auth/native/claim');assert.deepEqual(body,{claim});return {status:++polls===1?'pending':'complete'};};
+ workspace.RefreshUCRegAccount=async(r,fresh)=>{assert.equal(r,root);assert(fresh);refreshed++;};
+ await render({status:'anonymous'});await button('steam').onclick();assert.equal(polls,2);assert.equal(refreshed,1);assert.equal(redirects.length,2);window.CINTERFORGE_DESKTOP_HOST=false;
  workspace.UCRegRequest=async()=>{throw Error('offline')};await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(nodes['[data-ucreg-provider-status]'].textContent.includes('could not be checked'));
  let resolve;workspace.UCRegRequest=()=>new Promise(r=>resolve=r);const pending=render({status:'authenticated',account});await render({status:'offline'});resolve({providers:['steam']});await pending;assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.onclick===null));assert(!nodes['[data-ucreg-linked]'].textContent.includes('Google'));
  // A second render of the same snapshot also supersedes older discovery.
- const state={status:'anonymous'};let first,second;workspace.UCRegRequest=()=>new Promise(r=>{if(!first)first=r;else second=r;});const a=render(state),b=render(state);second({providers:[]});await b;first({providers:['apple']});await a;allDisabled();assert(button('apple').textContent.includes('Not configured'));
- console.log('Federation controls: static catalog, disabled local providers, linked state, configured actions, discovery failure and stale-response checks passed');
+ const state={status:'anonymous'};let first,second;workspace.UCRegRequest=()=>new Promise(r=>{if(!first)first=r;else second=r;});const a=render(state),b=render(state);second({providers:[]});await b;first({providers:['apple']});await a;allDisabled();assert(button('apple').badge.textContent==='Not configured');
+ console.log('Federation controls: authored logos, configured and connected groups, fail-closed unavailable controls, native handoff, discovery failure and stale responses passed');
 })().catch(e=>{console.error(e);process.exit(1)});
 """
         result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)

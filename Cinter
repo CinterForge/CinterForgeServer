@@ -7,6 +7,7 @@ export CINTER_REPO_ROOT="$CINTER_SERVER_ROOT"
 export PYTHONPATH="$CINTER_SERVER_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 if [[ $# == 0 ]]; then
   echo 'Usage: ./Cinter <setup|build|stage|test|all|publish> [runtimeenv] <mac|win|linux|all> [publish <channel>]'
+  echo '       ./Cinter <setup|build|stage|test|all|publish> federation [publish <channel>]'
   exit 64
 fi
 exec bash "$CINTER_SERVER_ROOT/cf/dispatch/Cinter.lifecycle.sh" "$@"

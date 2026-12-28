@@ -104,6 +104,9 @@ def main() -> int:
         parser.error(f"IF distribution prefix for {args.channel} must be {prefix}")
     args.starter_prefix = prefix
     print(f"[if-publish] Channel {args.channel}: {bucket}/{prefix}", flush=True)
+    # The owner validates this first nonempty line before any other output.
+    from cf.hosted.federation_publish import require_live
+    require_live()
 
     repo = args.repo_root.resolve()
     script_root = Path(__file__).resolve().parent.parent

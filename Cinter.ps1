@@ -5,6 +5,18 @@ $ServerRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $env:CINTER_SERVER_ROOT = $ServerRoot
 $env:CINTER_REPO_ROOT = $ServerRoot
 $env:PYTHONPATH = if ($env:PYTHONPATH) { "$ServerRoot;$env:PYTHONPATH" } else { $ServerRoot }
+# The federation transport has the same independent owner lifecycle on Windows.
+if ($CommandArgs.Count -ge 2 -and $CommandArgs[1] -eq 'federation') {
+  Push-Location -LiteralPath $ServerRoot
+  try { & python -B -m cf.hosted.federation_publish @CommandArgs } finally { Pop-Location }
+  exit $LASTEXITCODE
+}
+if ($CommandArgs.Count -gt 0 -and ($CommandArgs[0] -in @('publish','steam-publish') -or
+    ($CommandArgs[0] -eq 'all' -and ($CommandArgs[2] -eq 'publish' -or $CommandArgs[3] -eq 'publish')))) {
+  Push-Location -LiteralPath $ServerRoot
+  try { & python -B -m cf.hosted.federation_publish server @CommandArgs } finally { Pop-Location }
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 if ($CommandArgs.Count -eq 2 -and $CommandArgs[1] -eq 'serversdk' -and $CommandArgs[0] -in @('build','stage')) {
   & python -B (Join-Path $ServerRoot 'cf/build_cinterforge/runtime/server_sdk.py') $CommandArgs[0]
   exit $LASTEXITCODE

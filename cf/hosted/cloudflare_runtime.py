@@ -155,8 +155,20 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
         data_path = str(data.resolve())
     binding_rows = [f'(name = {json.dumps(b["name"])}, durableObjectNamespace = {json.dumps(b["class_name"])})' for b in bindings]
     binding_rows.append(f'(name = "PROBE_TOKEN", text = {json.dumps(token)})')
+    # The isolated fixture exercises the same browser routes without provider
+    # credentials or network access. Only the real local application can fetch.
+    binding_rows.append('(name = "FEDERATION_ORIGIN", text = "http://localhost:20380")')
     if application:
+        from cf.hosted.federation import developer_credentials, provider_settings
         binding_rows.append('(name = "APPLICATION_MODE", text = "local")')
+        settings = provider_settings(developer_credentials())
+        # Configured HTTPS-only providers use the fixed public callback relay.
+        # No network or availability check is performed during local startup.
+        private_json(project/'Federation.json',settings)
+        binding_rows.append('(name = "FEDERATION_SETTINGS", text = embed "Federation.json")')
+    else:
+        binding_rows.append('(name = "FEDERATION_SETTINGS", text = "{}")')
+    network = '(allow = ["public"], tlsOptions = (trustBrowserCas = true))' if application else '(allow = [])'
     namespace_rows = [f'(className = {json.dumps(b["class_name"])}, uniqueKey = {json.dumps(config["name"] + "-" + b["name"])}, enableSql = true)' for b in bindings]
     # Keep namespace identities stable across local application restarts.
     modules = ',\n          '.join(module_rows)
@@ -178,7 +190,7 @@ const probe :Workerd.Config = (
       durableObjectStorage = (localDisk = "probe-data")
     )),
     (name = "probe-data", disk = (path = {json.dumps(data_path)}, writable = true)),
-    (name = "internet", network = (allow = []))
+    (name = "internet", network = {network})
   ],
   sockets = [(name = "http", address = "127.0.0.1:{port}", http = (), service = "probe")]
 );
@@ -308,7 +320,7 @@ def run(runtime, files, work):
         cache_after = {p.relative_to(runtime.bundle.parent).as_posix() for p in runtime.bundle.parent.rglob('*')}
         if cache_after != cache_before:
             raise RuntimeError('workerd changed the prepared Python runtime cache during Test')
-    print('[Cloudflare] PASS local workerd compatibility and account HTTP contracts (crypto, transactions, migration, login, grants, revocation, restart). '
+    print('[Cloudflare] PASS local workerd compatibility and account HTTP contracts (crypto, transactions, migration, login, grants, revocation, native handoff rejection and restart). '
           'Hosted Cloudflare execution, outbound HTTP, concurrency, CPU limits and PITR are not accepted.', flush=True)
 
 
@@ -323,7 +335,7 @@ def owner_receipt(builds):
     return account_root(builds) / 'LocalOwner.json'
 
 
-def account_request(method, path, token, body=None, headers=None, *, port=None):
+def account_request(method, path, token, body=None, headers=None, *, port=None, response_headers=False):
     conn = http.client.HTTPConnection('127.0.0.1', PORT if port is None else port, timeout=120)
     try:
         outgoing = dict(headers or {}, **{OWNER_HEADER: token})
@@ -332,7 +344,7 @@ def account_request(method, path, token, body=None, headers=None, *, port=None):
             data = response.read(2 * 1024 * 1024 + 1)
             if len(data) > 2 * 1024 * 1024:
                 raise RuntimeError('Account response too large')
-            return response.status, data, response.getheader('Set-Cookie')
+            return response.status, data, (response.getheaders() if response_headers else response.getheader('Set-Cookie'))
     finally:
         conn.close()
 
@@ -346,7 +358,7 @@ def json_account(method, path, token, data=None, headers=None, status=200, *, po
     code, payload, cookie = account_request(method, path, token, body, outgoing, port=port)
     if code != status:
         # Do not echo credentials or cookies; the route and status are sufficient.
-        raise RuntimeError(f'{method} {path}: HTTP {code}; expected {status}')
+        raise RuntimeError(f"{method} {path.partition('?')[0]}: HTTP {code}; expected {status}")
     return json.loads(payload), cookie
 
 
@@ -579,6 +591,50 @@ def exercise_application(token, legacy=None):
     ah = {'Cookie': cookie.split(';', 1)[0]}
     me, _ = json_account('GET', '/api/me.php', token, headers=ah)
     ah['X-CSRF-Token'] = me['csrf_token']
+    # Verify the real browser entrypoint can create and consume a persisted
+    # authorization flow without contacting an external provider or real account.
+    browser = {'X-Cinter-Browser-Origin':'http://localhost:20380','Origin':'http://localhost:20380'}
+    providers,_ = json_account('GET','/api/v1/auth/providers',token,headers=browser)
+    if 'steam' not in providers['providers']:
+        raise RuntimeError('Browser federation discovery did not reach the Worker')
+    native,_ = json_account('GET','/api/v1/auth/providers',token)
+    if native['providers']:
+        raise RuntimeError('Native OAuth must remain unavailable without browser handoff')
+    result,flow = json_account('POST','/api/v1/auth/start',token,{'provider':'steam','mode':'login'},browser)
+    from urllib.parse import parse_qs, urlsplit
+    redirect = parse_qs(urlsplit(result['url']).query)['openid.return_to'][0]
+    callback = urlsplit(redirect)
+    path = callback.path+'?'+callback.query
+    json_account('GET',path,token,headers=browser,status=401)  # missing browser proof
+    proof = dict(browser,Cookie=flow.split(';',1)[0])
+    json_account('GET',path,token,headers=proof,status=401)  # invalid Steam assertion; no outbound call
+    json_account('GET',path,token,headers=proof,status=401)  # consumed state cannot replay
+    # Native handoff uses the same provider callback and a separate one-use
+    # browser launch/claim. Keep a launched flow across the real Test restart.
+    client = {'X-Cinter-Native-Federation':'client'}
+    external = {'X-Cinter-Native-Federation':'browser'}
+    from cf.hosted.cloudflare_account import NATIVE_FLOW_COOKIE
+    from cf.hosted.ucreg_core import COOKIE
+    discovery,_ = json_account('GET','/api/v1/auth/providers',token,headers=client)
+    if 'steam' not in discovery['providers']:
+        raise RuntimeError('Native federation discovery did not reach the Worker')
+    handoff,session_cookie = json_account('POST','/api/v1/auth/start',token,{'provider':'steam','mode':'login'},client)
+    if session_cookie:
+        raise RuntimeError('Native authorization start must not issue a session cookie')
+    claim = {'claim':handoff['claim']}
+    pending,_ = json_account('POST','/api/v1/auth/native/claim',token,claim,client)
+    if pending.get('status')!='pending': raise RuntimeError('Unverified native claim was accepted')
+    launch = urlsplit(handoff['url'])
+    launch_path = launch.path+'?'+launch.query
+    status,_,response_headers = account_request('GET',launch_path,token,headers=external,response_headers=True)
+    launch_headers = {k.lower():v for k,v in response_headers}
+    if status!=303 or not launch_headers.get('set-cookie','').startswith(NATIVE_FLOW_COOKIE+'=') or COOKIE+'=' in launch_headers.get('set-cookie',''):
+        raise RuntimeError('Native browser launch did not isolate browser proof')
+    json_account('GET',launch_path,token,headers=external,status=401)
+    callback = urlsplit(parse_qs(urlsplit(launch_headers['location']).query)['openid.return_to'][0])
+    native_return = callback.path+'?'+callback.query
+    native_proof = dict(external,Cookie=launch_headers['set-cookie'].split(';',1)[0])
+    json_account('GET',native_return,token,headers=external,status=401)
     if legacy is not None:
         if me['cinterforge_id'] != expected:
             raise RuntimeError('Migration changed the existing CinterForge ID')
@@ -605,10 +661,20 @@ def exercise_application(token, legacy=None):
     rights, _ = json_account('GET', '/api/v1/accounts/me', token, headers=mh)
     if rights['entitlements'] != ['code']:
         raise RuntimeError('Grant was not reflected in the live member session')
-    return {'admin': ah, 'member': mh, 'profile': profile, 'change': change}
+    return {'admin': ah, 'member': mh, 'profile': profile, 'change': change,
+            'native': (native_return,native_proof,claim,client)}
 
 
 def verify_application(token, state):
+    # No real provider proof is used by the disposable no-network fixture.
+    # The invalid assertion must consume the persisted handoff even after restart.
+    native_return,proof,claim,client = state['native']
+    pending,_ = json_account('POST','/api/v1/auth/native/claim',token,claim,client)
+    if pending.get('status')!='pending': raise RuntimeError('Native handoff did not survive Workers restart')
+    json_account('GET',native_return,token,headers=proof,status=401)
+    json_account('GET',native_return,token,headers=proof,status=401)
+    json_account('POST','/api/v1/auth/native/claim',token,claim,client,status=401)
+    json_account('POST','/api/v1/auth/native/claim',token,claim,client,status=401)
     profile, _ = json_account('GET', '/api/me.php', token, headers=state['member'])
     if profile['cinterforge_id'] != state['profile']['cinterforge_id'] or profile['entitlements'] != ['code']:
         raise RuntimeError('Account session or grant did not survive Workers restart')

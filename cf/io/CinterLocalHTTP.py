@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 from http.server import SimpleHTTPRequestHandler
 import os
+from pathlib import Path
+from http.client import HTTPException
 from concurrent.futures import Future
 from dataclasses import dataclass
 import threading
@@ -156,7 +158,7 @@ def native_request_authorized(request: web.Request) -> bool:
     return secrets.compare_digest(presented[0], expected)
 
 
-def local_request_rejection(request: web.Request) -> str | None:
+def local_request_rejection(request: web.Request, *, federation_browser=False) -> str | None:
     """Reject foreign Host/Origin and cross-origin browser requests before routing."""
     if request.transport is None:
         return "missing local transport"
@@ -177,10 +179,10 @@ def local_request_rejection(request: web.Request) -> str | None:
     if origin is not None and origin != expected_origin:
         return "untrusted Origin"
     fetch_site = request.headers.get("Sec-Fetch-Site")
-    if fetch_site is not None and fetch_site not in {"same-origin", "none"}:
+    if not federation_browser and fetch_site is not None and fetch_site not in {"same-origin", "none"}:
         return "cross-origin browser request"
     referer = request.headers.get("Referer")
-    if referer:
+    if referer and not federation_browser:
         try:
             parsed = urlsplit(referer)
         except ValueError:
@@ -190,12 +192,72 @@ def local_request_rejection(request: web.Request) -> str | None:
     return None
 
 
+def is_native_federation_browser(request):
+    # Only the existing developer Card service on the registered browser
+    # callback origin has this narrowly scoped public browser ingress. All
+    # other native routes still require the original private transport token.
+    return (request.app.get(_NATIVE_TOKEN) is not None
+        and os.environ.get('CINTERFORGE_BUILD_MODE') == 'Debug'
+        and bool(os.environ.get('CINTERFORGE_DESKTOP_APP_ROOT'))
+        and request.method == 'GET' and request.host == 'localhost:20380'
+        and (request.path == '/api/v1/auth/native/launch' or
+             re.fullmatch(r'/api/v1/auth/callback/[a-z]+',request.path) is not None)
+        and request.headers.get('Sec-Fetch-Mode','navigate') == 'navigate'
+        and request.headers.get('Sec-Fetch-Dest','document') == 'document')
+
+
+async def native_federation_browser(request):
+    from cf.hosted import cloudflare_runtime as owner
+    from cf.hosted.cloudflare_account import NATIVE_FLOW_COOKIE
+    headers = {'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+               'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'",
+               'X-Content-Type-Options':'nosniff'}
+    # No generic account proxy: only these two fixed GET routes, no supplied
+    # grant, origin marker, session cookie, authorization or other headers.
+    proof = request.cookies.get(NATIVE_FLOW_COOKIE,'')
+    outgoing = {'X-Cinter-Native-Federation':'browser'}
+    if re.fullmatch('[A-Za-z0-9_-]{64}',proof):
+        outgoing['Cookie'] = NATIVE_FLOW_COOKIE+'='+proof
+    try:
+        builds = Path(os.environ.get('CINTERFORGE_STORAGE_ROOT','')).resolve(strict=True)
+        if builds.name != 'Builds' or len(request.rel_url.raw_query_string)>16384:
+            raise ValueError('Invalid local browser ingress')
+        def forward():
+            with owner.owner_lock(builds):
+                token = owner.active_owner(builds)
+            if token is None:
+                raise RuntimeError('Local account owner is not running')
+            return owner.account_request('GET',request.rel_url.raw_path_qs,token,headers=outgoing,
+                port=owner.ACCOUNT_PORT,response_headers=True)
+        status, payload, upstream = await asyncio.to_thread(forward)
+        # The authenticated Worker is the only producer of the provider URL.
+        if status==303 and request.path=='/api/v1/auth/native/launch':
+            location = next((v for k,v in upstream if k.lower()=='location'),'')
+            destination = urlsplit(location)
+            if destination.scheme!='https' or not destination.hostname or destination.username or destination.password or '\r' in location or '\n' in location:
+                raise ValueError('Invalid provider redirect')
+            response = web.Response(status=303,headers={**headers,'Location':location})
+        else:
+            message = ('Authorization completed. Return to CinterForge Terminal.' if status==200 else
+                       'Authorization was not completed. Return to CinterForge Terminal to retry.')
+            response = web.Response(status=status,text=message,headers=headers)
+        for key,value in upstream:
+            if key.lower()=='set-cookie' and value.startswith(NATIVE_FLOW_COOKIE+'=') and '\r' not in value and '\n' not in value:
+                response.headers.add('Set-Cookie',value)
+        return response
+    except (OSError,RuntimeError,ValueError,HTTPException):
+        return web.Response(status=503,text='Local CinterForge authorization is unavailable. Return to Terminal.',headers=headers)
+
+
 @web.middleware
 async def local_http_middleware(request: web.Request, handler):
-    rejection = local_request_rejection(request)
+    federation_browser = is_native_federation_browser(request)
+    rejection = local_request_rejection(request, federation_browser=federation_browser)
     if rejection:
         print_log(f"[UI-HTTP] rejected request: {rejection}")
         return web.Response(status=403, text=rejection, headers={"Cache-Control": "no-store"})
+    if federation_browser:
+        return await native_federation_browser(request)
     if not native_request_authorized(request):
         print_log("[UI-HTTP] rejected request: native session authorization required")
         return web.Response(status=401, text="native session authorization required",

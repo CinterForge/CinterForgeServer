@@ -540,6 +540,9 @@ def publish_catalogued_builds(argv: list[str], *, default_scope: str = "all") ->
         ap.error("Internal files can only be published to the private dev bucket")
     if not args.dry_run and os.environ.get("CINTERFORGE_SETUP_DISABLE_UPLOADS") == "1":
         raise RuntimeError("Setup/test environment is not permitted to upload")
+    if not args.dry_run:
+        from cf.hosted.federation_publish import require_live
+        require_live()
     repo = args.repo_root.expanduser().resolve()
     builds = cinterforgeBuildsRootPath(repo).resolve()
     if not builds.is_dir():
@@ -660,6 +663,9 @@ def main(argv: list[str]) -> int:
     if os.environ.get("CINTERFORGE_SETUP_DISABLE_UPLOADS") == "1" and not args.dry_run:
         raise RuntimeError("Refusing upload because CINTERFORGE_SETUP_DISABLE_UPLOADS=1")
 
+    if not args.dry_run:
+        from cf.hosted.federation_publish import require_live
+        require_live()
     repo_root = args.repo_root.expanduser().resolve()
     local_root = cinterforgeBuildsRootPath(repo_root) / "Assets"
     cfg = r2._load_config(args.config.expanduser(), args.provider)

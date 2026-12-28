@@ -17,7 +17,7 @@ import unicodedata
 from pathlib import Path
 
 
-PROVIDERS = frozenset({'steam', 'microsoft', 'apple', 'google', 'discord'})
+PROVIDERS = frozenset({'steam', 'microsoft', 'apple', 'google', 'discord', 'cloudflare'})
 CODE = re.compile(r'[A-Z][A-Z0-9]{5}\Z')
 CREDENTIAL = re.compile(r'[0-9a-f]{64}\Z')
 RESERVED_NAMES = frozenset({'admin', 'administrator', 'system', 'support', 'cinterforge', 'ucreg'})
