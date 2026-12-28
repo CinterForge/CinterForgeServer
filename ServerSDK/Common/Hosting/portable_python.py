@@ -38,7 +38,10 @@ import sys
 import time
 import tarfile
 import tempfile
+import runpy
 import urllib.request
+
+generated_scratch = runpy.run_path(str(Path(__file__).with_name('filesystem.py')))['generated_scratch']
 
 SCHEMA = 'cinterforge.python-host.environment.v1'
 VERSION = '3.11.18'
@@ -109,7 +112,7 @@ def _extract_portable(archive: Path, destination: Path) -> None:
     raises ELOOP. A consumer runtime must have no symlinks, but the real
     interpreter, standard library and nonoptional resources must remain intact.
     """
-    with tempfile.TemporaryDirectory(prefix='python-unpack-', dir=destination.parent) as scratch:
+    with generated_scratch(prefix='python-unpack-', dir=destination.parent) as scratch:
         extract = Path(scratch) / 'source'
         extract.mkdir()
         with tarfile.open(archive, 'r:gz') as pkg:
@@ -300,7 +303,7 @@ def acquire_archive(builds: Path, system: str, arch: str) -> Path:
     legacy = builds / 'Intermediates/CinterForgeTerminal/PythonPackages' / spec['filename']
     if not spec['path'].exists() and legacy.is_file() and not any(p.is_symlink() for p in (legacy,*legacy.parents)) and _sha(legacy) == spec['sha256']:
         spec['path'].parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='PythonMigration-', dir=spec['path'].parent) as scratch:
+        with generated_scratch(prefix='PythonMigration-', dir=spec['path'].parent) as scratch:
             candidate = Path(scratch) / spec['filename']
             shutil.copy2(legacy, candidate)
             if _sha(candidate) != spec['sha256']:

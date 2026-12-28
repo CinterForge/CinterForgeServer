@@ -9,6 +9,11 @@ import sys
 import tempfile
 import zipfile
 
+# The CLI also runs this file directly; resolve the owning SDK source.
+if str(Path(__file__).resolve().parents[3]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from ServerSDK.Common.Hosting.filesystem import remove_generated_tree
+
 REPO = Path(__file__).resolve().parents[3]
 SCHEMA = 'cinterforge.server-sdk.v1'
 REQUIRED_MEMBERS = ('__init__.py', 'Java/ChatAgent.java', 'Java/Events.py')
@@ -42,21 +47,33 @@ def promote(target, files):
     if any(p.is_symlink() for p in (target, *target.parents)):
         raise ValueError('Linked ServerSDK output')
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='ServerSDK-', dir=target.parent) as tmp:
-        pending = Path(tmp)/'ServerSDK'
+    if target.exists() and members(target) == files:
+        return
+    scratch = Path(tempfile.mkdtemp(prefix='ServerSDK-', dir=target.parent))
+    pending = scratch / 'ServerSDK'
+    backup = scratch / 'Previous'
+    preserve = False
+    try:
         pending.mkdir()
         for name, data in files.items():
-            out = pending/name
+            out = pending / name
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
-        backup = Path(tmp)/'Previous'
         if target.exists():
             os.replace(target, backup)
         try:
             os.replace(pending, target)
         except BaseException:
-            if backup.exists(): os.replace(backup, target)
+            if backup.exists():
+                try:
+                    os.replace(backup, target)
+                except BaseException:
+                    preserve = True
+                    raise RuntimeError('ServerSDK rollback failed; previous output retained at ' + str(backup))
             raise
+    finally:
+        if not preserve:
+            remove_generated_tree(scratch)
 
 
 def verified_stage(root):

@@ -23,6 +23,8 @@ For the OS image, use `CinterForgeOS/CFOS`; for conversion use
 `CinterForgeConverter/CC`; for the integrated Hugo WebApp use
 `CinterForgeWebApp/Cinter`.
 
+The canonical developer RuntimeEnv producer remains `cf/build_cinterforge/runtime/developer_runtime_bundle.py`, with tests in `cf/build_cinterforge/tests/`. The duplicate producer and superseded IF-maintenance copy of its suite are retired. Generated-tree cleanup is shared through `ServerSDK/Common/Hosting/filesystem.py`; actual macOS lifecycle acceptance of the December 28 recovery change is pending.
+
 ## Standard Server lifecycle
 
 ```bash
@@ -67,7 +69,7 @@ Publishing the selected Glulxe runtime requires an explicit release-owner review
 
 ## ServerSDK
 
-See [ServerSDK](ServerSDK/README.md). Normal `build`, `stage`, `test` and explicit `publish` include the platform-neutral ServerSDK, including `./Cinter all runtimeenv all publish beta`. SDK-only Build/Stage remain optional shortcuts. Publish verifies the staged SDK and distributes one shared ZIP in the selected channel under `CinterForgeServer/Distribution/[beta/]ServerSDK/`.
+See [ServerSDK](ServerSDK/README.md). Normal `build`, `stage`, `test` and explicit `publish` include the platform-neutral ServerSDK, including `./Cinter all runtimeenv all publish beta`. SDK-only Build/Stage remain optional shortcuts. Consumer Setup reuses the owner RuntimeEnv preparation boundary for stale Build/Stage/Test closures; it preserves current accepted bytes, stages a valid new Build, executes only the affected existing environment acceptance, or invokes the existing scoped producer if no verified current artifact survives. Never create a passing receipt without actual target execution. Publish verifies the staged SDK and distributes one shared ZIP in the selected channel under `CinterForgeServer/Distribution/[beta/]ServerSDK/`.
 
 ## Desktop HTTP listener contract
 

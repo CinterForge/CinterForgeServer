@@ -344,34 +344,43 @@ def test_linux_wheel_resolution_selects_target_compilers_only():
 
 def test_wheel_scratch_cleanup_retries_and_preserves_primary_failure(tmp_path, monkeypatch):
     import errno
-    import shutil
-    original_rmtree = shutil.rmtree
-    monkeypatch.setattr(d.time, 'sleep', lambda seconds: None)
-    calls = []
-    def transient(path):
-        calls.append(path)
-        if len(calls) == 1:
-            raise OSError(errno.ENOTEMPTY, 'directory not empty')
-        original_rmtree(path)
-    monkeypatch.setattr(d.shutil, 'rmtree', transient)
-    with d._environment_scratch(tmp_path, lambda msg: None, prefix='resolve-', label='Wheel resolution') as scratch:
-        (scratch / 'example').write_text('data')
-    assert len(calls) == 2
-    assert not scratch.exists()
+    import io
+    import os
+    import runpy
+    from ServerSDK.Common.Hosting import filesystem
 
-    def persistent(path):
-        raise OSError(errno.ENOTEMPTY, 'directory not empty')
-    monkeypatch.setattr(d.shutil, 'rmtree', persistent)
-    messages = []
+    archive = tmp_path / 'python.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        member = tarfile.TarInfo('python/lib/fixture.txt')
+        member.size = 7
+        tar.addfile(member, io.BytesIO(b'payload'))
+    portable = runpy.run_path(str(d._SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py'))
+    real_rmdir = os.rmdir
+    injected = []
+
+    def rmdir(path, *args, **kwargs):
+        if Path(path).name == 'lib' and not injected:
+            injected.append(path)
+            raise OSError(errno.ENOTEMPTY, 'directory not empty', str(path))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'rmdir', rmdir)
+    portable['_extract_portable'](archive, tmp_path / 'installed')
+    assert injected and (tmp_path / 'installed/lib/fixture.txt').read_bytes() == b'payload'
+    assert not list(tmp_path.glob('python-unpack-*'))
+
+    def denied(path, *args, **kwargs):
+        raise PermissionError(errno.EACCES, 'permission denied', str(path))
+
+    monkeypatch.setattr(os, 'rmdir', denied)
     with pytest.raises(RuntimeError, match='compiler failed') as error:
-        with d._environment_scratch(tmp_path, messages.append, prefix='resolve-', label='Wheel resolution'):
+        with filesystem.generated_scratch(dir=tmp_path, prefix='resolve-'):
             raise RuntimeError('compiler failed')
-    assert 'cleanup also failed' in messages[0]
-    assert 'cleanup also failed' in error.value.__notes__[0]
-    with pytest.raises(OSError, match='directory not empty'):
-        with d._environment_scratch(tmp_path, messages.append, prefix='resolve-', label='Wheel resolution'):
+    assert 'permission denied' in error.value.__notes__[0]
+    with pytest.raises(PermissionError):
+        with filesystem.generated_scratch(dir=tmp_path, prefix='resolve-'):
             pass
-    monkeypatch.setattr(d.shutil, 'rmtree', original_rmtree)
+    monkeypatch.setattr(os, 'rmdir', real_rmdir)
 
 
 def test_if_producer_and_fontsource_do_not_accumulate_versions(tmp_path, monkeypatch):
@@ -1184,9 +1193,61 @@ def test_environment_receipt_bound_to_staged_and_built_bytes(tmp_path, monkeypat
             d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
         monkeypatch.setattr(ifp, 'validate_environment', lambda *args: None)
     assert d._verified_environment_acceptance(tmp_path, system, arch, profile, data) == (staged, receipt)
-    d._write_environment_json(path, dict(receipt, archive_sha256='0'*64))
-    with pytest.raises(RuntimeError, match='Stale environment Test receipt'):
-        d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+    if profile == 'RuntimeEnv':
+        monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: tmp_path)
+        monkeypatch.setattr(d, 'cinterforgeBuildsRootPath', lambda: tmp_path)
+        monkeypatch.setattr(d, '_profile_inputs', lambda *args: (None, None, None, data))
+        monkeypatch.setattr(d, 'cinterforgeSiblingRepoPath', lambda *args: tmp_path)
+        monkeypatch.setattr(d, 'application_root', lambda: tmp_path/'Application')
+        def no_rebuild(*args):
+            pytest.fail('Current verified bytes must not cause a dependency rebuild')
+        monkeypatch.setattr(d, 'server_lifecycle', no_rebuild)
+        source = d._craftu_source(tmp_path)
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text('fixture CraftU source')
+        receipt['craftu_sha256'] = d._runtime_digest(source)
+        d._write_environment_json(path, receipt)
+        original = built.read_bytes()
+        receipt_bytes = path.read_bytes()
+        # Interrupted/corrupt Build or Stage: restore the exact accepted bytes.
+        # The real owner Test gate skips current acceptance, so no native
+        # interpreter is required for these archive/receipt fixtures.
+        for damaged in (built, staged):
+            damaged.write_bytes(b'interrupted generated ZIP')
+            assert d.prepare_runtimeenv(system, offline=True) == (staged, receipt)
+            assert built.read_bytes() == staged.read_bytes() == original
+            assert path.read_bytes() == receipt_bytes
+        stamps = [p.stat().st_mtime_ns for p in (built, staged, path)]
+        assert d.prepare_runtimeenv(system, offline=True) == (staged, receipt)
+        assert [p.stat().st_mtime_ns for p in (built, staged, path)] == stamps
+        # A newer valid Build with a different digest cannot be overwritten by
+        # the old accepted Stage. Stage it and require actual owner acceptance.
+        exe.write_bytes(b'new verified fixture bytes')
+        manifest['files']['python/bin/python'].update(size=exe.stat().st_size, sha256=d._runtime_digest(exe))
+        with zipfile.ZipFile(built, 'w') as z:
+            z.write(exe, 'python/bin/python'); z.writestr('manifest.json', json.dumps(manifest))
+        new_bytes = built.read_bytes()
+        assert new_bytes != original
+        # Substitute only the execution boundary, not the archive or receipt
+        # validation. Deliberate failed native execution must not be accepted.
+        monkeypatch.setattr(d.platform, 'system', lambda: 'Linux')
+        monkeypatch.setattr(d.platform, 'machine', lambda: 'x86_64')
+        def reject_execution(*args):
+            assert not path.exists()
+            raise RuntimeError('fixture stops before native execution')
+        monkeypatch.setattr(d, '_extract_environment_for_acceptance', reject_execution)
+        with pytest.raises(RuntimeError, match='fixture stops before native execution'):
+            d.prepare_runtimeenv(system, offline=True)
+        assert built.read_bytes() == staged.read_bytes() == new_bytes
+        assert not path.exists()
+        # A receipt from the previous ZIP is still rejected, not rewritten.
+        d._write_environment_json(path, receipt)
+        with pytest.raises(RuntimeError, match='Stale environment Test receipt'):
+            d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
+    else:
+        d._write_environment_json(path, dict(receipt, archive_sha256='0'*64))
+        with pytest.raises(RuntimeError, match='Stale environment Test receipt'):
+            d._verified_environment_acceptance(tmp_path, system, arch, profile, data)
 
 
 def test_server_sdk_chat_agent_required_in_source_and_stage(tmp_path, monkeypatch):
@@ -1728,6 +1789,7 @@ def test_runtime_candidate_inputs_separate_source_and_builds(tmp_path, monkeypat
     root = builds / 'Applications/CinterForgeServer'
     assert not d._SERVER_ROOT.is_relative_to(builds)
     monkeypatch.setattr(d, '_builds', lambda repo: builds)
+    monkeypatch.setattr(d, 'cinterforgeServerBuildsRootPath', lambda: root)
     server_sdk.main('build', root=root / 'ServerSDK')
     server_sdk.main('stage', root=root / 'ServerSDK')
     d._require_current_server_sdk(root, staged=True)
@@ -1754,6 +1816,12 @@ def test_runtime_candidate_inputs_separate_source_and_builds(tmp_path, monkeypat
     assert (deploy / 'host-runtime/zmachine.js').is_file()
     assert all(not Path(key).is_absolute() for key in built)
 
+    # Real wheel and hosting ZIP, no remote provider downloads or native launch.
+    staged = d.prepare_hosting('mac', offline=True)
+    runtime = root/'Environments/mac/arm64/RuntimeEnv.zip'
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(b'accepted unrelated environment; must not touch')
+    runtime_before = (runtime.read_bytes(), runtime.stat().st_mtime_ns)
     # A different generated-browser root with identical bytes is equivalent.
     relocated = tmp_path / 'RelocatedBrowser/Code'
     shutil.copytree(browser, relocated)
@@ -1766,6 +1834,34 @@ def test_runtime_candidate_inputs_separate_source_and_builds(tmp_path, monkeypat
     updated, _, _ = d._runtime_candidate_inputs(root, root, root)
     assert updated['ZMachine/dist/core/ZMachine.js'] != built['ZMachine/dist/core/ZMachine.js']
     assert updated != built
+
+    # Reproduce Pete's internally consistent but stale local SDK Build/Stage.
+    sdk = root/'ServerSDK'
+    old = sdk/'Build/ServerSDK'
+    member = 'Java/ChatAgent.java'
+    path = old/member
+    path.write_bytes(path.read_bytes() + b'\n// obsolete source\n')
+    manifest = json.loads((old/'Manifest.json').read_text())
+    manifest['files'][member] = hashlib.sha256(path.read_bytes()).hexdigest()
+    (old/'Manifest.json').write_text(json.dumps(manifest))
+    server_sdk.main('stage', root=sdk)
+    with pytest.raises(RuntimeError, match='ServerSDK differs from authored source'):
+        d.verify_hosting_status()
+    # First Setup repairs the SDK and the affected hosting candidate together.
+    assert d.prepare_hosting('mac', offline=True) == staged
+    assert d.verify_hosting_status() == staged
+    assert d._verify_runtime_candidate(staged)['inputs'] == updated
+    assert server_sdk.verified_stage(sdk)[member] == (d._SERVER_ROOT/'ServerSDK'/member).read_bytes()
+    output = root/staged.name
+    sdk_manifest = sdk/'Stage/ServerSDK/Manifest.json'
+    stamps = tuple(p.stat().st_mtime_ns for p in (output, staged, sdk_manifest))
+    assert d.prepare_hosting('mac', offline=True) == staged
+    assert tuple(p.stat().st_mtime_ns for p in (output, staged, sdk_manifest)) == stamps
+    staged.unlink()
+    assert d.prepare_hosting('mac', offline=True) == staged
+    assert d._runtime_digest(output) == d._runtime_digest(staged)
+    assert output.stat().st_mtime_ns == stamps[0]
+    assert (runtime.read_bytes(), runtime.stat().st_mtime_ns) == runtime_before
 
 
 def test_hosting_publication_is_separate_and_manifest_committed_last(tmp_path, monkeypatch):

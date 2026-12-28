@@ -20,6 +20,7 @@ if str(_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_SERVER_ROOT))
 from cf.io.CinterIO import application_root, cinterforgeBuildsRootPath, cinterforgeServerBuildsRootPath
 from cf.io.CinterHTTPS import download as download_https, retrieve as retrieve_https
+from ServerSDK.Common.Hosting.filesystem import generated_scratch, remove_generated_tree as _remove_environment_tree
 
 
 def _builds(repo: Path) -> Path:
@@ -76,7 +77,7 @@ def _install_windows_if_bootstrap(repo: Path, *, tools=None, installer_root=None
  tools.mkdir(parents=True, exist_ok=True)
  graphviz_archive=bootstrap/'Graphviz-15.1.1-win64.zip'
  graphviz_root=tools/'graphviz'
- shutil.rmtree(graphviz_root, ignore_errors=True)
+ _remove_environment_tree(graphviz_root)
  graphviz_root.mkdir(parents=True, exist_ok=True)
  _safe_extract(graphviz_archive, graphviz_root)
  dot=next((p for p in graphviz_root.rglob('dot.exe') if p.parent.name.casefold()=='bin'), None)
@@ -90,7 +91,7 @@ def _install_windows_if_bootstrap(repo: Path, *, tools=None, installer_root=None
  inform6=next(iter(inform_home.rglob('inform6.exe')), None) if inform_home.is_dir() else None
  if not inform7 or not inform6:
   installer_root=Path(installer_root) if installer_root is not None else tools/'InformInstaller'
-  shutil.rmtree(installer_root, ignore_errors=True); installer_root.mkdir(parents=True, exist_ok=True)
+  _remove_environment_tree(installer_root); installer_root.mkdir(parents=True, exist_ok=True)
   _safe_extract(bootstrap/'Inform_10_1_2_Windows.zip', installer_root)
   installer=next(iter(installer_root.rglob('Inform_10_1_2_Windows.exe')), None)
   if not installer: raise RuntimeError('published Windows Inform archive has no Inform_10_1_2_Windows.exe')
@@ -129,12 +130,12 @@ def _materialize_linux_bds(server_root:Path)->None:
  linux=server_root/'Linux'; archive=linux/'bedrock-server.zip'; target=linux/'Server'
  if not archive.is_file():
   return
- staging=linux/'Server.installing'; shutil.rmtree(staging,ignore_errors=True); staging.mkdir(parents=True,exist_ok=True)
+ staging=linux/'Server.installing'; _remove_environment_tree(staging); staging.mkdir(parents=True,exist_ok=True)
  _safe_extract(archive,staging)
  if not (staging/'bedrock_server').is_file():
-  shutil.rmtree(staging,ignore_errors=True); raise RuntimeError(f'Linux BDS archive has no bedrock_server: {archive}')
+  _remove_environment_tree(staging); raise RuntimeError(f'Linux BDS archive has no bedrock_server: {archive}')
  exe=staging/'bedrock_server'; exe.chmod(exe.stat().st_mode | 0o111)
- shutil.rmtree(target,ignore_errors=True); staging.replace(target)
+ _remove_environment_tree(target); staging.replace(target)
 
 
 def _zip_tree_deterministic(source:Path, archive:Path)->None:
@@ -149,14 +150,14 @@ def _compact_mac_bootstrap(staged_server:Path)->None:
  bootstrap=staged_server/'MacBootstrap'
  if not bootstrap.is_dir(): return
  archive=staged_server/MAC_BOOTSTRAP_ARCHIVE
- _zip_tree_deterministic(bootstrap,archive); shutil.rmtree(bootstrap)
+ _zip_tree_deterministic(bootstrap,archive); _remove_environment_tree(bootstrap)
 
 
 def _materialize_mac_bootstrap(server_root:Path)->None:
  archive=server_root/MAC_BOOTSTRAP_ARCHIVE; target=server_root/'MacBootstrap'
  if not archive.is_file(): return
- staging=server_root/'MacBootstrap.installing'; shutil.rmtree(staging,ignore_errors=True); staging.mkdir(parents=True,exist_ok=True); _safe_extract(archive,staging)
- shutil.rmtree(target,ignore_errors=True); staging.replace(target); archive.unlink()
+ staging=server_root/'MacBootstrap.installing'; _remove_environment_tree(staging); staging.mkdir(parents=True,exist_ok=True); _safe_extract(archive,staging)
+ _remove_environment_tree(target); staging.replace(target); archive.unlink()
 
 def prepare_directory(repo_root:Path, destination:Path)->dict:
  repo=repo_root.resolve(); destination=destination.resolve(); entries=[]; roots=[]; missing=[]
@@ -167,7 +168,7 @@ def prepare_directory(repo_root:Path, destination:Path)->dict:
   if not files: missing.append(f'{rel}: empty'); continue
   roots.append({'path':rel,'files':len(files)}); entries.extend((p,Path(rel)/p.relative_to(root)) for p in files)
  if missing: raise RuntimeError('developer runtime outputs are incomplete; run preflight/update-data first: '+'; '.join(missing))
- shutil.rmtree(destination,ignore_errors=True); destination.mkdir(parents=True,exist_ok=True)
+ _remove_environment_tree(destination); destination.mkdir(parents=True,exist_ok=True)
  manifest={'schema':SCHEMA,'platform':_platform_id(),'roots':roots}
  (destination/'developer_runtime.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n',encoding='utf-8')
  for src,rel in entries:
@@ -222,7 +223,7 @@ def prepare_target_directory(repo_root:Path,destination:Path,target_platform:str
  repo=repo_root.resolve(); destination=destination.resolve()
  if target_platform not in {'Darwin-arm64','Windows-x86'}:
   raise RuntimeError(f'unsupported developer runtime target: {target_platform}')
- shutil.rmtree(destination,ignore_errors=True); destination.mkdir(parents=True,exist_ok=True)
+ _remove_environment_tree(destination); destination.mkdir(parents=True,exist_ok=True)
  roots=[]
  if target_platform=='Darwin-arm64':
   tools=_builds(repo)/'InteractiveFiction/Tools'
@@ -277,11 +278,11 @@ def prepare_target_directory(repo_root:Path,destination:Path,target_platform:str
 def _materialize_windows_bds(server_root:Path)->None:
  win=server_root/'Windows'; archive=win/'bedrock-server.zip'; target=win/'Server'
  if not archive.is_file(): return
- staging=win/'Server.installing'; shutil.rmtree(staging,ignore_errors=True); staging.mkdir(parents=True,exist_ok=True)
+ staging=win/'Server.installing'; _remove_environment_tree(staging); staging.mkdir(parents=True,exist_ok=True)
  _safe_extract(archive,staging)
  if not (staging/'bedrock_server.exe').is_file():
-  shutil.rmtree(staging,ignore_errors=True); raise RuntimeError(f'Windows BDS archive has no bedrock_server.exe: {archive}')
- shutil.rmtree(target,ignore_errors=True); staging.replace(target)
+  _remove_environment_tree(staging); raise RuntimeError(f'Windows BDS archive has no bedrock_server.exe: {archive}')
+ _remove_environment_tree(target); staging.replace(target)
 
 def _find_mac_inform_components(inform_home: Path) -> tuple[Path | None, Path | None, Path | None]:
  """Find the compiler pieces in the complete published Inform application tree."""
@@ -303,7 +304,7 @@ def install_directory(repo_root:Path, source:Path)->dict:
  for item in data.get('roots',[]):
   rel=Path(item['path']); src=source/rel; dst=_builds(repo)/rel
   if not src.is_dir(): raise RuntimeError(f'developer runtime root missing: {rel}')
-  staging=dst.with_name(dst.name+'.installing'); old=dst.with_name(dst.name+'.old'); shutil.rmtree(staging,ignore_errors=True); shutil.rmtree(old,ignore_errors=True); dst.parent.mkdir(parents=True,exist_ok=True); shutil.copytree(src,staging)
+  staging=dst.with_name(dst.name+'.installing'); old=dst.with_name(dst.name+'.old'); _remove_environment_tree(staging); shutil.rmtree(old,ignore_errors=True); dst.parent.mkdir(parents=True,exist_ok=True); shutil.copytree(src,staging)
   if dst.exists(): dst.replace(old)
   try: staging.replace(dst)
   except Exception:
@@ -383,7 +384,7 @@ def install_archive(repo_root:Path, archive_path:Path)->dict:
  repo=repo_root.resolve()
  scratch_root = _builds(repo) / 'Intermediates/DeveloperRuntimeInstall'
  scratch_root.mkdir(parents=True, exist_ok=True)
- with tempfile.TemporaryDirectory(prefix='cinterforge_dev_runtime_', dir=scratch_root) as td:
+ with generated_scratch(prefix='cinterforge_dev_runtime_', dir=scratch_root) as td:
   root=Path(td); _safe_extract(archive_path.resolve(),root)
   mf=root/'developer_runtime.json'
   if not mf.is_file(): raise RuntimeError('developer runtime archive has no manifest')
@@ -396,7 +397,7 @@ def install_archive(repo_root:Path, archive_path:Path)->dict:
    rel=Path(item['path']); src=root/rel; dst=_builds(repo)/rel
    if not src.is_dir(): raise RuntimeError(f'developer runtime root missing: {rel}')
    staging=dst.with_name(dst.name+'.installing'); old=dst.with_name(dst.name+'.old')
-   shutil.rmtree(staging,ignore_errors=True); shutil.rmtree(old,ignore_errors=True); dst.parent.mkdir(parents=True,exist_ok=True)
+   _remove_environment_tree(staging); shutil.rmtree(old,ignore_errors=True); dst.parent.mkdir(parents=True,exist_ok=True)
    shutil.copytree(src,staging)
    if dst.exists(): dst.replace(old)
    try: staging.replace(dst)
@@ -504,7 +505,7 @@ def _require_current_server_sdk(root, *, staged):
     if ('Manifest.json' in authored or 'Manifest.json' not in files or
             json.loads(files['Manifest.json']) != manifest or
             {name: data for name, data in files.items() if name != 'Manifest.json'} != authored):
-        raise RuntimeError('ServerSDK differs from authored source; run Server ./Cinter all <platform>')
+        raise RuntimeError('ServerSDK differs from authored source')
 
 
 def _require_current_runtime_candidate(root, *, staged=True):
@@ -513,17 +514,17 @@ def _require_current_runtime_candidate(root, *, staged=True):
     output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
     inputs, _, _ = _runtime_candidate_inputs(root, root, root)
     if not output.is_file() or output.is_symlink():
-        raise RuntimeError('Missing or linked Server Bedrock hosting Build; run Server ./Cinter all <platform>')
+        raise RuntimeError('Missing or linked Server Bedrock hosting Build')
     manifest = _verify_runtime_candidate(output)
     if manifest.get('inputs') != inputs:
-        raise RuntimeError('Stale Server Bedrock hosting Build; run Server ./Cinter all <platform>')
+        raise RuntimeError('Stale Server Bedrock hosting Build')
     if staged:
         candidate = root / 'Staged' / RUNTIME_VERSION / output.name
         if not candidate.is_file() or candidate.is_symlink():
-            raise RuntimeError('Missing or linked Server Bedrock hosting Stage; run Server ./Cinter all <platform>')
+            raise RuntimeError('Missing or linked Server Bedrock hosting Stage')
         _verify_runtime_candidate(candidate)
         if _runtime_digest(candidate) != _runtime_digest(output):
-            raise RuntimeError('Server Bedrock hosting Stage differs from Build; run Server ./Cinter all <platform>')
+            raise RuntimeError('Server Bedrock hosting Stage differs from Build')
         return candidate
     return output
 
@@ -535,14 +536,55 @@ def verify_hosting_status():
     return candidate
 
 
+
+def _stage_runtime_candidate(root):
+    """Stage the exact verified hosting Build; leave current output untouched."""
+    output = _require_current_runtime_candidate(root, staged=False)
+    staged = root / 'Staged' / RUNTIME_VERSION / output.name
+    if any(path.is_symlink() for path in (staged, *staged.parents)):
+        raise RuntimeError('Linked Server Bedrock hosting Stage: ' + str(staged))
+    if not staged.is_file() or _runtime_digest(staged) != _runtime_digest(output):
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        with generated_scratch(prefix='stage-', dir=staged.parent) as tmp:
+            candidate = Path(tmp) / output.name
+            shutil.copy2(output, candidate)
+            _verify_runtime_candidate(candidate)
+            candidate.replace(staged)
+    return _require_current_runtime_candidate(root)
+
+
+def prepare_hosting(target, *, offline=False):
+    """Owner dependency preparation for a consumer's ordinary Setup.
+
+    Reconcile only the platform-neutral SDK and hosting candidate, not the
+    unrelated RuntimeEnv/CinterEnv, IF producer, tests or publication.
+    A consumer's Build/Stage/Start still verifies without preparing inputs.
+    """
+    from cf.build_cinterforge.runtime import server_sdk
+    root = cinterforgeServerBuildsRootPath()
+    root.mkdir(parents=True, exist_ok=True)
+    if not offline:
+        _endstone_provider()['setup'](cinterforgeBuildsRootPath(), target)
+    server_sdk.main('build', root=root / 'ServerSDK')
+    server_sdk.main('stage', root=root / 'ServerSDK')
+    try:
+        _require_current_runtime_candidate(root, staged=False)
+    except (RuntimeError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        print('[Server hosting] Preparing generated Build: ' + str(error), flush=True)
+        _build_runtime_candidate(root, None)
+    return _stage_runtime_candidate(root)
+
+
 def _build_runtime_candidate(root, log):
     _require_current_server_sdk(root, staged=False)
-    with tempfile.TemporaryDirectory(prefix='build-', dir=root) as tmp:
+    with generated_scratch(prefix='build-', dir=root) as tmp:
         scratch = Path(tmp)
         package, deploy = scratch / 'package', scratch / 'deployment'
         package.mkdir(); deploy.mkdir()
         inputs, provider, bds = _runtime_candidate_inputs(root, package, deploy, materialize=True)
         output = root / ('CinterForgeRuntime-' + RUNTIME_VERSION + '.zip')
+        if any(path.is_symlink() for path in (output, *output.parents)):
+            raise RuntimeError('Linked Server Bedrock hosting Build: ' + str(output))
         if output.is_file():
             try:
                 _verify_runtime_candidate(output)
@@ -550,7 +592,9 @@ def _build_runtime_candidate(root, log):
                     old_manifest = json.loads(existing.read('manifest.json'))
                 if old_manifest.get('inputs') == inputs:
                     message = f'[Cinter build] Reusing verified Endstone deployment candidate: {output}'
-                    print(message, flush=True); log.write(message + '\n'); log.flush()
+                    print(message, flush=True)
+                    if log is not None:
+                        log.write(message + '\n'); log.flush()
                     return
             except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile):
                 pass
@@ -559,7 +603,8 @@ def _build_runtime_candidate(root, log):
         with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace') as proc:
             for line in proc.stdout:
                 print(line, end='', flush=True)
-                log.write(line); log.flush()
+                if log is not None:
+                    log.write(line); log.flush()
             if proc.wait():
                 raise subprocess.CalledProcessError(proc.returncode, command)
         if not (deploy / RUNTIME_WHEEL).is_file():
@@ -738,6 +783,22 @@ def _windows_recovery_links(work, scratch, requirements):
                              and not any(q.is_symlink() for q in p.parents if q != work.parent and q.is_relative_to(work))}))
     return links
 
+
+
+# The Dec 28 extraction change affects disposal only, not archive bytes, extraction
+# validation or dependency resolution. Retain the original provenance in verified receipts.
+_PORTABLE_CLEANUP_COMPATIBILITY = ('ae85f4e0d1c87b5f795bf964ebc2614ade3b78ec0f833e31e650828ca5e911d7',
+                                   'b51ab538c957901ed078cee350f9a239dbe9e038fddf3018fbc5a59988b8e201')
+
+
+def _wheel_inputs_match(recorded, current):
+    if not isinstance(recorded, dict) or not isinstance(current, dict):
+        return False
+    if recorded == current:
+        return True
+    if (recorded.get('producer_sha256'), current.get('producer_sha256')) != _PORTABLE_CLEANUP_COMPATIBILITY:
+        return False
+    return dict(recorded, producer_sha256=current['producer_sha256']) == current
 
 
 def _environment_inputs(target, producer, requirements):
@@ -1283,7 +1344,7 @@ def _recover_mac_leptonica_notice(keg, destination):
         raise RuntimeError('Cannot recover Leptonica notice: installed formula release URL/SHA-256 mismatch: ' + str(recipe))
     # Scratch stays inside the existing Builds-owned native acquisition.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='leptonica-notice-', dir=destination.parent) as scratch:
+    with generated_scratch(prefix='leptonica-notice-', dir=destination.parent) as scratch:
         source = Path(scratch) / 'release.tar.gz'
         print('[Cinter setup] Recovering Leptonica notice from verified release ' + release, flush=True)
         retrieve_https(expected_url, source)
@@ -1332,7 +1393,7 @@ def _acquire_mac_glib_source_notices(keg, destination):
     contents = {}
     archive_root = 'glib-' + release
     required = 'LICENSES/LGPL-2.1-or-later.txt'
-    with tempfile.TemporaryDirectory(prefix='glib-notices-', dir=destination.parent) as scratch:
+    with generated_scratch(prefix='glib-notices-', dir=destination.parent) as scratch:
         source = Path(scratch) / 'release.tar.xz'
         print('[Cinter setup] Acquiring GLib notices from verified release ' + release, flush=True)
         retrieve_https(expected_url, source)
@@ -1676,23 +1737,6 @@ def _wheel_python_command(prefix, args, system, *, mac_llama=False):
     return command
 
 
-def _remove_environment_tree(path):
-    """Remove generated output; retry transient filesystem races, never follow links."""
-    for attempt in range(4):
-        try:
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-            elif path.exists():
-                shutil.rmtree(path)
-            return
-        except OSError as exc:
-            if isinstance(exc, FileNotFoundError) and not path.exists():
-                return
-            if exc.errno not in (errno.ENOTEMPTY, errno.EBUSY, errno.ENOENT) or attempt == 3:
-                raise
-            time.sleep(0.25 * (attempt + 1))
-
-
 @contextmanager
 def _environment_scratch(work, report, *, prefix, label, fixed_name=False):
     """Dispose of producer work on success and failure; preserve the primary error.
@@ -1965,7 +2009,7 @@ def _provision_python_wheels(base_report, log, *, runtime_only=False):
         if receipt.is_file():
             try:
                 data = json.loads(receipt.read_text(encoding='utf-8'))
-                if (data.get('schema') == 'cinterforge.python-wheel-acquisition.v1' and data['inputs'] == inputs and
+                if (data.get('schema') == 'cinterforge.python-wheel-acquisition.v1' and _wheel_inputs_match(data['inputs'], inputs) and
                     (_runtime_only_inventory_matches(work, data) if runtime_only else
                      all(_wheel_inventory(work / profile) == data['wheels'][profile]
                          for profile in ('CinterEnv', 'RuntimeEnv')))):
@@ -2647,7 +2691,7 @@ def _environment_wheel_inputs(system, arch, *, runtime_only=False):
     inputs = (_runtime_only_inputs(target, producer, requirements) if runtime_only
               else _environment_inputs(target, producer, requirements))
     data = json.loads(receipt.read_text(encoding='utf-8'))
-    if data.get('schema') != 'cinterforge.python-wheel-acquisition.v1' or data.get('inputs') != inputs:
+    if data.get('schema') != 'cinterforge.python-wheel-acquisition.v1' or not _wheel_inputs_match(data.get('inputs') or {}, inputs):
         raise RuntimeError(f'{system}/{arch}: outdated wheel acquisition; run {setup_command}')
     if not target['path'].is_file() or target['path'].is_symlink() or _runtime_digest(target['path']) != target['sha256']:
         raise RuntimeError(f'{system}/{arch}: missing or modified Setup interpreter archive')
@@ -2791,6 +2835,15 @@ def _write_linux_environment_entrypoint(python_root):
     launcher.chmod(0o755)
 
 
+# Existing payload and execution contracts are unchanged by the December 28
+# cleanup/hosting orchestration increments. Preserve their verified provenance.
+_ENVIRONMENT_ORCHESTRATION_PRODUCERS = (
+    '14fc149e798c7434318b6a8a1b747e90ba4b51f02e748398238ef4f5a0c72568',
+    '7ecaf5a67a6c85ba8c157b173eb4437d0c61a813b0de647364efba73ce193a60',
+    '50679def710113a02d88982d96d9fa7bf93620b8bce543d4db5be915590f66d6',
+)
+
+
 def _verify_environment_archive(path, data, profile):
     """Verify the sealed candidate against current Setup inputs, including every byte."""
     import stat
@@ -2813,6 +2866,7 @@ def _verify_environment_archive(path, data, profile):
         # The exact incoming source remains compatible subject to all existing
         # input, native closure and member checks below.
         compatible_producers = (_runtime_digest(Path(__file__)),
+                                *_ENVIRONMENT_ORCHESTRATION_PRODUCERS,
                                 'd068633d7ab38214e096cc4215716a9bb9e0d218d540b11473852c6edd20f998',  # Unchanged assembly; Mac llama policy is independently checked in inputs
                                 'c15993058fe8f12242e66c0fdfc438f1e834a6a8849000173b8693f328b8c1ed',  # Verified predecessor: HTTPS transport only; identical environment assembly
                                 '086754acabc523dec2623c0684e9cf8eda437a49df5858e38c4da2fee9428895',  # Drop 48: unchanged Python assembly
@@ -3116,6 +3170,7 @@ def _build_foreign_environment(cross, target, work, data, profile, scratch, outp
             'Path("/cinterwine/home/ServerEnvironments"), Path(sys.argv[1]).with_name("portable_python.py"))\n')
     producer = scratch / 'portable_python.py'
     shutil.copy2(_SERVER_ROOT / 'ServerSDK/Common/Hosting/portable_python.py', producer)
+    shutil.copy2(_SERVER_ROOT / 'ServerSDK/Common/Hosting/filesystem.py', scratch / 'filesystem.py')
     config = scratch / 'native-assembly.json'
     script = scratch / 'native-assembly.py'
     script.write_text(code, encoding='utf-8')
@@ -3322,24 +3377,41 @@ def _build_environments(root, selection, log, *, runtime_only=False):
             sys.path.remove(str(terminal))
 
 
+def _environment_output_paths(*paths):
+    for path in paths:
+        if any(p.is_symlink() for p in (path, *path.parents)) or (path.exists() and not path.is_file()):
+            raise RuntimeError('Unsafe generated environment output: ' + str(path))
+
+
+def _copy_environment_archive(source, destination, verify):
+    """Reuse identical bytes; otherwise atomically promote a verified copy."""
+    _environment_output_paths(source, destination)
+    digest = _runtime_digest(source)
+    if destination.is_file() and _runtime_digest(destination) == digest:
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with generated_scratch(prefix='stage-', dir=destination.parent) as tmp:
+        candidate = Path(tmp) / destination.name
+        shutil.copy2(source, candidate)
+        verify(candidate)
+        if _runtime_digest(candidate) != digest or _runtime_digest(source) != digest:
+            raise RuntimeError('Environment source changed during copy: ' + str(source))
+        candidate.replace(destination)
+    return True
+
+
 def _stage_environments(root, selection, report, *, runtime_only=False):
     """Stage only the sealed Build archives, with no dependency install or rebuild."""
     for system, arch in _selected_environment_targets(selection):
         for profile in _selected_profiles(runtime_only):
             _, _, _, data = _profile_inputs(system, arch, profile, runtime_only)
             source = _environment_archive(root, system, arch, profile)
-            _verify_environment_archive(source, data, profile)
             staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
-                candidate = Path(tmp) / staged.name
-                shutil.copy2(source, candidate)
-                _verify_environment_archive(candidate, data, profile)
-                if _runtime_digest(candidate) != _runtime_digest(source):
-                    raise RuntimeError('Environment Stage differs from Build: ' + str(source))
-                candidate.replace(staged)
-            report(f'[Cinter stage] Python environment candidate: {staged}')
-
+            _environment_output_paths(source, staged)
+            verify = lambda path: _verify_environment_archive(path, data, profile)
+            verify(source)
+            changed = _copy_environment_archive(source, staged, verify)
+            report(f'[Cinter stage] Python environment {"staged" if changed else "CURRENT"}: {staged}')
 
 
 # Run real compiled operations in the staged target, not import-only checks.
@@ -3395,7 +3467,7 @@ def _environment_test_receipt(root, system, arch, profile):
 
 def _write_environment_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='receipt-', dir=path.parent) as scratch:
+    with generated_scratch(prefix='receipt-', dir=path.parent) as scratch:
         temporary = Path(scratch) / path.name
         temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         temporary.replace(path)
@@ -3464,14 +3536,22 @@ def _environment_acceptance(root, system, arch, profile, staged, digest, status)
 
 
 def _verified_environment_acceptance(root, system, arch, profile, data, *, require_current_craftu=False):
-    staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
+    staged, receipt = _verified_staged_environment_acceptance(
+        root, system, arch, profile, data, require_current_craftu=require_current_craftu)
     built = _environment_archive(root, system, arch, profile)
-    staged_manifest = _verify_environment_archive(staged, data, profile)
+    _environment_output_paths(built)
     _verify_environment_archive(built, data, profile)
-    digest = _runtime_digest(staged)
-    if _runtime_digest(built) != digest:
+    if _runtime_digest(built) != receipt['archive_sha256']:
         raise RuntimeError('Staged environment differs from Build')
+    return staged, receipt
+
+
+def _verified_staged_environment_acceptance(root, system, arch, profile, data, *, require_current_craftu=False):
+    staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
     receipt_path = _environment_test_receipt(root, system, arch, profile)
+    _environment_output_paths(staged, receipt_path)
+    staged_manifest = _verify_environment_archive(staged, data, profile)
+    digest = _runtime_digest(staged)
     if not receipt_path.is_file():
         raise RuntimeError(f'Missing environment Test receipt; run ./Cinter test {system}')
     receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
@@ -3483,7 +3563,7 @@ def _verified_environment_acceptance(root, system, arch, profile, data, *, requi
               'scope': 'relocated environment execution', 'result': 'pass',
               'standalone_endstone_accepted': False}
     if (any(receipt.get(key) != value for key, value in fields.items()) or
-            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), 'd068633d7ab38214e096cc4215716a9bb9e0d218d540b11473852c6edd20f998', 'c15993058fe8f12242e66c0fdfc438f1e834a6a8849000173b8693f328b8c1ed', '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d', 'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
+            receipt.get('test_producer_sha256') not in (_runtime_digest(Path(__file__)), *_ENVIRONMENT_ORCHESTRATION_PRODUCERS, 'd068633d7ab38214e096cc4215716a9bb9e0d218d540b11473852c6edd20f998', 'c15993058fe8f12242e66c0fdfc438f1e834a6a8849000173b8693f328b8c1ed', '3af094f4c0d19800a5d3b590997b2232330e825734d984392a5ad0730f5d105d', 'd3b71c81e3f1bc5c4eaa1ff67af0ee12ad81c650bb75c29e022abd91543edeb1', '685b1b5779ce50013d3933d982bb09048ff74b02226ba4c60c0a7739f1955d71',  '928820bc55124addf31a008c9a9e9476b0cf00e666e33d0edf9c6c4076c9cc68', 'e78848432577faafa6c0612cda6983b240aa7cacb7ac3cdeb8b29b7f4ea07f0a', 'f8027fd6e605a8f5fe856328a29b88248338f09cb137e39b1b5843d16584b899', '71f3b949a1dce5dc43d15654771e0ff69d1d7d66427c493e4070012a68003f6c', 'e880665790bcb2b586527f7a5911d61617fd9ae9ec6f44d89d44d00621dc2645', 'a8c84f4d1615db7b6b2f88a7511ed84c9d30a33b9ebfddb1aca6d6f42f4e4861', 'b691e9c57c4df63606862c3cf88199494a4a003ba23b609a3e0bb238d202a757', '82577cd1ed380a0fecd41a7f5c001b4ab9be78933dbcbba49504cd02229407a7', '4ab8067bd3a8bf007a08bdceb68f7a3b0f80fa6aeecf1ada67ff6033706bdbf3', '38cffe7735f0aa50f930a0b1d4eaf2febe3438a0313321983e33afeae7542a8a', 'f47f2f888e84069091d1df86d07d5504ea091e9a65c038939599ad52b2c3391a', '57b197c3827144f38456cade0148bdff8901ab39732e50d824e74877e86b5ff3',
                                 '38b0d4ddd62dd3982f7723cbe8659d3d26bef70c0033bab74cd3a8991f60919d',
                                 '5a06d003dd5d5195a195412ef0ffd70d2837fb119fbbd03a17c1ae4609a50302',
                                 '11d69b47fe51a039bf15ff4f54005634be70093fecd7a0c1637ac63002f049df')):
@@ -3548,7 +3628,7 @@ def _publish_endstone_wheels(r2, cfg, inputs, report, *, public):
             raise RuntimeError('Endstone wheel changed during publication: ' + str(source))
         if source.name not in existing:
             r2._put_file(cfg, key, source)
-        with tempfile.TemporaryDirectory(prefix='verify-', dir=source.parent) as scratch:
+        with generated_scratch(prefix='verify-', dir=source.parent) as scratch:
             checked = Path(scratch) / source.name
             r2._get_file(cfg, key, checked, expected_size=size)
             if _runtime_digest(checked) != digest:
@@ -3568,7 +3648,7 @@ def _publish_sdk_archive(r2, cfg, sdk_archive, prefix, channel, report):
     existing = r2._list_remote(cfg, target_prefix)
     if existing.get(f'{digest}/{sdk_archive.name}', {}).get('size') != size:
         r2._put_file(cfg, key, sdk_archive)
-    with tempfile.TemporaryDirectory(prefix='verify-', dir=sdk_archive.parent) as scratch:
+    with generated_scratch(prefix='verify-', dir=sdk_archive.parent) as scratch:
         checked = Path(scratch)/sdk_archive.name
         r2._get_file(cfg, key, checked, expected_size=size)
         if _runtime_digest(checked) != digest:
@@ -3689,7 +3769,7 @@ def _publish_environments(root, selection, channel, report, *, runtime_only=Fals
                     raise RuntimeError('Cannot safely merge RuntimeEnv into existing environment manifest: ' + target_prefix)
                 # Preserve the independently published CinterEnv entry verbatim.
                 document['artifacts'].update(prior_document['artifacts'])
-            with tempfile.TemporaryDirectory(prefix='publish-', dir=local) as scratch:
+            with generated_scratch(prefix='publish-', dir=local) as scratch:
                 for source, receipt in artifacts:
                     digest = receipt['archive_sha256']
                     size = receipt['bytes']
@@ -4277,6 +4357,78 @@ def _test_environments(root, selection, log, *, runtime_only=False):
         raise RuntimeError('Staged environment execution failed: ' + '; '.join(failures))
 
 
+def prepare_runtimeenv(target, *, offline=False):
+    """Reconcile one local dependency in the consuming Setup, not in Test.
+
+    A verified new Build wins over the old Stage/receipt. If Build is missing
+    or corrupt, restore a still-current, accepted Stage rather than rebuild.
+    Never stamp acceptance on new bytes: execute the existing owner probes.
+    """
+    from cf.build_cinterforge.interactiveFiction import lifecycle as story_pipeline
+    targets = _selected_environment_targets(target)
+    if len(targets) != 1:
+        raise ValueError('RuntimeEnv dependency requires one platform')
+    system, arch = targets[0]
+    root = cinterforgeServerBuildsRootPath()
+    profile = 'RuntimeEnv'
+    built = _environment_archive(root, system, arch, profile)
+    staged = _environment_archive(root / 'Staged' / RUNTIME_VERSION, system, arch, profile)
+    receipt = _environment_test_receipt(root, system, arch, profile)
+    _environment_output_paths(built, staged, receipt)
+    recoverable = (FileNotFoundError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile)
+
+    def inputs():
+        return _profile_inputs(system, arch, profile, True)[3]
+
+    def verify(path, data):
+        manifest = _verify_environment_archive(path, data, profile)
+        story_pipeline.validate_environment(manifest, system, arch)
+        return manifest
+
+    def owner_phase(phase):
+        if server_lifecycle([phase, 'runtimeenv', system]):
+            raise RuntimeError(f'Server RuntimeEnv {phase} failed for {system}/{arch}; see Server lifecycle log')
+
+    prepared = False
+    try:
+        data = inputs()
+    except recoverable as exc:
+        if offline:
+            raise RuntimeError(f'Offline RuntimeEnv preparation lacks verified Setup inputs: {exc}') from exc
+        print(f'[Server RuntimeEnv] Preparing {system}/{arch} Setup inputs: {exc}', flush=True)
+        owner_phase('setup')
+        prepared = True
+        data = inputs()
+
+    try:
+        verify(built, data)
+    except recoverable as exc:
+        print(f'[Server RuntimeEnv] Reconciling {system}/{arch} Build: {exc}', flush=True)
+        try:
+            _verified_staged_environment_acceptance(root, system, arch, profile, data,
+                                                    require_current_craftu=True)
+        except recoverable:
+            # No verified current Build or accepted Stage. Use the existing
+            # scoped producer, not the full Server/CinterEnv lifecycle.
+            if not offline and not prepared:
+                owner_phase('setup')
+            owner_phase('build')
+            data = inputs()
+            verify(built, data)
+        else:
+            _copy_environment_archive(staged, built, lambda path: verify(path, data))
+            print(f'[Server RuntimeEnv] Restored verified Build from accepted Stage: {built}', flush=True)
+
+    if _copy_environment_archive(built, staged, lambda path: verify(path, data)):
+        print(f'[Server RuntimeEnv] Staged verified Build: {staged}', flush=True)
+    logs = application_root() / 'Logs/CinterForgeServer/Lifecycle'
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / f'test-runtimeenv-{system}.log').open('w', encoding='utf-8') as log:
+        _test_environments(root, system, log, runtime_only=True)
+    return _verified_environment_acceptance(root, system, arch, profile, data,
+                                            require_current_craftu=True)
+
+
 def _run_if_producer(phase, selection, log, report):
     """Run the existing shared IF producers only for the macOS lifecycle."""
     if selection not in ('mac', 'all'):
@@ -4486,15 +4638,7 @@ def server_lifecycle(arguments):
                     report('[Cinter stage] ServerSDK staged')
                     if runtime_only:
                         continue
-                    _require_current_runtime_candidate(root, staged=False)
-                    staged = root / 'Staged' / RUNTIME_VERSION / output.name
-                    staged.parent.mkdir(parents=True, exist_ok=True)
-                    with tempfile.TemporaryDirectory(prefix='stage-', dir=staged.parent) as tmp:
-                        candidate = Path(tmp) / output.name
-                        shutil.copy2(output, candidate)
-                        _verify_runtime_candidate(candidate)
-                        candidate.replace(staged)
-                    _require_current_runtime_candidate(root)
+                    staged = _stage_runtime_candidate(root)
                     report(f'[Cinter stage] Bedrock hosting Stage CURRENT: {staged}')
                 elif phase == 'test':
                     from cf.build_cinterforge.runtime import server_sdk

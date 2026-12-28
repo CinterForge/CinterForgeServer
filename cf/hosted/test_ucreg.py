@@ -723,11 +723,11 @@ class UCRegStorageTests(unittest.TestCase):
                         self.assertEqual(call.kwargs['cwd'], runtime)
                         self.assertEqual(call.kwargs['env'], {'PYTHONNOUSERSITE':'1'})
                     owner._server_environment_root.assert_called_once_with(lifecycle['BUILDS'])
+                    execute.assert_not_called()
                     if builds:
-                        execute.assert_called_once()
-                        self.assertEqual(execute.call_args.args[-3:], ('all', 'runtimeenv', 'linux'))
+                        owner.prepare_local_runtimeenv.assert_called_once_with(lifecycle['BUILDS'], 'linux')
                     else:
-                        execute.assert_not_called()
+                        owner.prepare_local_runtimeenv.assert_not_called()
                     if results[0] == 0:
                         owner.prepare_runtime_environment.assert_not_called()
                         accepted.assert_not_called()
@@ -747,7 +747,7 @@ class UCRegStorageTests(unittest.TestCase):
             with patch.dict(require.__globals__, {'runtime_owner':lambda:owner, 'execute':execute, 'accepted_account_archive':accepted}), patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','missing bcrypt')):
                 with self.assertRaisesRegex(RuntimeError,'not ready for Test'):
                     lifecycle['test']()
-            execute.assert_not_called(); accepted.assert_not_called(); owner.prepare_runtime_environment.assert_not_called()
+            execute.assert_not_called(); accepted.assert_not_called(); owner.prepare_local_runtimeenv.assert_not_called(); owner.prepare_runtime_environment.assert_not_called()
 
     def test_accepted_account_archive_requires_current_pins(self):
         import zipfile
