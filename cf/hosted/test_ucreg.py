@@ -1367,7 +1367,21 @@ const {Cinter}=context;
  resolve(response(200,profile('NEW123',['publisher'])));await oldLogout;
  assert.equal(a.state.status,'anonymous');assert.equal(a.state.account,null);
  window.CINTERFORGE_DESKTOP_HOST=true;await a.login('new@example.test','fixture');assert.equal(a.state.status,'authenticated');await a.logout();assert.equal(a.state.status,'anonymous');
- console.log('Account lifecycle, grant refresh, network loss, expiry and stale session responses passed');
+ // The original federation return opens the global Account overlay from the real
+ // application initializer, not a UCReg Login tab. Stub unrelated workspace boot.
+ window.CINTERFORGE_DESKTOP_HOST=false;window.location=new URL('http://localhost:20380/?account=1&keep=1');
+ let opened=[],selected=[];
+ window.CinterSettingsPanel={openAccountReturn:()=>opened.push('account-return')};
+ window.history={state:null,replaceState:(state,title,url)=>{window.location=new URL(url)}};
+ Cinter.Web.enabled=true;Cinter.gWebFullAccess=true;
+ Cinter.InitializeStage=()=>{};Cinter.InitializeComponents=()=>{};Cinter.InitializeWorkspaces=done=>done();
+ Cinter.UpdateProfileIdentityUI=()=>{};Cinter.gOriginalWorkspacesJSON={current:'Universe'};Cinter.gComponents={};
+ Cinter.WorkspaceButtonClicked=name=>{selected.push(name);return Promise.resolve()};
+ context.setTimeout=(fn,ms)=>{assert.equal(ms,20);fn();return fn;};
+ Cinter.InitializeApplication();await Promise.resolve();await Promise.resolve();
+ assert.deepEqual(selected,['Universe']);assert.deepEqual(opened,['account-return']);
+ assert.equal(window.location.search,'?keep=1');
+ console.log('Account lifecycle, grant refresh, network loss, expiry, stale session responses and callback navigation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
         result = subprocess.run([node, '-e', script], cwd=webapp, capture_output=True, text=True, timeout=20)
@@ -1752,10 +1766,10 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
         webapp=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
         script=r"""
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
-const html=fs.readFileSync('layouts/workspace/universe.html','utf8');
+const html=fs.readFileSync('layouts/partials/overlays/settings_panel.html','utf8');
 const section=html.match(/<section data-ucreg-federation([^>]*)>([\s\S]*?)<\/section>/);
 assert(section);assert(!/\bhidden\b/.test(section[1]));
-const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provider-button" data-ucreg-provider="(\w+)" data-order="(\d+)" data-label="([^"]+)" disabled>([\s\S]*?)<\/button>/g)].map(m=>{
+const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provider-button" data-settings-action-row data-ucreg-provider="(\w+)" data-order="(\d+)" data-label="([^"]+)" disabled>([\s\S]*?)<\/button>/g)].map(m=>{
  const label={textContent:m[3]},badge={textContent:'Not configured'};
  assert(m[4].includes('data-ucreg-provider-label')&&m[4].includes('data-ucreg-provider-badge'));
  if(m[1]!=='interserver'){assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));}
@@ -1768,9 +1782,10 @@ const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-una
 for(const container of [active,other])container.appendChild=button=>{button.parent=container;};
 const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>controls};
 const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
-const source=fs.readFileSync('static/Code/Workspaces/Universe/Universe.js','utf8');
-vm.runInThisContext(source,{filename:'Universe.js'});
-const workspace=new UniverseWorkspace();workspace.gCinter={Accounts:{state:null}};
+const source=fs.readFileSync('static/Code/Components/SettingsPanel.js','utf8');
+global.window={};global.document={readyState:'loading',addEventListener(){}};
+vm.runInThisContext(source,{filename:'SettingsPanel.js'});
+const workspace=Object.create(AccountSettings.prototype);workspace.gCinter={Accounts:{state:null}};
 let providers=[],calls=[],redirects=[];global.window={location:{protocol:'http:',assign:url=>redirects.push(url)}};
 workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers};return {url:'https://provider.example.test/authorize'};};
 const render=state=>{workspace.gCinter.Accounts.state=state;return workspace.RenderUCRegProviders(root,state);};
@@ -1779,7 +1794,7 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
 (async()=>{
  await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert(button('interserver').badge.textContent==='Not supported yet');assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
  const account={csrf_token:'fixture-csrf',connected_providers:['google']};
- await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('google').badge.textContent==='Connected');assert(button('google').parent===active);assert(controls.filter(b=>b!==button('google')).every(b=>b.parent===other));
+ await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('google').badge.textContent==='Connected');assert(button('google').parent===active);assert(controls.every(b=>b.parent===active));
  providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(button('google').disabled);assert(button('apple').disabled);assert(!nodes['[data-ucreg-link-password]'].hidden);
  input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);
  await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
@@ -1797,6 +1812,116 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
 """
         result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+
+    def test_account_settings_overlay_uses_shared_session_and_navigation(self):
+        """Exercise real Settings and account scripts with only the HTTP boundary substituted."""
+        import shutil
+        executable = shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable:
+            self.skipTest('Chromium unavailable for account overlay test')
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest('Playwright unavailable for account overlay test')
+        webapp = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp'
+        settings = (webapp / 'layouts/partials/overlays/settings_panel.html').read_text()
+        universe = (webapp / 'layouts/workspace/universe.html').read_text()
+        self.assertNotIn('data-ucreg-tab="login"', universe)
+        self.assertNotIn('data-ucreg-login', universe)
+        self.assertEqual(settings.count('<form data-ucreg-login'), 1)
+        self.assertIn('action: open-account', (webapp / 'data/components/dropdowns/profile_menu.yaml').read_text())
+        with sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'], timeout=10000)
+            try:
+                for desktop in (False, True):
+                    with self.subTest(desktop=desktop):
+                        page = browser.new_page()
+                        page.set_default_timeout(5000)
+                        page.set_content('<button data-action="open-account">Account</button>'+settings)
+                        page.evaluate('''desktop=>{
+                            window.CINTERFORGE_DESKTOP_HOST=desktop;
+                            window.CINTERFORGE_WEB_MODE=!desktop;
+                            window.fixtureUser=null;
+                            window.fixtureRole='admin';
+                            window.adminReads=0;
+                            const reply=(status,data)=>({status,ok:status===200,json:async()=>data});
+                            window.fetch=async(path,options)=>{
+                                if(path==='/api/me.php')return fixtureUser?reply(200,fixtureUser):reply(401,{});
+                                if(path==='/api/login.php'){
+                                    fixtureUser={id:1,cinterforge_id:'ABC123',email:'fixture@example.test',role:fixtureRole,
+                                        csrf_token:'fixture-csrf',owned_skus:['code'],entitlements:['code'],connected_providers:['steam']};
+                                    return reply(200,{});
+                                }
+                                if(path==='/api/logout.php'){fixtureUser=null;return reply(200,{});}
+                                if(path==='/api/v1/auth/providers')return reply(200,{providers:['steam','google']});
+                                if(path==='/api/manage_users.php'){
+                                    if(fixtureUser?.role!=='admin')return reply(403,{});
+                                    adminReads++;return reply(200,{data:[{id:1,cinterforge_id:'ABC123',email:'fixture@example.test',role:'admin',is_active:1}]});
+                                }
+                                throw Error(path);
+                            };
+                        }''', desktop)
+                        page.add_script_tag(path=webapp / 'static/Code/Components/SettingsPanel.js')
+                        page.add_script_tag(path=webapp / 'static/Code/CinterForge.js')
+                        page.evaluate('Cinter.Accounts.refresh()')
+                        page.locator('[data-action="open-account"]').click()
+                        root = page.locator('[data-account-settings]')
+                        login = root.locator('[data-ucreg-login]')
+                        federation = root.locator('[data-ucreg-signin-layout]')
+                        nav = lambda name: page.locator('[data-settings-nav-item][data-section="account-'+name+'"]')
+                        for name in ('federation','password','licenses','users'):
+                            nav(name).dispatch_event('click')
+                            login.wait_for(state='visible')
+                            self.assertFalse(root.locator('[data-ucreg-users]').is_visible())
+                            self.assertFalse(root.locator('[data-ucreg-password]').is_visible())
+                        # The requested section opens after sign-in, without a workspace change.
+                        nav('licenses').dispatch_event('click')
+                        login.locator('[name=email]').fill('fixture@example.test')
+                        login.locator('[name=password]').fill('test password')
+                        login.locator('button').click()
+                        root.locator('[data-ucreg-owned]').wait_for(state='visible')
+                        self.assertIn('code', root.locator('[data-ucreg-owned-skus]').inner_text())
+                        self.assertFalse(login.is_visible())
+                        self.assertFalse(federation.is_visible())
+                        nav('federation').dispatch_event('click')
+                        federation.wait_for(state='visible')
+                        self.assertEqual(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').count(),7)
+                        self.assertEqual(root.locator('[data-ucreg-provider="steam"] [data-ucreg-provider-badge]').inner_text(),'Connected')
+                        self.assertFalse(root.locator('[data-ucreg-unavailable]').is_visible())
+                        nav('password').dispatch_event('click')
+                        root.locator('[data-ucreg-password]').wait_for(state='visible')
+                        self.assertFalse(federation.is_visible())
+                        page.evaluate('''()=>{
+                            const data=new Map([['Cinter.Account.ReturnSection','account-licenses']]);
+                            Object.defineProperty(window,'sessionStorage',{configurable:true,value:{
+                                getItem:key=>data.get(key)??null,removeItem:key=>data.delete(key)}});
+                            CinterSettingsPanel.openAccountReturn();
+                        }''')
+                        root.locator('[data-ucreg-owned]').wait_for(state='visible')
+                        self.assertIsNone(page.evaluate("sessionStorage.getItem('Cinter.Account.ReturnSection')"))
+                        nav('users').dispatch_event('click')
+                        root.locator('[data-ucreg-user-rows] tr').wait_for(state='visible')
+                        self.assertEqual(page.evaluate('adminReads'),1)
+                        page.evaluate('CinterSettingsPanel.close()')
+                        self.assertFalse(root.is_visible())
+                        page.locator('[data-action="open-account"]').click()
+                        federation.wait_for(state='visible')
+                        root.locator('[data-ucreg-logout]').click()
+                        login.wait_for(state='visible')
+                        self.assertEqual(root.locator('[data-ucreg-user-rows] tr').count(),0)
+                        page.evaluate("fixtureRole='member'")
+                        nav('users').dispatch_event('click')
+                        login.locator('[name=email]').fill('fixture@example.test')
+                        login.locator('[name=password]').fill('test password')
+                        login.locator('button').click()
+                        page.wait_for_function("Cinter.Accounts.state.account?.role==='member'")
+                        self.assertFalse(nav('users').is_visible())
+                        self.assertEqual(nav('federation').get_attribute('aria-current'),'page')
+                        self.assertFalse(root.locator('[data-ucreg-users]').is_visible())
+                        self.assertEqual(page.evaluate('adminReads'),1)
+                        page.close()
+            finally:
+                browser.close()
 
     def test_account_gateway_routes_are_same_origin(self):
         import shutil, subprocess
