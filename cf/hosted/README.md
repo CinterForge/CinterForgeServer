@@ -30,7 +30,7 @@ All account requests except public publisher lookup and Stripe webhook require `
 | GET | `/api/v1/commerce/orders/{order_id}` | Authenticated order status; never another account's order |
 | POST | `/api/v1/commerce/stripe-webhook` | Raw signed Stripe event; not authenticated by a user token |
 
-New public publisher lookup must be routed additively. It cannot replace legacy `/api/assets.php`, `/api/search.php`, existing UCI URL resolution or Identifire publisher archives. Reserved legacy codes are not new-service profiles. Their existing resolution must remain unchanged. Full Registry browsing (existing publishers, search, previews, downloads, recognition and acquisition) and Minecraft Card publication/discovery remain release acceptance gates.
+New public publisher lookup must be routed additively. It cannot replace canonical `/api/v1/registry/assets`, `/api/v1/registry/search`, existing UCI URL resolution or Identifire publisher archives. Reserved legacy codes are not new-service profiles. Their existing resolution must remain unchanged. Full Registry browsing (existing publishers, search, previews, downloads, recognition and acquisition) and Minecraft Card publication/discovery remain release acceptance gates.
 
 ## Isolated commerce test contract
 
@@ -49,11 +49,49 @@ Use the existing WebApp lifecycle from its repository:
 
 The test command runs the account and portable-core tests in the existing Server-owned RuntimeEnv. If the account dependencies are missing or incompatible, the WebApp delegates to the existing Server RuntimeEnv lifecycle and Terminal materializer. It never creates an additional environment or installs packages into an installed runtime. The existing database is preserved. The old standalone `python -m cf.hosted serve-test` command is not present; do not use it. The actual account service remains the session-based UCReg API. Integration tests use temporary databases and explicitly simulated verified provider subjects; no provider linking route accepts client-asserted identities.
 
+## Active UCReg API (local development)
+
+Base URL: `http://localhost:20380`; the private Python Worker listens on loopback port `20350`. Terminal forwards its supported account operations through the native authenticated gateway. All account API calls use canonical versioned paths; the old duplicate session read, standalone create-card path and form-based sign-out are retired. Ordinary JSON writes require the appropriate authenticated session and `X-CSRF-Token` (login and federated login initiation are exceptions); scoped Registry service tokens use `Authorization: Bearer`. No account or password data is migrated or deleted by this route change.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/accounts/me` | Full session and account snapshot: user, CinterForge ID, connected identities, licenses, entitlements, CSRF token, permissions |
+| POST | `/api/v1/auth/login` | Email/password sign-in |
+| POST | `/api/v1/auth/logout` | Sign out and revoke session |
+| POST | `/api/v1/auth/password` | Change password; revoke sessions |
+| GET | `/api/v1/auth/providers` | Available configured federation providers |
+| POST | `/api/v1/auth/start` | Start verified provider login or linking; native returns claim |
+| GET | `/api/v1/auth/callback/{provider}` | Browser callback, verified against single-use state |
+| GET | `/api/v1/auth/native/launch` | Open external browser authorization from one-time ticket |
+| POST | `/api/v1/auth/native/claim` | Complete native authorization with one-time claim |
+| POST | `/api/v1/admin/users` | Read/create/update/delete users |
+| POST | `/api/v1/admin/licenses` | Read/grant/revoke manual licenses |
+| POST | `/api/v1/admin/recovery` | Administrator account recovery |
+| POST | `/api/v1/admin/tokens` | Read/create/update/revoke scoped service tokens |
+| GET | `/api/v1/admin/stats` | Registry counts (admin/manager) |
+| GET | `/api/v1/registry/search` | Public card search (`q`) |
+| GET | `/api/v1/registry/cards/check` | Check card by name (authorized) |
+| POST | `/api/v1/registry/cards` | Read/create/update/delete cards (`action`) |
+| POST | `/api/v1/registry/assets` | Get/read/search/create/batch_create/update/delete assets (scoped token) |
+| POST | `/api/v1/registry/bulk` | CSV import (gateway multipart `type`, `csv`; Worker JSON internally) |
+
+The existing read-only Registry gateway additionally exposes `GET/HEAD /api/universe/public-registry` (the local or published Registry ZIP) and `GET /api/universe/public-image?url=...` (allowlisted Card images). These are existing separate gateway operations, not alternate account APIs. Existing remote KeyMaster clients still target the deployed Registry and must switch during the coordinated hosted cutover; this local change does not make the new Registry routes live on ucreg.io.
+
+The independent public OAuth callback Worker on `https://ucreg.io` has only these routes:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/v1/auth/relay/health` | Service identity/health |
+| POST | `/api/v1/auth/relay/apple` | Apple form callback; fixed localhost 303 handoff |
+| GET | `/api/v1/auth/relay/cloudflare` | Cloudflare OIDC callback; fixed localhost 303 handoff |
+
+The relay returns only code/state or sanitized cancellation to the existing local callback. It does not authenticate, exchange tokens, issue sessions or store accounts. The private Worker owner also uses authenticated `GET /ready` and `POST /bootstrap`; `POST /seed` and `/verify` are isolated compatibility-fixture routes, not application operations. The historical bearer enrollment/profile/publisher and commerce API described above is test-only; Stripe and production hosting are not enabled. The separate Terminal runtime/workspace APIs are outside this account/Registry API contract.
+
 ## UCReg API local development
 
 The existing UCReg HTTP paths are implemented by shared portable account operations (`account_api.py`, `ucreg_core.py`, `accounts.py`). The single application service runs locally under workerd on port 20350. Terminal and WebApp use the existing authenticated loopback transport; CPython LocalAPI remains a test/reference adapter, not an alternative service. Native account dependencies remain in the Server RuntimeEnv for native consumers and tests. The target WASM closure is prepared by the existing lifecycle. Existing version-2 account data is migrated transactionally from `Builds/Applications/UCReg/Hosted/Data/ucreg.sqlite3` into `Builds/Applications/UCReg/Cloudflare/Data`; the original is opened read-only and retained. Migration validates schema, rows, constraints and sequence high-water marks and refuses conflicting populated stores. Numeric user IDs, account IDs, password hashes, sessions and grants remain unchanged. The complete production namespace still requires audit. Browser login does not create device credentials or assert federation.
 
-Cookies are HttpOnly, SameSite=Lax in the Worker browser adapter (Strict in the native transport), time-limited and stored as digests in SQLite. All session writes require CSRF protection, including logout confirmation. New passwords use PBKDF2-SHA256 with 600,000 iterations; legacy prefixed/unprefixed PHP bcrypt and 200,000-iteration PBKDF2 hashes are supported. Scope-bound service tokens are stored only as hashes and returned once at creation. Administrative user/token management requires an administrator browser session; bearer delegation of privileged administration is not enabled. Revocation keeps the token ID for audit records. Asset operations retain the legacy service-token contract for local testing, not a public account-ownership policy. CSV imports are bounded to 1 MiB. Date-only token expirations are interpreted as UTC midnight.
+Cookies are HttpOnly, SameSite=Lax in the Worker browser adapter (Strict in the native transport), time-limited and stored as digests in SQLite. All session writes require CSRF protection, including logout. New passwords use PBKDF2-SHA256 with 600,000 iterations; legacy prefixed/unprefixed PHP bcrypt and 200,000-iteration PBKDF2 hashes are supported. Scope-bound service tokens are stored only as hashes and returned once at creation. Administrative user/token management requires an administrator browser session; bearer delegation of privileged administration is not enabled. Revocation keeps the token ID for audit records. Asset operations retain the legacy service-token contract for local testing, not a public account-ownership policy. CSV imports are bounded to 1 MiB. Date-only token expirations are interpreted as UTC midnight.
 
 Run the focused suite in RuntimeEnv with `python -B -m unittest cf.hosted.test_ucreg -v`. The optional built-site test runs when `CINTER_UCREG_TEST_SITE` identifies actual generated Hugo output. The service binds only `127.0.0.1`; it refuses foreign Host and Origin values. Do not expose this development implementation through a public reverse proxy. Production requires an audited schema/import and namespace inventory, verified provider and device linking, distributed rate limits, secure transport/cookies, authorization/ownership and delegation policy, transactional cloud persistence and a verified deployment adapter.
 
@@ -81,4 +119,10 @@ For Apple, register `https://ucreg.io/api/v1/auth/relay/apple` as the exact Retu
 
 ### Account licenses
 
-The account schema migrates transactionally from version 1 to 2 to add `license_grants` and its active-grant uniqueness constraint. The UCReg link schema remains version 2. Existing accounts, sessions, orders and registry data are preserved. `POST /api/v1/admin/licenses` requires an administrator browser session (and CSRF on mutations). Body: `action` (`read`, `grant`, `revoke`), `id` (existing numeric administration user ID); mutations also require canonical `sku` and a nonempty `reason`. Revocation affects only manual grants, never paid orders. Read returns audit history, manual/paid/owned SKUs and effective capabilities. The account snapshot and `/api/me.php` expose effective entitlements; `Accounts.require_entitlement` is the server-side capability check for future protected operations. Native device authentication, actual paid operation enforcement, download delivery, offline licenses, and Stripe integration are separate acceptance gates.
+The account schema migrates transactionally from version 1 to 2 to add `license_grants` and its active-grant uniqueness constraint. The UCReg link schema remains version 2. Existing accounts, sessions, orders and registry data are preserved. `POST /api/v1/admin/licenses` requires an administrator browser session (and CSRF on mutations). Body: `action` (`read`, `grant`, `revoke`), `id` (existing numeric administration user ID); mutations also require canonical `sku` and a nonempty `reason`. Revocation affects only manual grants, never paid orders. Read returns audit history, manual/paid/owned SKUs and effective capabilities. The account snapshot and `/api/v1/accounts/me` expose effective entitlements; `Accounts.require_entitlement` is the server-side capability check for future protected operations. Native device authentication, actual paid operation enforcement, download delivery, offline licenses, and Stripe integration are separate acceptance gates.
+
+### Local Microsoft registration and connected Steam profiles
+
+Microsoft sign-in is enabled by the existing private `providers.ucreg_auth.env` configuration. Register CinterForge in the Microsoft Entra app registrations portal as a Web application supporting organizational and personal Microsoft accounts. Register `http://localhost:20380/api/v1/auth/callback/microsoft` as the local Web redirect URI. Create a client secret and set `CINTER_AUTH_MICROSOFT_CLIENT_ID` to the application ID and `CINTER_AUTH_MICROSOFT_CLIENT_SECRET` to the secret value in the existing private configuration. Restart the application to load the configuration. Never copy a secret into HTML, source, or chat. The existing Account Settings Microsoft row then starts the verified OAuth flow with account selection for linking. The Microsoft connection requests delegated Graph User.Read for display-name retrieval if OIDC UserInfo omits the name. Existing links without a name need one new Microsoft authorization because provider tokens are not retained. Xbox/Minecraft game profiles require separate authorized access; Microsoft OIDC alone is not that access. The Minecraft connection in Account Settings initiates the existing Microsoft callback with the separately consented personal-account `XboxLive.signin` scope. It is a resource connection to the signed-in CinterForge account, not another sign-in method or proof that a linked Microsoft OIDC account owns a game. The same app registration and credentials are reused. The Java profile and Xbox gamertag are read from separate relying-party exchanges from the same grant; no access or refresh token or XUID is retained. The profile pair is replaced together only by a new explicit consent; Remove clears it independently of sign-in identities. A returned Xbox gamertag is not a Bedrock purchase verification. Minecraft Services may deny unapproved applications; use the Minecraft App ID review process (`https://aka.ms/mce-reviewappid`) with the existing application ID. No per-user API key is needed. Provider denial is shown separately for Java and Xbox.
+
+Automatic Steam profile retrieval uses the existing linked Steam ID, not a new OpenID sign-in. The private native CardService reads the exact matching Steam client PersonaName; both local gateways reuse the same Server-owned resolver and, if available, the existing `STEAM_API_KEY` and verified Web API lookup. The existing account GET resolves missing Steam names automatically, including after linking; there is no profile-refresh action. Missing credentials, rejected credentials, missing names and service failures are reported separately without invalidating an authenticated session. Reconnect/add account is separate; linking another verified identity does not delete the existing one. No extra public UCReg endpoint or provider credential is exposed.

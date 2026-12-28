@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+import json
 import re
 import secrets
 import sqlite3
@@ -133,6 +134,7 @@ class Accounts:
             raise RuntimeError(f'Account database not initialized: {self.path}')
         with self.transaction() as db:
             self.migrate_license_schema(db)
+            self.migrate_identity_schema(db)
 
     @classmethod
     def initialize(cls, path: Path, reserved_codes: list[str], max_codes: int) -> Accounts:
@@ -190,6 +192,7 @@ class Accounts:
         ])
         cls.reserve_legacy_codes(db, reserved_codes)
         cls.migrate_license_schema(db)
+        cls.migrate_identity_schema(db)
 
     @staticmethod
     def migrate_license_schema(db):
@@ -204,6 +207,17 @@ class Accounts:
             if statement.strip():
                 db.execute(statement)
         db.execute("UPDATE settings SET value='2' WHERE name='schema_version'")
+
+    @staticmethod
+    def migrate_identity_schema(db):
+        """Add private display metadata without replacing any identity or account."""
+        columns = {row[1] for row in db.execute('PRAGMA table_info(linked_identities)')}
+        for name in ('profile_name', 'profile_email'):
+            if name not in columns:
+                db.execute("ALTER TABLE linked_identities ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''")
+        if 'minecraft_profile' not in {row[1] for row in db.execute('PRAGMA table_info(accounts)')}:
+            # Separately consented game profile; not a login identity or entitlement.
+            db.execute("ALTER TABLE accounts ADD COLUMN minecraft_profile TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def license_snapshot(db, account):
@@ -348,7 +362,7 @@ class Accounts:
             if previous and previous[0] != account:
                 raise AccountError('Identity is already linked to another account.', 409)
             if not previous:
-                db.execute('INSERT INTO linked_identities VALUES (?, ?, ?)', (provider, subject, account))
+                db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?, ?, ?)', (provider, subject, account))
 
     @staticmethod
     def _validate_identity(provider: str, subject: str) -> None:
@@ -459,6 +473,10 @@ class Accounts:
             return self._snapshot(db, account)
 
     @staticmethod
+    def identity_reference(provider, subject):
+        return subject if provider == 'steam' else hashlib.sha256((provider+'\0'+subject).encode()).hexdigest()[:12]
+
+    @staticmethod
     def _snapshot(db, account):
         row = db.execute('SELECT * FROM accounts WHERE id=?', (account,)).fetchone()
         if not row:
@@ -469,13 +487,21 @@ class Accounts:
             FROM publisher_codes p LEFT JOIN orders o ON o.id=p.order_id
             WHERE p.account_id=? ORDER BY p.created, p.code
         """, (account,))]
-        providers = [r[0] for r in db.execute('SELECT DISTINCT provider FROM linked_identities WHERE account_id=? ORDER BY provider', (account,))]
+        identities = []
+        for identity in db.execute("SELECT provider,subject,profile_name,profile_email FROM linked_identities WHERE account_id=? ORDER BY provider,subject", (account,)):
+            provider, subject, name, email = (identity[i] for i in range(4))
+            # An opaque subject is not a username. Use a stable display reference
+            # for old/missing profiles; Steam's public ID is itself useful.
+            reference = Accounts.identity_reference(provider, subject)
+            identities.append({'provider': provider, 'reference': reference, 'name': name, 'email': email})
+        providers = sorted({identity['provider'] for identity in identities})
         credits = db.execute("""
             SELECT count(*) FROM orders WHERE account_id=? AND kind='publisher_code' AND status='paid'
             AND NOT EXISTS (SELECT 1 FROM publisher_codes WHERE order_id=orders.id)
         """, (account,)).fetchone()[0]
         return {'cinterforge_id': account, 'active_publisher_code': row['active_code'],
-                'registered': bool(providers), 'connected_providers': providers, 'publisher_codes': codes,
+                'registered': bool(providers), 'connected_providers': providers, 'connected_identities': identities, 'publisher_codes': codes,
+                **({'minecraft_profile': json.loads(row['minecraft_profile'])} if row['minecraft_profile'] else {}),
                 'free_code_available': not bool(row['free_used']), 'publisher_code_credits': credits,
                 'max_codes': int(db.execute("SELECT value FROM settings WHERE name='max_codes'").fetchone()[0]),
                 **Accounts.license_snapshot(db, account)}

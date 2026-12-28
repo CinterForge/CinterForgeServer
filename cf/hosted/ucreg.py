@@ -36,7 +36,7 @@ from cf.hosted.ucreg_core import (
     migrate as migrate_federation,
 )
 
-from cf.hosted.account_api import (AccountAPI, JSON_ROUTES, login as account_login, logout_session, migrate_recovery,
+from cf.hosted.account_api import (AccountAPI, JSON_ROUTES, login as account_login, migrate_recovery,
     rows, one, authorize, search_cards, card_fields, asset_fields, asset_batch, update, create)
 
 
@@ -247,26 +247,16 @@ class LocalAPI:
         import asyncio
         return await asyncio.to_thread(getattr(AccountAPI(self.registry.apply), name), request, body)
 
-    async def me(self, request):
-        return web.json_response(await self.account_operation('me', request))
-
     async def account_me(self, request):
         return web.json_response(await self.account_operation('account_me', request))
 
+    async def unlink_identity(self, request):
+        return web.json_response(await self.account_operation('unlink_identity', request, await body_json(request)))
+
     async def logout(self, request):
-        csrf = request.headers.get('X-CSRF-Token', '')
-        if request.method == 'POST' and request.content_type == 'application/x-www-form-urlencoded':
-            csrf = (await request.post()).get('csrf', '')
-        with self.registry.transaction() as db:
-            user = session(db, request)
-            if request.method == 'GET':
-                # Keep existing legacy logout links, but don't mutate on GET.
-                return web.Response(text='<!doctype html><html><title>Sign out</title>'
-                    '<form method="post"><p>Sign out of UCReg?</p>'
-                    f'<input type="hidden" name="csrf" value="{user["csrf"]}">'
-                    '<button type="submit">Sign out</button></form></html>', content_type='text/html')
-            logout_session(db, request, csrf)
-        response = success() if request.content_type == 'application/json' else web.HTTPSeeOther('/admin/login/')
+        await body_json(request)
+        result = await self.account_operation('logout', request)
+        response = web.json_response(result)
         response.del_cookie(COOKIE, path='/')
         return response
 
@@ -348,10 +338,9 @@ class LocalAPI:
             web.get('/api/v1/auth/providers', federation.providers if federation else self.unknown_api),
             web.post('/api/v1/auth/start', federation.start if federation else self.unknown_api),
             web.get('/api/v1/auth/callback/{provider}', federation.callback if federation else self.unknown_api),
-            web.get('/api/logout.php',self.logout,allow_head=False),
             *((web.get if method == 'GET' else web.post)(path, getattr(self, name))
               for (method, path), name in JSON_ROUTES.items()),
-            web.post('/api/bulk_upload.php',self.bulk), web.route('*','/api',self.unknown_api),
+            web.post('/api/v1/registry/bulk',self.bulk), web.route('*','/api',self.unknown_api),
             web.route('*','/api/{path:.*}',self.unknown_api),
             web.get('/{path:.*}',self.static),
         ])

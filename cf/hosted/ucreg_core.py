@@ -20,6 +20,7 @@ SCOPES = frozenset({'cards:read', 'cards:write', 'assets:read', 'assets:write',
                     'users:manage', 'tokens:manage'})
 COOKIE = 'cinterforge_ucreg_session'
 SESSION_AGE = 8 * 60 * 60
+FEDERATION_CONFIRM_AGE = 10 * 60
 CARD_COLUMNS = 'id, name, description, image_url'
 SCHEMA = '''
 CREATE TABLE ucreg_schema (version INTEGER NOT NULL CHECK(version=1));
@@ -247,7 +248,7 @@ def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None):
     """Recheck an already authenticated server-side session reference."""
     if not isinstance(token_digest,str) or not re.fullmatch(r'[0-9a-f]{64}',token_digest):
         raise RegistryError('Not logged in',401)
-    user = db.execute('''SELECT u.id,u.email,u.role,s.csrf FROM sessions s
+    user = db.execute('''SELECT u.id,u.email,u.role,s.csrf,s.federation_confirmed_at FROM sessions s
         JOIN users u ON u.id=s.user_id WHERE s.digest=? AND s.expires>?
         AND u.is_active=1 AND u.session_version=s.session_version''',
         (token_digest, int(time.time()))).fetchone()
@@ -260,10 +261,31 @@ def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None):
     return user
 
 
+def federation_confirmation_recent(confirmed_at, now=None):
+    now = int(time.time()) if now is None else now
+    return type(confirmed_at) is int and 0 <= now-confirmed_at < FEDERATION_CONFIRM_AGE
+
+
+def issue_session(db, token, user_id, version, csrf):
+    now = int(time.time())
+    db.execute('INSERT INTO sessions(digest,user_id,session_version,csrf,expires,federation_confirmed_at) VALUES (?,?,?,?,?,?)',
+               (digest(token), user_id, version, csrf, now+SESSION_AGE, now))
+
+
+def migrate_session_confirmation(db):
+    if 'federation_confirmed_at' not in {row[1] for row in db.execute('PRAGMA table_info(sessions)')}:
+        # Existing sessions remain valid, but cannot claim recent authentication.
+        db.execute('ALTER TABLE sessions ADD COLUMN federation_confirmed_at INTEGER NOT NULL DEFAULT 0')
+
+
 def migrate(db):
+    migrate_session_confirmation(db)
+    Accounts.migrate_identity_schema(db)
     db.execute('''CREATE TABLE IF NOT EXISTS federation_flows (
         state TEXT PRIMARY KEY, browser TEXT NOT NULL, provider TEXT NOT NULL,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         session_digest TEXT, verifier TEXT NOT NULL, expires INTEGER NOT NULL)''')
+    if 'resource' not in {row[1] for row in db.execute('PRAGMA table_info(federation_flows)')}:
+        db.execute("ALTER TABLE federation_flows ADD COLUMN resource TEXT NOT NULL DEFAULT ''")
 
 

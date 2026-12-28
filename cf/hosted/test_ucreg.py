@@ -1,4 +1,4 @@
-"""Local UCReg contract: real HTTP, persistent database and legacy frontend routes."""
+"""Local UCReg contract: real HTTP, persistent database and versioned account routes."""
 from pathlib import Path
 import hashlib
 import json
@@ -15,6 +15,7 @@ from aiohttp import CookieJar, FormData
 from aiohttp.test_utils import TestClient, TestServer
 
 from cf.hosted.accounts import AccountError, Accounts
+from cf.hosted.federation import VerifiedIdentity
 from cf.hosted.ucreg import (COOKIE, LocalAPI, Registry, SESSION_AGE, PORT, SCHEMA,
                              digest, password_hash, verify_password)
 
@@ -47,7 +48,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def login(self, client=None, email='admin@example.test', password='local admin password'):
         client = client or self.client
-        response = await client.post('/api/login.php',json={'email':email,'password':password})
+        response = await client.post('/api/v1/auth/login',json={'email':email,'password':password})
         self.assertEqual(response.status,200,await response.text())
         self.assertTrue(response.cookies[COOKIE]['httponly'])
         self.assertEqual(response.cookies[COOKIE]['samesite'],'Strict')
@@ -57,16 +58,38 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         headers = {}
         if csrf is not None: headers['X-CSRF-Token']=csrf
         if token is not None: headers['Authorization']='Bearer '+token
-        response=await (client or self.client).post('/api/'+endpoint+'.php',json=body,headers=headers)
+        response=await (client or self.client).post(endpoint,json=body,headers=headers)
         self.assertEqual(response.status,status,await response.text())
         return await response.json()
 
     async def create_user(self, csrf, role='member'):
-        return (await self.call('manage_users',{'action':'create','email':'person@example.test',
+        return (await self.call('/api/v1/admin/users',{'action':'create','email':'person@example.test',
             'password':'local user password','role':role},csrf=csrf))['id']
 
     async def issue_token(self, csrf, scope, **extra):
-        return await self.call('manage_tokens',{'action':'create','name':'Integration test','scope':scope,**extra},csrf=csrf)
+        return await self.call('/api/v1/admin/tokens',{'action':'create','name':'Integration test','scope':scope,**extra},csrf=csrf)
+
+    async def test_remove_one_connected_identity_preserves_account(self):
+        csrf = await self.login()
+        account = await (await self.client.get('/api/v1/accounts/me')).json()
+        def seed(db):
+            for subject in ('76561198000000000','76561198000000001'):
+                db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)', ('steam',subject,account['cinterforge_id']))
+        self.registry.apply(seed)
+        second = await self.open_client()
+        await self.login(client=second)
+        path = '/api/v1/accounts/identities/unlink'
+        body = {'provider':'steam','reference':'76561198000000001'}
+        await self.call(path,body,status=403)
+        await self.call(path,{'provider':'steam','reference':'76561198000000009'},csrf=csrf,status=404)
+        await self.call(path,body,csrf=csrf)
+        current = await (await self.client.get('/api/v1/accounts/me')).json()
+        self.assertEqual(current['cinterforge_id'],account['cinterforge_id'])
+        self.assertEqual(current['entitlements'],account['entitlements'])
+        self.assertEqual(current['connected_providers'],['steam'])
+        self.assertEqual([i['reference'] for i in current['connected_identities']],['76561198000000000'])
+        self.assertEqual((await second.get('/api/v1/accounts/me')).status,401)
+        await self.call(path,body,csrf=csrf,status=404)
 
     async def test_local_federation_discovery_remains_unconfigured(self):
         response=await self.client.get('/api/v1/auth/providers')
@@ -101,7 +124,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await response.json())['providers'], ['steam'])
                 self.assertEqual((await client.get('/api/v1/auth/providers')).status, 403)
                 alias = {'Host':'localhost:20350'}
-                self.assertEqual((await client.get('/api/me.php',headers=alias)).status,401)
+                self.assertEqual((await client.get('/api/v1/accounts/me',headers=alias)).status,401)
                 old = await client.get('/',headers=alias,allow_redirects=False)
                 self.assertEqual(old.status,307)
                 self.assertEqual(old.headers['Location'],origin+'/')
@@ -109,17 +132,17 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                 wrong = {**headers, 'Origin': 'http://other.example'}
                 self.assertEqual((await client.post('/api/v1/auth/start', headers=wrong,
                     json={'provider':'steam','mode':'login'})).status, 403)
-                response = await client.post('/api/login.php', headers=headers,
+                response = await client.post('/api/v1/auth/login', headers=headers,
                     json={'email':'admin@example.test','password':'local admin password'})
                 self.assertEqual(response.status, 200, await response.text())
                 self.assertEqual(response.cookies[COOKIE]['samesite'], 'Lax')
                 cookie = COOKIE+'='+response.cookies[COOKIE].value
                 csrf = (await response.json())['csrf_token']
                 signed_in = {**headers,'Cookie':cookie,'X-CSRF-Token':csrf}
-                response = await client.get('/api/me.php', headers=signed_in)
+                response = await client.get('/api/v1/accounts/me', headers=signed_in)
                 account = (await response.json())['cinterforge_id']
                 response = await client.post('/api/v1/auth/start',headers=signed_in,
-                    json={'provider':'steam','mode':'link','current_password':'local admin password'})
+                    json={'provider':'steam','mode':'link'})
                 self.assertEqual(response.status, 200, await response.text())
                 query = parse_qs(urlsplit((await response.json())['url']).query)
                 self.assertEqual(query['openid.realm'], [origin+'/'])
@@ -134,11 +157,39 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.status,303,await result.text())
                     self.assertEqual((await client.get(callback[len(origin):],headers=cb_headers,allow_redirects=False)).status,401)
                     self.assertEqual(verify.await_count,1)
-                current = await (await client.get('/api/me.php',headers=signed_in)).json()
+                current = await (await client.get('/api/v1/accounts/me',headers=signed_in)).json()
                 self.assertEqual(current['connected_providers'],['steam'])
+                self.assertEqual(current['connected_identities'],[{'provider':'steam','reference':'76561198000000000','name':'','email':''}])
                 self.assertEqual(current['cinterforge_id'],account)
+                # Reauthorize the original identity to enrich its profile. Optional
+                # profile lookup failure never breaks the already verified identity.
+                from cf.hosted.federation import FederationCore
+                key = 'a'*32
+                async def profile_http(method,url,*,data=None,headers=None):
+                    self.assertEqual(method,'GET')
+                    self.assertEqual(url,'https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?steamids=76561198000000000')
+                    self.assertEqual(headers,{'x-webapi-key':key})
+                    return 200,json.dumps({'response':{'players':[{'steamid':'76561198000000001','personaname':'Wrong player'},{'steamid':'76561198000000000','personaname':'Fixture Persona'}]}}).encode()
+                core = FederationCore(self.registry.apply,origin,{'STEAM_API_KEY':key},profile_http)
+                self.assertEqual(await core.steam_identity('76561198000000000'),VerifiedIdentity('76561198000000000','Fixture Persona'))
+                core.request_http = AsyncMock(return_value=(200,json.dumps({'response':{'players':[
+                    {'steamid':'76561198000000001','personaname':'Other Persona'},
+                    {'steamid':'76561198000000003','personaname':'Unrelated Persona'}]}}).encode()))
+                self.assertEqual(await core.steam_profiles(['76561198000000000','76561198000000001']), {
+                    '76561198000000000': ('','not_returned'), '76561198000000001': ('Other Persona','')})
+                core.request_http.assert_awaited_once()
+                core.request_http = AsyncMock(return_value=(503,b'{}'))
+                with self.assertLogs('cf.hosted.federation',level='WARNING'):
+                    self.assertEqual(await core.steam_identity('76561198000000000'),VerifiedIdentity('76561198000000000'))
+                    self.assertEqual((await core.steam_profiles(['76561198000000000']))['76561198000000000'], ('','unavailable'))
+                    core.request_http = AsyncMock(return_value=(403,b'{}'))
+                    self.assertEqual((await core.steam_profiles(['76561198000000000']))['76561198000000000'], ('','credentials_rejected'))
+                core.request_http = AsyncMock(return_value=(200,b'{"response":{"players":[]}}'))
+                self.assertEqual((await core.steam_profiles(['76561198000000000']))['76561198000000000'], ('','not_returned'))
+                core.steam_key = ''
+                self.assertEqual((await core.steam_profiles(['76561198000000000']))['76561198000000000'], ('','not_configured'))
                 # The normal live gateway retains existing API/host behavior.
-                self.assertEqual((await client.get('/api/me.php',headers={'Host':'localhost:20350','Cookie':cookie})).status,200)
+                self.assertEqual((await client.get('/api/v1/accounts/me',headers={'Host':'localhost:20350','Cookie':cookie})).status,200)
         finally:
             sys.path.remove(str(runtime_dir))
 
@@ -149,7 +200,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         from cf.hosted.federation import Federation, FLOW_COOKIE
         # Existing users can still have the Strict cookie issued before the
         # normal browser gateway acquired a canonical federation origin.
-        legacy = await self.client.post('/api/login.php', json={
+        legacy = await self.client.post('/api/v1/auth/login', json={
             'email':'admin@example.test','password':'local admin password'})
         self.assertEqual(legacy.status, 200)
         old = legacy.cookies[COOKIE]
@@ -186,7 +237,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(effective['httponly'])
                 self.assertEqual(effective['path'],'/')
                 self.assertEqual((await client.get(callback,headers={**cb,'Cookie':return_cookie(effective,flow)},allow_redirects=False)).status,401)
-                me = await (await client.get('/api/me.php',headers=headers)).json()
+                me = await (await client.get('/api/v1/accounts/me',headers=headers)).json()
                 self.assertEqual(me['connected_providers'],['steam'])
                 # A valid provider response alone must never substitute for
                 # the original account session, even after a successful link.
@@ -197,7 +248,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(tuple(db.execute('SELECT * FROM sessions WHERE digest=?',(digest(old.value),)).fetchone()),original)
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM linked_identities').fetchone()[0],1)
                 callback, effective, flow = await begin()
-                self.assertEqual((await client.post('/api/logout.php',headers=headers,json={})).status,200)
+                self.assertEqual((await client.post('/api/v1/auth/logout',headers=headers,json={})).status,200)
                 revoked = await client.get(callback,headers={**cb,'Cookie':return_cookie(effective,flow)},allow_redirects=False)
                 self.assertEqual(revoked.status,401)
                 # The already linked identity can now sign in independently.
@@ -209,7 +260,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
                 result = await client.get(callback,headers={**cb,'Cookie':flow.key+'='+flow.value},allow_redirects=False)
                 self.assertEqual(result.status,303,await result.text())
                 new_cookie = COOKIE+'='+result.cookies[COOKIE].value
-                signed_in = await (await client.get('/api/me.php',headers={'Host':'localhost:20380','Cookie':new_cookie})).json()
+                signed_in = await (await client.get('/api/v1/accounts/me',headers={'Host':'localhost:20380','Cookie':new_cookie})).json()
                 self.assertEqual(signed_in['cinterforge_id'],me['cinterforge_id'])
 
     def test_existing_developer_provider_config_is_automatic_and_optional(self):
@@ -221,15 +272,22 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             'CINTER_AUTH_GOOGLE_CLIENT_SECRET':'google-secret',
             'CINTER_AUTH_DISCORD_CLIENT_ID':'incomplete',
             'CINTER_AUTH_APPLE_CLIENT_ID':'apple-client',
-            'CINTER_AUTH_APPLE_CLIENT_SECRET':'apple-secret'}}}}))
+            'CINTER_AUTH_APPLE_CLIENT_SECRET':'apple-secret'}},'steam':{'env':{'STEAM_API_KEY':'a'*32}}}}))
         with patch('cf.hosted.federation.Path.home',return_value=root), patch.dict(os.environ,{},clear=True), \
                 self.assertLogs('cf.hosted.federation',level='WARNING') as messages:
-            config = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config
+            federation = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380'))
+            config = federation.config
+            self.assertEqual(federation.steam_key,'a'*32)
             self.assertEqual(set(config),{'steam','google','apple'})
             self.assertEqual(config['google'],('google-client','google-secret'))
             # No private local config is read for an HTTPS deployment or native adapter.
             self.assertEqual(Federation(LocalAPI(self.registry,None,origin='https://stage.example.test')).config,{})
             self.assertEqual(Federation(LocalAPI(self.registry,None)).config,{})
+            path.write_text(json.dumps({'providers':{'steam':{'env':{'STEAM_API_KEY':'b'*32}}}}))
+            self.assertEqual(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).steam_key,'b'*32)
+            path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':{}}}}))
+            with patch.dict(os.environ,{'STEAM_API_KEY':'c'*32}):
+                self.assertEqual(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).steam_key,'c'*32)
             path.write_text('{invalid json')
             self.assertEqual(set(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config),{'steam'})
         self.assertTrue(any('incomplete developer provider configuration: discord' in line for line in messages.output))
@@ -269,8 +327,8 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RegistryError) as exc:
                 await local.complete(request,provider,pairs)
             self.assertEqual(exc.exception.status,401)
-            verified = AsyncMock(return_value='unlinked-identity')
-            with patch.object(local,'verified_subject',verified):
+            verified = AsyncMock(return_value=VerifiedIdentity('unlinked-identity'))
+            with patch.object(local,'verified_identity',verified):
                 original = SimpleNamespace(host=request.host,headers=request.headers,cookies={FLOW_COOKIE:browser})
                 with self.assertRaises(RegistryError) as exc:
                     await local.complete(original,provider,pairs)
@@ -284,86 +342,88 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         # return URI. Rejection from the provider cannot grant an identity.
         local.request_http = AsyncMock(return_value=(400,b'{}'))
         with self.assertRaises(RegistryError):
-            await local.verified_subject('apple','code','nonce')
+            await local.verified_identity('apple','code','nonce')
         self.assertEqual(local.request_http.await_args.kwargs['data']['redirect_uri'],RELAY_ORIGIN+'apple')
 
     async def test_login_me_logout_and_reopen(self):
-        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,401)
+        self.assertEqual((await self.client.get('/api/me.php')).status,404)
+        self.assertEqual((await self.client.post('/api/login.php',json={})).status,404)
         csrf=await self.login()
-        me=await self.client.get('/api/me.php')
+        me=await self.client.get('/api/v1/accounts/me')
         self.assertEqual(me.headers['Cache-Control'],'no-store')
         self.assertEqual((await me.json())['csrf_token'],csrf)
         old=self.client.session.cookie_jar.filter_cookies(self.client.make_url('/'))[COOKIE].value
         reopened=await self.open_client()
         reopened.session.cookie_jar.update_cookies({COOKIE:old},response_url=reopened.make_url('/'))
-        self.assertEqual((await reopened.get('/api/me.php')).status,200)
-        self.assertEqual((await self.client.get('/api/logout.php')).status,200)
-        self.assertEqual((await self.client.get('/api/me.php')).status,200)
-        self.assertEqual((await self.client.post('/api/logout.php')).status,403)
-        response=await self.client.post('/api/logout.php',data={'csrf':csrf},allow_redirects=False)
-        self.assertEqual(response.status,303)
-        self.assertEqual((await reopened.get('/api/me.php')).status,401)
-        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+        self.assertEqual((await reopened.get('/api/v1/accounts/me')).status,200)
+        self.assertEqual((await self.client.get('/api/v1/auth/logout')).status,404)
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,200)
+        self.assertEqual((await self.client.post('/api/v1/auth/logout',json={})).status,403)
+        response=await self.client.post('/api/v1/auth/logout',json={},headers={'X-CSRF-Token':csrf})
+        self.assertEqual(response.status,200)
+        self.assertEqual((await reopened.get('/api/v1/accounts/me')).status,401)
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,401)
 
     async def test_shared_session_snapshot_switch_and_grant_refresh(self):
         csrf = await self.login()
-        admin = await (await self.client.get('/api/me.php')).json()
+        admin = await (await self.client.get('/api/v1/accounts/me')).json()
         member_id = await self.create_user(csrf)
         member = await self.open_client()
         await self.login(member, 'person@example.test', 'local user password')
-        first = await (await member.get('/api/me.php')).json()
+        first = await (await member.get('/api/v1/accounts/me')).json()
         self.assertNotEqual(first['cinterforge_id'], admin['cinterforge_id'])
         self.assertEqual(first['owned_skus'], [])
         for action, expected in [('grant', ['code','publisher']), ('revoke', [])]:
             response = await self.client.post('/api/v1/admin/licenses', headers={'X-CSRF-Token':csrf},
                 json={'action':action,'id':member_id,'sku':'developer','reason':'Account integration test'})
             self.assertEqual(response.status, 200, await response.text())
-            current = await (await member.get('/api/me.php')).json()
-            canonical = await (await member.get('/api/v1/accounts/me')).json()
-            self.assertEqual({key:current[key] for key in canonical}, canonical)
+            current = await (await member.get('/api/v1/accounts/me')).json()
+            self.assertIn('csrf_token',current)
+            self.assertIn('permissions',current)
             self.assertEqual(current['entitlements'], expected)
             self.assertEqual(current['cinterforge_id'], first['cinterforge_id'])
         await self.login(member)
-        switched = await (await member.get('/api/me.php')).json()
+        switched = await (await member.get('/api/v1/accounts/me')).json()
         self.assertEqual(switched['cinterforge_id'], admin['cinterforge_id'])
-        response = await member.post('/api/logout.php', json={}, headers={'X-CSRF-Token':switched['csrf_token']})
+        response = await member.post('/api/v1/auth/logout', json={}, headers={'X-CSRF-Token':switched['csrf_token']})
         self.assertEqual(response.status, 200)
-        self.assertEqual((await member.get('/api/me.php')).status, 401)
+        self.assertEqual((await member.get('/api/v1/accounts/me')).status, 401)
 
     async def test_user_creation_and_session_revocation(self):
         csrf=await self.login()
         identifier=await self.create_user(csrf)
         member=await self.open_client()
         member_csrf=await self.login(member,'person@example.test','local user password')
-        await self.call('manage_users',{'action':'read'},client=member,status=403)
-        await self.call('admin',{'action':'create','name':'Not allowed'},client=member,csrf=member_csrf,status=403)
-        result=await self.call('manage_users',{'action':'read','id':identifier})
+        await self.call('/api/v1/admin/users',{'action':'read'},client=member,status=403)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'Not allowed'},client=member,csrf=member_csrf,status=403)
+        result=await self.call('/api/v1/admin/users',{'action':'read','id':identifier})
         self.assertEqual(result['data']['email'],'person@example.test')
         self.assertNotIn('password_hash',result['data'])
-        await self.call('manage_users',{'action':'update','id':identifier,'role':'manager'},csrf=csrf)
-        self.assertEqual((await member.get('/api/me.php')).status,401)
+        await self.call('/api/v1/admin/users',{'action':'update','id':identifier,'role':'manager'},csrf=csrf)
+        self.assertEqual((await member.get('/api/v1/accounts/me')).status,401)
         member_csrf=await self.login(member,'person@example.test','local user password')
-        await self.call('admin',{'action':'create','name':'Manager card'},client=member,csrf=member_csrf)
-        await self.call('manage_users',{'action':'update','id':identifier,'is_active':0},csrf=csrf)
-        self.assertEqual((await member.get('/api/me.php')).status,401)
-        self.assertEqual((await member.post('/api/login.php',json={'email':'person@example.test','password':'local user password'})).status,401)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'Manager card'},client=member,csrf=member_csrf)
+        await self.call('/api/v1/admin/users',{'action':'update','id':identifier,'is_active':0},csrf=csrf)
+        self.assertEqual((await member.get('/api/v1/accounts/me')).status,401)
+        self.assertEqual((await member.post('/api/v1/auth/login',json={'email':'person@example.test','password':'local user password'})).status,401)
 
     async def test_user_password_validation_and_optional_password_update(self):
         csrf = await self.login()
         body = {'action':'create','email':'new@example.test','password':'123456',
                 'role':'member','is_active':1}
-        rejected = await self.call('manage_users',body,csrf=csrf,status=400)
+        rejected = await self.call('/api/v1/admin/users',body,csrf=csrf,status=400)
         self.assertEqual(rejected['error'],'Password must contain 12–1024 characters')
-        users = await self.call('manage_users',{'action':'read'})
+        users = await self.call('/api/v1/admin/users',{'action':'read'})
         self.assertEqual(len(users['data']),1)
         body['password'] = 'a long password'
-        created = await self.call('manage_users',body,csrf=csrf)
+        created = await self.call('/api/v1/admin/users',body,csrf=csrf)
         self.assertEqual(len(created['cinterforge_id']),6)
-        await self.call('manage_users',{'action':'update','id':created['id'],
+        await self.call('/api/v1/admin/users',{'action':'update','id':created['id'],
             'email':'changed@example.test','role':'member','is_active':1},csrf=csrf)
         member = await self.open_client()
         await self.login(member,'changed@example.test','a long password')
-        conflict = await self.call('manage_users',{**body,'email':'changed@example.test'},
+        conflict = await self.call('/api/v1/admin/users',{**body,'email':'changed@example.test'},
                                    csrf=csrf,status=409)
         self.assertIn('error',conflict)
 
@@ -379,23 +439,24 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(admin['registered'])
         self.assertEqual(admin['connected_providers'],[])
         self.assertEqual(admin['entitlements'],[])
-        self.assertEqual((await (await self.client.get('/api/me.php')).json())['cinterforge_id'],admin['cinterforge_id'])
+        self.assertEqual((await (await self.client.get('/api/v1/accounts/me')).json())['cinterforge_id'],admin['cinterforge_id'])
         # The browser route reads the very same account model, not a duplicate authority.
-        self.assertEqual(Accounts(self.database).snapshot(admin['cinterforge_id']),admin)
+        canonical = Accounts(self.database).snapshot(admin['cinterforge_id'])
+        self.assertEqual({key:admin[key] for key in canonical},canonical)
         identifier=await self.create_user(csrf)
         member=await self.open_client()
         await self.login(member,'person@example.test','local user password')
         profile=await (await member.get('/api/v1/accounts/me')).json()
         code=profile['cinterforge_id']
         self.assertNotEqual(code,admin['cinterforge_id'])
-        self.assertEqual((await self.call('manage_users',{'action':'read','id':identifier}))['data']['cinterforge_id'],code)
+        self.assertEqual((await self.call('/api/v1/admin/users',{'action':'read','id':identifier}))['data']['cinterforge_id'],code)
         self.assertEqual((await (await member.get('/api/v1/accounts/me?account_id='+admin['cinterforge_id'])).json())['cinterforge_id'],code)
         token=(await self.issue_token(csrf,'cards:read'))['token']
         self.assertEqual((await member.get('/api/v1/accounts/me',headers={'Authorization':'Bearer '+token})).status,401)
         self.assertEqual((await member.post('/api/v1/accounts/link',json={'provider':'google','subject':'fake'})).status,404)
         with self.registry.transaction() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM credentials').fetchone()[0],0)
-        await self.call('manage_users',{'action':'update','id':identifier,'email':'renamed@example.test'},csrf=csrf)
+        await self.call('/api/v1/admin/users',{'action':'update','id':identifier,'email':'renamed@example.test'},csrf=csrf)
         self.assertEqual((await member.get('/api/v1/accounts/me')).status,401)
         await self.login(member,'renamed@example.test','local user password')
         self.assertEqual((await (await member.get('/api/v1/accounts/me')).json())['cinterforge_id'],code)
@@ -403,7 +464,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         reopened=await self.open_client()
         await self.login(reopened,'renamed@example.test','local user password')
         self.assertEqual((await (await reopened.get('/api/v1/accounts/me')).json())['cinterforge_id'],code)
-        await self.call('manage_users',{'action':'delete','id':identifier},csrf=csrf)
+        await self.call('/api/v1/admin/users',{'action':'delete','id':identifier},csrf=csrf)
         self.assertEqual((await reopened.get('/api/v1/accounts/me')).status,401)
         with self.registry.transaction() as db:
             self.assertIsNone(db.execute('SELECT user_id FROM ucreg_account_links WHERE account_id=?',(code,)).fetchone()[0])
@@ -439,7 +500,7 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result['history']), 2)
         audit = next(g for g in result['history'] if g['sku']=='developer')
         self.assertIsNotNone(audit['revoked_at'])
-        admin_id = (await (await self.client.get('/api/me.php')).json())['cinterforge_id']
+        admin_id = (await (await self.client.get('/api/v1/accounts/me')).json())['cinterforge_id']
         self.assertEqual(audit['granted_by'], admin_id)
         self.assertEqual(audit['revoked_by'], admin_id)
         self.assertEqual(audit['revoke_reason'], 'Beta test')
@@ -475,30 +536,30 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_csrf_and_admin_safety(self):
         csrf=await self.login()
-        await self.call('manage_users',{'action':'create','email':'x@example.test','password':'password long enough','role':'member'},status=403)
-        await self.call('manage_users',{'action':'create','email':'x@example.test','password':'password long enough','role':'root'},csrf=csrf,status=400)
-        await self.call('manage_users',{'action':'delete','id':1},csrf=csrf,status=409)
-        await self.call('manage_users',{'action':'update','id':1,'is_active':0},csrf=csrf,status=409)
-        await self.call('admin',{'action':'create','name':'Card'},csrf='wrong',status=403)
-        self.assertEqual((await self.client.post('/api/login.php',json={'email':'admin@example.test','password':'wrong password'},headers={'Origin':'https://other.example'})).status,403)
+        await self.call('/api/v1/admin/users',{'action':'create','email':'x@example.test','password':'password long enough','role':'member'},status=403)
+        await self.call('/api/v1/admin/users',{'action':'create','email':'x@example.test','password':'password long enough','role':'root'},csrf=csrf,status=400)
+        await self.call('/api/v1/admin/users',{'action':'delete','id':1},csrf=csrf,status=409)
+        await self.call('/api/v1/admin/users',{'action':'update','id':1,'is_active':0},csrf=csrf,status=409)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'Card'},csrf='wrong',status=403)
+        self.assertEqual((await self.client.post('/api/v1/auth/login',json={'email':'admin@example.test','password':'wrong password'},headers={'Origin':'https://other.example'})).status,403)
         self.assertEqual((await self.client.get('/',headers={'Host':'other.example'})).status,403)
 
     async def test_cards_crud_and_public_search(self):
         csrf=await self.login()
-        result=await self.call('add_card',{'name':'Gold Coin','description':'Lobby','image_url':'/image.png'},csrf=csrf)
+        result=await self.call('/api/v1/registry/cards',{'action':'create','name':'Gold Coin','description':'Lobby','image_url':'/image.png'},csrf=csrf)
         identifier=result['id']
-        await self.call('add_card',{'name':'gold coin'},csrf=csrf,status=409)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'gold coin'},csrf=csrf,status=409)
         public=await self.open_client()
-        response=await public.get('/api/search.php?q=Lobby')
+        response=await public.get('/api/v1/registry/search?q=Lobby')
         self.assertEqual((await response.json())[0]['id'],identifier)
-        self.assertEqual((await public.get('/api/check_card.php?name=Gold%20Coin')).status,401)
-        check=await self.client.get('/api/check_card.php?name=Gold%20Coin')
+        self.assertEqual((await public.get('/api/v1/registry/cards/check?name=Gold%20Coin')).status,401)
+        check=await self.client.get('/api/v1/registry/cards/check?name=Gold%20Coin')
         self.assertEqual(await check.json(),{'exists':True,'id':identifier})
-        await self.call('admin',{'action':'update','id':identifier,'description':'New description'},csrf=csrf)
-        self.assertEqual((await self.call('admin',{'action':'read','id':identifier}))['data']['description'],'New description')
-        self.assertEqual((await self.client.get('/api/admin_stats.php')).status,200)
-        await self.call('admin',{'action':'delete','id':identifier},csrf=csrf)
-        self.assertEqual(await (await public.get('/api/search.php')).json(),[])
+        await self.call('/api/v1/registry/cards',{'action':'update','id':identifier,'description':'New description'},csrf=csrf)
+        self.assertEqual((await self.call('/api/v1/registry/cards',{'action':'read','id':identifier}))['data']['description'],'New description')
+        self.assertEqual((await self.client.get('/api/v1/admin/stats')).status,200)
+        await self.call('/api/v1/registry/cards',{'action':'delete','id':identifier},csrf=csrf)
+        self.assertEqual(await (await public.get('/api/v1/registry/search')).json(),[])
 
     async def test_hashed_scoped_tokens(self):
         csrf=await self.login()
@@ -507,55 +568,55 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(token),64)
         with self.registry.transaction() as db:
             self.assertEqual(db.execute('SELECT token_hash FROM api_tokens').fetchone()[0],hashlib.sha256(token.encode()).hexdigest())
-        listing=await self.call('manage_tokens',{'action':'read','id':issued['id']})
+        listing=await self.call('/api/v1/admin/tokens',{'action':'read','id':issued['id']})
         self.assertNotIn('token',listing['data'])
         self.assertNotIn('token_hash',listing['data'])
-        await self.call('admin',{'action':'read'},token=token)
-        await self.call('admin',{'action':'create','name':'No'},token=token,status=403)
-        await self.call('manage_users',{'action':'read'},token=token,status=403)
-        await self.call('manage_tokens',{'action':'update','id':issued['id'],'scope':'cards:write'},csrf=csrf)
-        await self.call('add_card',{'name':'Token card'},token=token)
-        await self.call('admin',{'action':'read'},token=token,status=403)
-        await self.call('manage_tokens',{'action':'delete','id':issued['id']},csrf=csrf)
-        await self.call('add_card',{'name':'Revoked'},token=token,status=401)
+        await self.call('/api/v1/registry/cards',{'action':'read'},token=token)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'No'},token=token,status=403)
+        await self.call('/api/v1/admin/users',{'action':'read'},token=token,status=403)
+        await self.call('/api/v1/admin/tokens',{'action':'update','id':issued['id'],'scope':'cards:write'},csrf=csrf)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'Token card'},token=token)
+        await self.call('/api/v1/registry/cards',{'action':'read'},token=token,status=403)
+        await self.call('/api/v1/admin/tokens',{'action':'delete','id':issued['id']},csrf=csrf)
+        await self.call('/api/v1/registry/cards',{'action':'create','name':'Revoked'},token=token,status=401)
         with self.registry.transaction() as db:
             self.assertGreaterEqual(db.execute('SELECT COUNT(*) FROM token_logs').fetchone()[0],2)
         expired=await self.issue_token(csrf,'cards:read',expires_at='2001-01-01')
-        await self.call('admin',{'action':'read'},token=expired['token'],status=401)
-        await self.call('manage_tokens',{'action':'create','name':'Invalid','scope':'root'},csrf=csrf,status=400)
+        await self.call('/api/v1/registry/cards',{'action':'read'},token=expired['token'],status=401)
+        await self.call('/api/v1/admin/tokens',{'action':'create','name':'Invalid','scope':'root'},csrf=csrf,status=400)
 
     async def test_assets_and_scope_boundaries(self):
         csrf=await self.login()
         token=(await self.issue_token(csrf,'assets:read,assets:write'))['token']
         item={'uci':'ABC123','name':'Card Asset','type':'CARD','user_id':'ABC123','pub_id':'ABC123','json_blob':{'title':'Test'}}
-        await self.call('assets',{'action':'create',**item},csrf=csrf,status=401)
-        identifier=(await self.call('assets',{'action':'create',**item},token=token))['id']
-        result=await self.call('assets',{'action':'get','id':identifier},token=token)
+        await self.call('/api/v1/registry/assets',{'action':'create',**item},csrf=csrf,status=401)
+        identifier=(await self.call('/api/v1/registry/assets',{'action':'create',**item},token=token))['id']
+        result=await self.call('/api/v1/registry/assets',{'action':'get','id':identifier},token=token)
         self.assertEqual(json.loads(result['data']['json_blob']),item['json_blob'])
-        result=await self.call('assets',{'action':'batch_create','assets':[item,{**item,'uci':'ABC124'},{}]},token=token)
+        result=await self.call('/api/v1/registry/assets',{'action':'batch_create','assets':[item,{**item,'uci':'ABC124'},{}]},token=token)
         self.assertEqual((result['created'],result['skipped'],len(result['errors'])),(1,1,1))
-        result=await self.call('assets',{'action':'search','pub_id':'ABC123','limit':10},token=token)
+        result=await self.call('/api/v1/registry/assets',{'action':'search','pub_id':'ABC123','limit':10},token=token)
         self.assertEqual(len(result['data']),2)
-        await self.call('assets',{'action':'update','id':identifier,'name':'Renamed'},token=token)
-        self.assertEqual((await self.call('assets',{'action':'get','id':identifier},token=token))['data']['name'],'Renamed')
-        await self.call('assets',{'action':'delete','id':identifier},token=token)
-        await self.call('assets',{'action':'read','limit':-1},token=token,status=400)
+        await self.call('/api/v1/registry/assets',{'action':'update','id':identifier,'name':'Renamed'},token=token)
+        self.assertEqual((await self.call('/api/v1/registry/assets',{'action':'get','id':identifier},token=token))['data']['name'],'Renamed')
+        await self.call('/api/v1/registry/assets',{'action':'delete','id':identifier},token=token)
+        await self.call('/api/v1/registry/assets',{'action':'read','limit':-1},token=token,status=400)
 
     async def test_bulk_csv_and_duplicate_handling(self):
         csrf=await self.login()
         form=FormData()
         form.add_field('csv',b'name,description,image_url\nCoin,One,\nCoin,Two,\n,Missing,\n',filename='cards.csv')
-        response=await self.client.post('/api/bulk_upload.php',data=form,headers={'X-CSRF-Token':csrf})
+        response=await self.client.post('/api/v1/registry/bulk',data=form,headers={'X-CSRF-Token':csrf})
         self.assertEqual(response.status,200,await response.text())
         self.assertEqual(await response.json(),{'success':True,'created':1,'skipped':2,'errors':[]})
         token=(await self.issue_token(csrf,'assets:read,assets:write'))['token']
         form=FormData()
         form.add_field('type','assets')
         form.add_field('csv',b'uci,name,type,user_id,pub_id,json_blob\nABC123,Asset,CARD,ABC123,ABC123,e30=\n',filename='assets.csv')
-        response=await self.client.post('/api/bulk_upload.php',data=form,headers={'Authorization':'Bearer '+token})
+        response=await self.client.post('/api/v1/registry/bulk',data=form,headers={'Authorization':'Bearer '+token})
         self.assertEqual(response.status,200,await response.text())
         self.assertEqual((await response.json())['created'],1)
-        result=await self.call('assets',{'action':'read'},token=token)
+        result=await self.call('/api/v1/registry/assets',{'action':'read'},token=token)
         self.assertEqual(result['data'][0]['json_blob'],'{}')
 
     async def test_static_range_and_private_files(self):
@@ -574,10 +635,10 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         csrf=await self.login()
         with self.registry.transaction() as db:
             db.execute('UPDATE sessions SET expires=0')
-        self.assertEqual((await self.client.get('/api/me.php')).status,401)
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,401)
         for _ in range(9):
-            self.assertEqual((await self.client.post('/api/login.php',json={})).status,400)
-        self.assertEqual((await self.client.post('/api/login.php',json={})).status,429)
+            self.assertEqual((await self.client.post('/api/v1/auth/login',json={})).status,400)
+        self.assertEqual((await self.client.post('/api/v1/auth/login',json={})).status,429)
 
 
 class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
@@ -607,14 +668,14 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         return await self.client.request(method,path,headers=h,json=body,allow_redirects=False)
 
     async def login(self,email='admin@example.test',password='local admin password'):
-        response=await self.request('POST','/api/login.php',{'email':email,'password':password},cookie='')
+        response=await self.request('POST','/api/v1/auth/login',{'email':email,'password':password},cookie='')
         self.assertEqual(response.status,200,await response.text())
         self.assertTrue(response.cookies[COOKIE]['secure']); self.assertTrue(response.cookies[COOKIE]['httponly'])
         self.assertEqual(response.cookies[COOKIE]['samesite'],'Lax')
         self.assertEqual(response.headers['Cache-Control'],'no-store')
         self.session_cookie=COOKIE+'='+response.cookies[COOKIE].value
         self.csrf=(await response.json())['csrf_token']
-        return await (await self.request('GET','/api/me.php')).json()
+        return await (await self.request('GET','/api/v1/accounts/me')).json()
 
     async def start(self,mode,provider='google',password='local admin password'):
         from urllib.parse import urlsplit,parse_qs
@@ -634,19 +695,21 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         flow=FLOW_COOKIE+'='+response.cookies[FLOW_COOKIE].value
         if provider=='steam': state=parse_qs(urlsplit(query['openid.return_to'][0]).query)['state'][0]
         else: state=query['state'][0]
+        if mode == 'link' and provider in ('microsoft','google'):
+            self.assertEqual(query.get('prompt'), ['select_account'])
         return state,flow,query
 
     async def test_secure_origin_and_password_change(self):
         from cf.hosted.federation import PROVIDERS
-        self.assertEqual((await self.client.get('/api/me.php')).status,403)
-        self.assertEqual((await self.request('POST','/api/login.php',{'email':'admin@example.test','password':'local admin password'},origin=False)).status,403)
+        self.assertEqual((await self.client.get('/api/v1/accounts/me')).status,403)
+        self.assertEqual((await self.request('POST','/api/v1/auth/login',{'email':'admin@example.test','password':'local admin password'},origin=False)).status,403)
         response=await self.request('GET','/api/v1/auth/providers')
         self.assertEqual(set((await response.json())['providers']),set(PROVIDERS))
         me=await self.login(); old=self.session_cookie
         self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'wrong','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,401)
         self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'})).status,403)
         self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,200)
-        self.assertEqual((await self.request('GET','/api/me.php',cookie=old)).status,401)
+        self.assertEqual((await self.request('GET','/api/v1/accounts/me',cookie=old)).status,401)
         self.assertEqual((await self.login(password='new secure password'))['cinterforge_id'],me['cinterforge_id'])
 
     async def test_cloudflare_access_verified_issuer_subject(self):
@@ -659,7 +722,7 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         public['kid'] = 'fixture-key'
         issuer = 'https://fixture-team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/fixture-client'
         claims = {'iss':issuer,'aud':'fixture-client','sub':'stable-user','nonce':'fixture-nonce',
-                  'iat':int(time.time()),'exp':int(time.time())+300}
+                  'iat':int(time.time()),'exp':int(time.time())+300,'email':'access@example.test'}
         async def provider_http(method,url,*,data=None,headers=None):
             if method == 'POST':
                 self.assertEqual(url,issuer+'/token')
@@ -671,11 +734,13 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         federation = FederationCore(self.registry.apply,'https://stage.example.test',settings,provider_http)
         self.assertIn('cloudflare',federation.config)
         self.assertNotIn('interserver',federation.config)
-        self.assertEqual(await federation.verified_subject('cloudflare','proof','fixture-nonce'),hashlib.sha256((issuer+'\0stable-user').encode()).hexdigest())
+        verified = await federation.verified_identity('cloudflare','proof','fixture-nonce')
+        self.assertEqual(verified.subject,hashlib.sha256((issuer+'\0stable-user').encode()).hexdigest())
+        self.assertEqual(verified.email,'access@example.test')
         for claim,bad in [('iss','https://wrong.example.test'),('aud','wrong-client'),('nonce','wrong-nonce')]:
             before=claims[claim]; claims[claim]=bad
             with self.assertRaises(RegistryError) as error:
-                await federation.verified_subject('cloudflare','proof','fixture-nonce')
+                await federation.verified_identity('cloudflare','proof','fixture-nonce')
             self.assertEqual(error.exception.status,401)
             claims[claim]=before
         self.assertIn('cloudflare',FederationCore(self.registry.apply,'http://localhost:20380',settings,provider_http).config)
@@ -684,52 +749,109 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         from cf.hosted.federation import Federation
         from unittest.mock import AsyncMock
         me=await self.login()
-        # Linking must use current password AND valid CSRF; anonymous login
-        # cannot replace an already authenticated account.
+        # Recent sign-in suffices, but an explicit wrong password is rejected;
+        # CSRF and account/session binding remain mandatory.
+        self.assertFalse((await (await self.request('GET','/api/v1/auth/providers')).json())['link_confirmation_required'])
+        body={'provider':'google','mode':'link'}
+        headers={'X-CSRF-Token':self.csrf}
+        self.assertEqual((await self.request('POST','/api/v1/auth/start',body,**headers)).status,200)
+        with self.registry.transaction() as db:
+            db.execute('UPDATE sessions SET federation_confirmed_at=0')
+        self.assertTrue((await (await self.request('GET','/api/v1/auth/providers')).json())['link_confirmation_required'])
+        self.assertEqual((await self.request('POST','/api/v1/auth/start',body,**headers)).status,428)
+        self.assertEqual((await self.request('POST','/api/v1/auth/start',{**body,'current_password':'wrong'},**headers)).status,401)
+        self.assertEqual((await self.request('POST','/api/v1/auth/start',{**body,'current_password':'local admin password'},**headers)).status,200)
+        self.assertFalse((await (await self.request('GET','/api/v1/auth/providers')).json())['link_confirmation_required'])
+        self.assertEqual((await self.request('POST','/api/v1/auth/start',{'provider':'microsoft','mode':'link'},**headers)).status,200)
+        # Anonymous login cannot replace an already authenticated account.
         for body,csrf,expected in [({'provider':'google','mode':'link','current_password':'wrong'},self.csrf,401),
              ({'provider':'google','mode':'link','current_password':'local admin password'},'',403),
              ({'provider':'google','mode':'login'},self.csrf,409)]:
             self.assertEqual((await self.request('POST','/api/v1/auth/start',body,**{'X-CSRF-Token':csrf})).status,expected)
+        _,_,microsoft=await self.start('link',provider='microsoft')
+        self.assertEqual(microsoft['prompt'],['select_account'])
+        self.assertEqual(microsoft['redirect_uri'],[self.origin+'/api/v1/auth/callback/microsoft'])
+        self.assertIn('https://graph.microsoft.com/User.Read',microsoft['scope'][0].split())
+        # Exercise the actual Microsoft UserInfo exchange, substituting only
+        # provider HTTP. A sign-in name must not hide a returned display name.
+        from cf.hosted.federation import FederationCore
+        async def microsoft_http(method,url,*,data=None,headers=None):
+            if method == 'POST':
+                self.assertEqual(url,'https://login.microsoftonline.com/common/oauth2/v2.0/token')
+                return 200,b'{"access_token":"fixture-access"}'
+            self.assertEqual(url,'https://graph.microsoft.com/oidc/userinfo')
+            self.assertEqual(headers,{'Authorization':'Bearer fixture-access'})
+            return 200,json.dumps({'sub':'ms-subject','name':'Fixture Person',
+                'preferred_username':'sign-in@example.test','email':'sign-in@example.test'}).encode()
+        core=FederationCore(self.registry.apply,self.origin,dict(os.environ),microsoft_http)
+        self.assertEqual(await core.verified_identity('microsoft','fixture-code','fixture-verifier'),
+                         VerifiedIdentity('ms-subject','Fixture Person','sign-in@example.test'))
+        # Missing OIDC names must trigger Graph automatically while retaining
+        # the already verified OIDC subject, not Graph's unrelated object ID.
+        async def microsoft_missing_name_http(method,url,*,data=None,headers=None):
+            if method == 'POST':
+                return 200,b'{"access_token":"fixture-access"}'
+            self.assertEqual(headers,{'Authorization':'Bearer fixture-access'})
+            if url == 'https://graph.microsoft.com/oidc/userinfo':
+                return 200,b'{"sub":"ms-subject","name":"sign-in@example.test","email":"sign-in@example.test"}'
+            self.assertEqual(url,'https://graph.microsoft.com/v1.0/me?$select=displayName,givenName,surname')
+            return 200,b'{"id":"different-object-id","displayName":"Graph Persona"}'
+        core.request_http = microsoft_missing_name_http
+        self.assertEqual(await core.verified_identity('microsoft','fixture-code','fixture-verifier'),
+                         VerifiedIdentity('ms-subject','Graph Persona','sign-in@example.test'))
+        from cf.hosted.federation import profile_identity
+        self.assertEqual(profile_identity('microsoft','ms-subject',{'given_name':'Fixture','family_name':'Person','preferred_username':'sign-in@example.test'}).name,'Fixture Person')
+        self.assertEqual(profile_identity('microsoft','ms-subject',{'preferred_username':'sign-in@example.test'}).name,'')
         state,flow,query=await self.start('link')
         self.assertEqual(query['code_challenge_method'],['S256'])
         callback='/api/v1/auth/callback/google?code=provider-proof&state='+state
         cookie=self.session_cookie+'; '+flow
-        with patch.object(Federation,'verified_subject',new_callable=AsyncMock,return_value='verified-user') as verify:
+        with patch.object(Federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('verified-user','Verified Person','person@example.test')) as verify:
             self.assertEqual((await self.request('GET',callback,cookie=self.session_cookie,origin=False)).status,401)
             self.assertEqual((await self.request('GET',callback.replace('/google?','/discord?'),cookie=cookie,origin=False)).status,401)
             self.assertEqual((await self.request('GET',callback,cookie=cookie,origin=False,**{'Sec-Fetch-Site':'cross-site'})).status,303)
             self.assertEqual((await self.request('GET',callback,cookie=cookie,origin=False)).status,401)
             self.assertEqual(verify.await_count,1)
-            self.assertEqual((await (await self.request('GET','/api/me.php')).json())['connected_providers'],['google'])
+            linked = await (await self.request('GET','/api/v1/accounts/me')).json()
+            self.assertEqual(linked['connected_providers'],['google'])
+            self.assertEqual(linked['connected_identities'][0]['name'],'Verified Person')
+            self.assertEqual(linked['connected_identities'][0]['email'],'person@example.test')
+            # Missing optional claims on reauthorization do not erase a known name.
+            verify.return_value=VerifiedIdentity('verified-user')
+            state,flow,_=await self.start('link')
+            cb='/api/v1/auth/callback/google?code=proof&state='+state
+            self.assertEqual((await self.request('GET',cb,cookie=self.session_cookie+'; '+flow,origin=False)).status,303)
+            refreshed=await (await self.request('GET','/api/v1/accounts/me')).json()
+            self.assertEqual(refreshed['connected_identities'],linked['connected_identities'])
             # Create a different account and attempt to attach the same subject.
-            new=await self.request('POST','/api/manage_users.php',{'action':'create','email':'second@example.test','password':'second user password','role':'member','is_active':1},**{'X-CSRF-Token':self.csrf})
+            new=await self.request('POST','/api/v1/admin/users',{'action':'create','email':'second@example.test','password':'second user password','role':'member','is_active':1},**{'X-CSRF-Token':self.csrf})
             self.assertEqual(new.status,200,await new.text())
             second=await self.login('second@example.test','second user password')
             state,flow,_=await self.start('link',password='second user password')
             cb='/api/v1/auth/callback/google?code=proof&state='+state
             self.assertEqual((await self.request('GET',cb,cookie=self.session_cookie+'; '+flow,origin=False)).status,409)
             # Logout, then use linked identity from the other client session.
-            self.assertEqual((await self.request('POST','/api/logout.php',{},**{'X-CSRF-Token':self.csrf})).status,200)
+            self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':self.csrf})).status,200)
             self.session_cookie='';self.csrf=''
             state,flow,_=await self.start('login')
             cb='/api/v1/auth/callback/google?code=proof&state='+state
             result=await self.request('GET',cb,cookie=flow,origin=False)
             self.assertEqual(result.status,303,await result.text())
             self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
-            linked=await (await self.request('GET','/api/me.php')).json()
+            linked=await (await self.request('GET','/api/v1/accounts/me')).json()
             self.assertEqual(linked['cinterforge_id'],me['cinterforge_id'])
             self.assertNotEqual(linked['cinterforge_id'],second['cinterforge_id'])
 
     async def test_admin_recovery_preserves_ownership_and_revokes_access(self):
         await self.login(); admin_cookie=self.session_cookie; admin_csrf=self.csrf
-        result=await self.request('POST','/api/manage_users.php',{'action':'create','email':'recover@example.test','password':'original password','role':'member','is_active':1},**{'X-CSRF-Token':admin_csrf})
+        result=await self.request('POST','/api/v1/admin/users',{'action':'create','email':'recover@example.test','password':'original password','role':'member','is_active':1},**{'X-CSRF-Token':admin_csrf})
         self.assertEqual(result.status,200,await result.text())
         member=await self.login('recover@example.test','original password')
         member_cookie=self.session_cookie; member_csrf=self.csrf
         with self.registry.transaction() as db:
             uid=db.execute('SELECT id FROM users WHERE email=?',('recover@example.test',)).fetchone()[0]
             account=member['cinterforge_id']
-            db.execute('INSERT INTO linked_identities VALUES (?,?,?)',('google','recovery-fixture',account))
+            db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',('google','recovery-fixture',account))
         grant=await self.request('POST','/api/v1/admin/licenses',{'action':'grant','id':uid,'sku':'code','reason':'fixture'},cookie=admin_cookie,**{'X-CSRF-Token':admin_csrf})
         self.assertEqual(grant.status,200,await grant.text())
         data={'id':uid,'reason':'verified claimant','current_password':'local admin password','new_password':'recovered password'}
@@ -737,7 +859,7 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         result=await self.request('POST','/api/v1/admin/recovery',data,cookie=admin_cookie,**{'X-CSRF-Token':admin_csrf})
         self.assertEqual(result.status,200,await result.text())
         self.assertEqual((await result.json())['identities_revoked'],1)
-        self.assertEqual((await self.request('GET','/api/me.php',cookie=member_cookie)).status,401)
+        self.assertEqual((await self.request('GET','/api/v1/accounts/me',cookie=member_cookie)).status,401)
         recovered=await self.login('recover@example.test','recovered password')
         self.assertEqual(recovered['cinterforge_id'],account)
         self.assertIn('code',recovered['entitlements'])
@@ -749,7 +871,7 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         from cf.hosted.federation import Federation
         from unittest.mock import AsyncMock
         state,flow,_=await self.start('login')
-        with patch.object(Federation,'verified_subject',new_callable=AsyncMock,return_value='unlinked'):
+        with patch.object(Federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('unlinked')):
             result=await self.request('GET','/api/v1/auth/callback/google?code=proof&state='+state,cookie=flow,origin=False)
             self.assertEqual(result.status,403)
         with self.registry.transaction() as db:
@@ -894,7 +1016,7 @@ class UCRegStorageTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 db.executescript(SCHEMA)
                 db.execute('INSERT INTO users(id,email,password_hash,role) VALUES (7,?,?,?)',('admin@example.test',password,'admin'))
-                db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(digest(cookie),7,0,csrf,int(time.time())+3600))
+                db.execute('INSERT INTO sessions(digest,user_id,session_version,csrf,expires) VALUES (?,?,?,?,?)',(digest(cookie),7,0,csrf,int(time.time())+3600))
                 db.execute('INSERT INTO cards(name) VALUES (?)',('Existing card',))
                 db.execute('INSERT INTO assets(uci,name,type,user_id,pub_id) VALUES (?,?,?,?,?)',('old','Legacy','CARD','OLDUSR','OLDPUB'))
                 db.execute('INSERT INTO api_tokens(token_hash,name,type,scope) VALUES (?,?,?,?)',(digest('a'*64),'Existing token','user','cards:read'))
@@ -1090,9 +1212,9 @@ class UCRegBuiltSiteTests(unittest.IsolatedAsyncioTestCase):
                     response = await client.get(route)
                     self.assertEqual(response.status,200,route)
                     self.assertTrue(await response.read(),route)
-                response = await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
+                response = await client.post('/api/v1/auth/login',json={'email':'admin@example.test','password':'local admin password'})
                 self.assertEqual(response.status,200)
-                self.assertEqual((await client.get('/api/me.php')).status,200)
+                self.assertEqual((await client.get('/api/v1/accounts/me')).status,200)
                 self.assertEqual((await client.get('/api/old.php')).status,404)
 
 
@@ -1327,13 +1449,13 @@ const profile=(id,rights=[])=>({cinterforge_id:id,csrf_token:'csrf-'+id,owned_sk
 const response=(status,data)=>({status,ok:status===200,json:async()=>data});
 const fetch=async(path,options)=>{
  assert.equal(options.cache,'no-store'); assert.equal(options.credentials,'same-origin');
- if(path==='/api/me.php') {
+ if(path==='/api/v1/accounts/me') {
    if(waitForAbort) { waitForAbort=false; return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true})); }
    if(next){const promise=next;next=null;return promise;}
    return current?response(200,current):response(401,{error:'Not logged in'});
  }
- if(path==='/api/login.php'){current=profile('NEW123');return response(200,{});}
- if(path==='/api/logout.php'){assert.equal(options.headers['X-CSRF-Token'],current.csrf_token);current=null;return response(200,{});}
+ if(path==='/api/v1/auth/login'){current=profile('NEW123');return response(200,{});}
+ if(path==='/api/v1/auth/logout'){assert.equal(options.headers['X-CSRF-Token'],current.csrf_token);current=null;return response(200,{});}
  throw Error(path);
 };
 const context={window,document,fetch,Event,Error,Promise,JSON,Array,URL,URLSearchParams,AbortController,setTimeout:(fn,ms)=>{assert.equal(ms,12000);deadline=fn;return fn;},clearTimeout:()=>{}};
@@ -1628,8 +1750,8 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                     self.assertEqual((await client.get('/host/code-workspace')).status,401)
                     self.assertEqual((await client.get('/code/preview/test')).status,401)
                     self.assertEqual((await client.get('/api?route=/code/command')).status,400)
-                    await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
-                    me=await (await client.get('/api/me.php')).json()
+                    await client.post('/api/v1/auth/login',json={'email':'admin@example.test','password':'local admin password'})
+                    me=await (await client.get('/api/v1/accounts/me')).json()
                     self.assertEqual((await command()).status,403)
                     self.assertEqual(calls,[])
                     async def change(action,sku):
@@ -1686,8 +1808,8 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                     self.assertEqual((await client.get('/codeoss/if/games.json')).status,200)
                     for path in (code,'/websites/dev'+code,voxel,terrain,media,assets,proxy,preview,'/websites/dev'+preview):
                         self.assertEqual((await client.get(path)).status,401,path)
-                    await client.post('/api/login.php',json={'email':'admin@example.test','password':'local admin password'})
-                    me=await (await client.get('/api/me.php')).json()
+                    await client.post('/api/v1/auth/login',json={'email':'admin@example.test','password':'local admin password'})
+                    me=await (await client.get('/api/v1/accounts/me')).json()
                     for path in (code,voxel,terrain,media,assets,proxy,preview):
                         self.assertEqual((await client.get(path)).status,403,path)
                     self.assertEqual(calls,[])
@@ -1742,10 +1864,10 @@ console.log('six authored workspace paths and Terminal owner dispatch executed')
                 for path in ('/private.sqlite3','/livereload','/_builds-assets/private.glb','/terminal-games/projects/private/index.html'):
                     self.assertEqual((await get(path)).status,404,path)
                 self.assertEqual((await get('/api?resource=command')).status,400)
-                response=await client.post('/api/login.php',headers=headers,json={'email':'admin@example.test','password':'local admin password'})
+                response=await client.post('/api/v1/auth/login',headers=headers,json={'email':'admin@example.test','password':'local admin password'})
                 self.assertEqual(response.status,200,await response.text())
                 headers['Cookie']=COOKIE+'='+response.cookies[COOKIE].value
-                me=await (await get('/api/me.php')).json()
+                me=await (await get('/api/v1/accounts/me')).json()
                 self.assertEqual((await get('/codeoss/out/workbench.js')).status,403)
                 async def change(action):
                     response=await client.post('/api/v1/admin/licenses',headers={**headers,'X-CSRF-Token':me['csrf_token']},json={'action':action,'sku':'studio','id':me['id'],'reason':'fixture'})
@@ -1770,20 +1892,20 @@ const html=fs.readFileSync('layouts/partials/overlays/settings_panel.html','utf8
 const section=html.match(/<section data-ucreg-federation([^>]*)>([\s\S]*?)<\/section>/);
 assert(section);assert(!/\bhidden\b/.test(section[1]));
 const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provider-button" data-settings-action-row data-ucreg-provider="(\w+)" data-order="(\d+)" data-label="([^"]+)" disabled>([\s\S]*?)<\/button>/g)].map(m=>{
- const label={textContent:m[3]},badge={textContent:'Not configured'};
+ const label={textContent:m[3]},badge={textContent:'Not configured'},profile={textContent:'',hidden:true};
  assert(m[4].includes('data-ucreg-provider-label')&&m[4].includes('data-ucreg-provider-badge'));
  if(m[1]!=='interserver'){assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));}
- return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,querySelector:s=>s==='[data-ucreg-provider-label]'?label:badge};
+ return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,profile,after(list){this.list=list;},querySelector:s=>s==='[data-ucreg-provider-label]'?label:s==='[data-ucreg-provider-accounts]'?profile:badge};
 });
 assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','google','discord','cloudflare','interserver']);
 const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
 const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
 const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-unavailable-buttons]'];
 for(const container of [active,other])container.appendChild=button=>{button.parent=container;};
-const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>controls};
+const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>s==='[data-ucreg-provider]'?controls:controls.map(b=>b.list).filter(Boolean)};
 const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
 const source=fs.readFileSync('static/Code/Components/SettingsPanel.js','utf8');
-global.window={};global.document={readyState:'loading',addEventListener(){}};
+global.window={};global.document={readyState:'loading',addEventListener(){},createElement(){return {children:[],append(...items){this.children.push(...items)},appendChild(item){this.children.push(item)},setAttribute(){},remove(){}}}};
 vm.runInThisContext(source,{filename:'SettingsPanel.js'});
 const workspace=Object.create(AccountSettings.prototype);workspace.gCinter={Accounts:{state:null}};
 let providers=[],calls=[],redirects=[];global.window={location:{protocol:'http:',assign:url=>redirects.push(url)}};
@@ -1793,11 +1915,23 @@ const allDisabled=()=>assert(controls.every(b=>b.disabled));
 const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
 (async()=>{
  await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert(button('interserver').badge.textContent==='Not supported yet');assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
- const account={csrf_token:'fixture-csrf',connected_providers:['google']};
+ const account={csrf_token:'fixture-csrf',connected_providers:['google'],connected_identities:[{provider:'google',reference:'one',email:'first@example.test'},{provider:'google',reference:'two',email:'second@example.test'}]};
  await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('google').badge.textContent==='Connected');assert(button('google').parent===active);assert(controls.every(b=>b.parent===active));
- providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(button('google').disabled);assert(button('apple').disabled);assert(!nodes['[data-ucreg-link-password]'].hidden);
- input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);
+ providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(!button('google').disabled);assert(button('google').list.children[0].children[0].textContent.includes('first@example.test'));assert(button('google').list.children[1].children[0].textContent.includes('second@example.test'));assert(button('apple').disabled);assert(nodes['[data-ucreg-link-password]'].hidden);
+ const count=calls.length;await button('steam').onclick();assert.equal(calls.length,count);assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Confirm'));input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);assert(nodes['[data-ucreg-link-password]'].hidden);
  await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
+ // Minecraft is a separate consent action, not another sign-in provider.
+ providers=['microsoft','steam'];account.minecraft_profile={java:{name:'JavaFixture'},bedrock:{name:'Xbox Fixture'}};
+ await render({status:'authenticated',account});const gameRow=button('microsoft').list.children.at(-1);
+ assert(gameRow.children[0].children.some(n=>n.textContent==='Minecraft Java: JavaFixture'));
+ assert(gameRow.children[0].children.some(n=>n.textContent==='Minecraft Bedrock / Xbox: Xbox Fixture'));
+ const gameButton=gameRow.children[1].children[0];assert.equal(gameButton.textContent,'Change Minecraft account');
+ input.value='fixture-password';await gameButton.onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'microsoft',mode:'link',resource:'minecraft',current_password:'fixture-password'},'fixture-csrf']);
+ assert.equal(redirects.length,3);redirects.pop();
+ delete account.minecraft_profile;
+ // Recent authorization must omit the password, and stale server policy must ask for it.
+ workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers:['steam'],link_confirmation_required:false};const error=Error('Confirm your CinterForge password to connect services');error.status=428;throw error;};
+ await render({status:'authenticated',account});assert(nodes['[data-ucreg-link-password]'].hidden);await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link'},'fixture-csrf']);assert(!nodes['[data-ucreg-link-password]'].hidden);assert(!button('steam').disabled);
  // Native uses the host-opened browser and polls a one-use claim; it never navigates the WebView.
  window.CINTERFORGE_DESKTOP_HOST=true;let polls=0,refreshed=0;const claim='C'.repeat(64);
  workspace.UCRegRequest=async (path,body)=>{if(path.endsWith('/providers'))return {providers:['steam']};if(path.endsWith('/start'))return {claim};assert.equal(path,'/api/v1/auth/native/claim');assert.deepEqual(body,{claim});return {status:++polls===1?'pending':'complete'};};
@@ -1844,17 +1978,19 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
                             window.fixtureUser=null;
                             window.fixtureRole='admin';
                             window.adminReads=0;
-                            const reply=(status,data)=>({status,ok:status===200,json:async()=>data});
+                            const reply=(status,data)=>({status,ok:status===200,json:async()=>structuredClone(data)});
                             window.fetch=async(path,options)=>{
-                                if(path==='/api/me.php')return fixtureUser?reply(200,fixtureUser):reply(401,{});
-                                if(path==='/api/login.php'){
+                                if(path==='/api/v1/accounts/me')return fixtureUser?reply(200,fixtureUser):reply(401,{});
+                                if(path==='/api/v1/auth/login'){
                                     fixtureUser={id:1,cinterforge_id:'ABC123',email:'fixture@example.test',role:fixtureRole,
-                                        csrf_token:'fixture-csrf',owned_skus:['code'],entitlements:['code'],connected_providers:['steam']};
+                                        csrf_token:'fixture-csrf',owned_skus:['code'],entitlements:['code'],connected_providers:['steam'],
+                                        connected_identities:[{provider:'steam',reference:'76561198000000000',name:'Fixture Persona',email:'',name_source:'local_steam_client'},{provider:'steam',reference:'76561198000000001',name:'Other Persona',email:''}]};
                                     return reply(200,{});
                                 }
-                                if(path==='/api/logout.php'){fixtureUser=null;return reply(200,{});}
+                                if(path==='/api/v1/auth/logout'){fixtureUser=null;return reply(200,{});}
+                                if(path==='/api/v1/accounts/identities/unlink'){const body=JSON.parse(options.body);fixtureUser.connected_identities=fixtureUser.connected_identities.filter(i=>i.provider!==body.provider||i.reference!==body.reference);return reply(200,{success:true});}
                                 if(path==='/api/v1/auth/providers')return reply(200,{providers:['steam','google']});
-                                if(path==='/api/manage_users.php'){
+                                if(path==='/api/v1/admin/users'){
                                     if(fixtureUser?.role!=='admin')return reply(403,{});
                                     adminReads++;return reply(200,{data:[{id:1,cinterforge_id:'ABC123',email:'fixture@example.test',role:'admin',is_active:1}]});
                                 }
@@ -1886,7 +2022,31 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
                         nav('federation').dispatch_event('click')
                         federation.wait_for(state='visible')
                         self.assertEqual(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').count(),7)
-                        self.assertEqual(root.locator('[data-ucreg-provider="steam"] [data-ucreg-provider-badge]').inner_text(),'Connected')
+                        steam = root.locator('[data-ucreg-provider="steam"]')
+                        self.assertIn('Connect / add account',steam.locator('[data-ucreg-provider-badge]').inner_text())
+                        identities = root.locator('[data-ucreg-identity-list="steam"]')
+                        self.assertEqual(root.locator('[data-ucreg-refresh-profiles]').count(),0)
+                        nav('password').dispatch_event('click')
+                        page.evaluate("fixtureUser.connected_identities[0].name='Updated Persona'")
+                        nav('federation').dispatch_event('click')
+                        identities.get_by_text('Updated Persona', exact=False).wait_for(state='visible')
+                        self.assertTrue(steam.is_enabled())
+                        self.assertIn('Updated Persona',identities.inner_text())
+                        self.assertIn('Other Persona',identities.inner_text())
+                        self.assertIn('Steam client',identities.inner_text())
+                        other = identities.locator('.ucreg-identity-row').filter(has_text='Other Persona')
+                        other.get_by_role('button', name='Remove Steam account Other Persona').click()
+                        other.get_by_role('button', name='Remove Steam account Other Persona').click()
+                        other.wait_for(state='detached')
+                        self.assertIn('Updated Persona',identities.inner_text())
+                        microsoft = root.locator('[data-ucreg-identity-list="microsoft"]')
+                        self.assertIn('Minecraft Java: Not connected',microsoft.inner_text())
+                        self.assertIn('Minecraft Bedrock / Xbox: Not connected',microsoft.inner_text())
+                        page.evaluate("fixtureUser.minecraft_profile={java:{name:'JavaFixture',status:''},bedrock:{name:'Xbox Fixture',status:''}}")
+                        nav('password').dispatch_event('click')
+                        nav('federation').dispatch_event('click')
+                        microsoft.get_by_text('Minecraft Java: JavaFixture').wait_for(state='visible')
+                        self.assertIn('Minecraft Bedrock / Xbox: Xbox Fixture',microsoft.inner_text())
                         self.assertFalse(root.locator('[data-ucreg-unavailable]').is_visible())
                         nav('password').dispatch_event('click')
                         root.locator('[data-ucreg-password]').wait_for(state='visible')
@@ -2088,6 +2248,45 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
         result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    async def test_local_webapp_linked_steam_persona_display(self):
+        import sys
+        from cf.hosted import cloudflare_runtime
+        webapp = Path(__file__).resolve().parents[3]/'CinterForgeWebApp/runtime'
+        sys.path.insert(0,str(webapp))
+        try:
+            from live import LiveAPI
+        finally:
+            sys.path.pop(0)
+        origin = 'http://localhost:20380'
+        snapshot = {'cinterforge_id':'ABC123','connected_identities':[
+            {'provider':'steam','reference':'76561198000000000','name':'','email':''},
+            {'provider':'steam','reference':'76561198000000001','name':'','email':''}]}
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)/'loginusers.vdf'
+            cache.write_text('"users"\n{\n"76561198000000000"\n{\n"PersonaName" "Local Persona"\n}\n'
+                '"76561198000000002"\n{\n"PersonaName" "Unrelated Persona"\n"MostRecent" "1"\n}\n}\n')
+            gateway = LiveAPI(None, origin=origin, worker_token='a'*64)
+            from unittest.mock import AsyncMock
+            from cf.hosted.federation import Federation
+            provider_http = AsyncMock(return_value=(200,json.dumps({'response':{'players':[
+                {'steamid':'76561198000000001','personaname':'API Persona'}]}}).encode()))
+            with patch.object(cloudflare_runtime,'account_request',return_value=(200,json.dumps(snapshot).encode(),[])), \
+                    patch('cf.io.CinterSteam._steam_loginusers_paths',return_value=[cache]), \
+                    patch('cf.hosted.federation.developer_credentials',return_value={'STEAM_API_KEY':'a'*32}), \
+                    patch.object(Federation,'native_http',provider_http):
+                async with TestClient(TestServer(gateway.app())) as client:
+                    response = await client.get('/api/v1/accounts/me',headers={'Host':'localhost:20380'})
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.headers.get('Cache-Control'),'no-store')
+                    result = await response.json()
+                    self.assertEqual(result['connected_identities'][0]['name'],'Local Persona')
+                    self.assertEqual(result['connected_identities'][1]['name'],'API Persona')
+                    self.assertEqual(result['connected_identities'][1]['name_source'],'steam_web_api')
+                    provider_http.assert_awaited_once()
+                    self.assertIn('steamids=76561198000000001',provider_http.call_args.args[1])
+                    self.assertNotIn('Unrelated Persona',json.dumps(result))
+                    self.assertEqual(snapshot['connected_identities'][0]['name'],'')
+
     def test_native_local_account_transport_same_database(self):
         import http.client, http.server, sys, threading, socket
         from http.cookies import SimpleCookie
@@ -2097,6 +2296,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
             import runtime.CinterForgeAccountTransport as transport
             from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
             from runtime.CinterForgeDevTools import _server_environment_root
+            from runtime.CinterForgeCardService import CinterForgeCardService
         finally: sys.path.pop(0)
         serve_account=transport.serve_account
         fixture_port=None
@@ -2156,9 +2356,29 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                 def log_message(self,*args): pass
             worker = http.server.HTTPServer(('127.0.0.1',fixture_port), Worker)
             worker_thread = threading.Thread(target=worker.serve_forever,daemon=True); worker_thread.start()
+            from cf.build_cinterforge.tests.test_local_http import _NATIVE_CHILD_SCRIPT
+            cache = root/'SteamCache/loginusers.vdf'
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text('"users"\n{\n'
+                '"76561198000000000"\n{\n"PersonaName" "Local Persona"\n"AccountName" "private-login"\n}\n'
+                '"76561198000000001"\n{\n"PersonaName" "Old Persona"\n}\n'
+                '"76561198000000003"\n{\n"PersonaName" "Unrelated Persona"\n"MostRecent" "1"\n}\n}\n')
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.1',0)); card_port=reservation.getsockname()[1]
+            script = _NATIVE_CHILD_SCRIPT.replace("start_local_listener(app, '127.0.0.1', 0)",
+                f"start_local_listener(app, '127.0.0.1', {card_port})")
+            env = dict(os.environ, HOME=str(root), USERPROFILE=str(root), PYTHONDONTWRITEBYTECODE='1')
+            env.pop('STEAM_API_KEY',None)
+            env['CINTERFORGE_CONFIG_JSON'] = str(root/'nonexistent-config.json')
+            # Substitute only the external Steam cache location in the real owner child.
+            script = ('import sys; from pathlib import Path; from unittest.mock import patch; '
+                      'patch("cf.io.CinterSteam._steam_loginusers_paths", return_value=[Path(sys.argv[1])]).start()\n' + script)
+            card_service = CinterForgeCardService([sys.executable,'-B','-u','-c',script,str(cache)],
+                cwd=Path(__file__).resolve().parents[2],env=env,port=card_port,startup_timeout=15)
+            self.addCleanup(card_service.stop)
             child = Mock(stdin=BytesIO(),stdout=BytesIO(json.dumps({'port':fixture_port,'token':grant}).encode()+b'\n'))
             child.poll.return_value = None
-            httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock()
+            httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock();httpd.card_service=card_service
             httpd.development_entitlements=DevelopmentEntitlements(True);httpd.development_entitlements.apply("account")
             thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
             host='127.0.0.1:'+str(httpd.server_port);cookies='cinter_native=fixture-native'
@@ -2172,31 +2392,68 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                 finally:conn.close()
             try:
                 with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer'}), patch.object(transport,'PORT',fixture_port), patch.object(transport.subprocess,'Popen',return_value=child):
-                    self.assertEqual(call('GET','/api/me.php',cookie='')[0],403)
-                    self.assertEqual(call('POST','/api/login.php',{},origin='http://evil.invalid')[0],403)
+                    self.assertEqual(call('GET','/api/v1/accounts/me',cookie='')[0],403)
+                    self.assertEqual(call('POST','/api/v1/auth/login',{},origin='http://evil.invalid')[0],403)
                     self.assertIsNone(httpd.account_service)
-                    self.assertEqual(call('GET','/api/me.php')[0],401)
+                    self.assertEqual(call('GET','/api/v1/accounts/me')[0],401)
                     direct=http.client.HTTPConnection('127.0.0.1',fixture_port,timeout=5)
                     try:
-                        direct.request('GET','/api/me.php');response=direct.getresponse();self.assertEqual(response.status,404);response.read()
+                        direct.request('GET','/api/v1/accounts/me');response=direct.getresponse();self.assertEqual(response.status,404);response.read()
                     finally:direct.close()
-                    status,_,cookie=call('POST','/api/login.php',{'email':'admin@example.test','password':'local admin password'})
+                    status,_,cookie=call('POST','/api/v1/auth/login',{'email':'admin@example.test','password':'local admin password'})
                     self.assertEqual(status,200);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
-                    cookies+='; '+cookie.split(';',1)[0];status,me,_=call('GET','/api/me.php');self.assertEqual(status,200)
+                    cookies+='; '+cookie.split(';',1)[0];status,me,_=call('GET','/api/v1/accounts/me');self.assertEqual(status,200)
                     from cf.hosted.ucreg import account_snapshot
-                    with registry.transaction() as db: self.assertEqual(account_snapshot(db,me['id'])['cinterforge_id'],me['cinterforge_id'])
+                    with registry.transaction() as db:
+                        self.assertEqual(account_snapshot(db,me['id'])['cinterforge_id'],me['cinterforge_id'])
+                        for subject, name in [('76561198000000000',''), ('76561198000000001','Provider Persona'), ('76561198000000002','')]:
+                            db.execute('INSERT INTO linked_identities(provider,subject,account_id,profile_name) VALUES (?,?,?,?)', ('steam',subject,me['cinterforge_id'],name))
+                    # The native gateway must not import any Server packages.
+                    import builtins
+                    real_import = builtins.__import__
+                    def without_steam(name, *args, **kwargs):
+                        if name == 'cf.io.CinterSteam':
+                            raise AssertionError('Native host must not import Server Steam code')
+                        return real_import(name, *args, **kwargs)
+                    with patch('builtins.__import__', side_effect=without_steam):
+                        status, display, _ = call('GET','/api/v1/accounts/me')
+                        self.assertEqual(status,200)
+                        profiles = {p['reference']:p for p in display['connected_identities']}
+                        self.assertEqual(profiles['76561198000000000']['name'],'Local Persona')
+                        self.assertEqual(profiles['76561198000000000']['name_source'],'local_steam_client')
+                        self.assertEqual(profiles['76561198000000001']['name'],'Provider Persona')
+                        self.assertEqual(profiles['76561198000000002']['name'],'')
+                        self.assertEqual(profiles['76561198000000002']['name_status'],'not_configured')
+                        self.assertNotIn('Unrelated Persona',json.dumps(display))
+                        self.assertNotIn('private-login',json.dumps(display))
+                        self.assertEqual(call('GET','/api/v1/accounts/me',cookie='cinter_native=fixture-native')[0],401)
+                        cache.write_text(cache.read_text().replace('Local Persona','Updated Persona'))
+                        self.assertEqual(call('GET','/api/v1/accounts/me')[1]['connected_identities'][0]['name'],'Updated Persona')
+                    # An unauthenticated caller cannot invoke the private route.
+                    direct = http.client.HTTPConnection('127.0.0.1',card_port,timeout=5)
+                    try:
+                        direct.request('POST','/api/v1/native/steam/profiles',json.dumps({'subjects':['76561198000000000']}),{'Content-Type':'application/json'})
+                        response=direct.getresponse();self.assertEqual(response.status,401);response.read()
+                    finally:direct.close()
+                    with patch.object(card_service,'open_response',side_effect=OSError('fixture transport unavailable')):
+                        status, fallback, _ = call('GET','/api/v1/accounts/me')
+                        self.assertEqual(status,200)
+                        self.assertEqual(fallback['cinterforge_id'],me['cinterforge_id'])
+                        self.assertTrue(fallback['csrf_token'])
+                    with registry.transaction() as db:
+                        self.assertEqual(db.execute('SELECT profile_name FROM linked_identities WHERE subject=?',('76561198000000000',)).fetchone()[0],'')
                     self.assertEqual(call('GET','/fixture/protected-code')[0],403)
                     payload={'action':'grant','sku':'code','id':me['id'],'reason':'native fixture'}
                     self.assertEqual(call('POST','/api/v1/admin/licenses',payload)[0],403)
                     self.assertEqual(call('POST','/api/v1/admin/licenses',payload,me['csrf_token'])[0],200)
-                    self.assertEqual(call('GET','/api/me.php')[1]['entitlements'],['code'])
+                    self.assertEqual(call('GET','/api/v1/accounts/me')[1]['entitlements'],['code'])
                     with registry.transaction() as db: self.assertEqual(account_snapshot(db,me['id'])['entitlements'],['code'])
                     self.assertEqual(call('GET','/fixture/protected-code')[0],200)
                     payload['action']='revoke'
                     self.assertEqual(call('POST','/api/v1/admin/licenses',payload,me['csrf_token'])[0],200)
                     self.assertEqual(call('GET','/fixture/protected-code')[0],403)
-                    self.assertEqual(call('POST','/api/logout.php',{},me['csrf_token'])[0],200)
-                    self.assertEqual(call('GET','/api/me.php')[0],401)
+                    self.assertEqual(call('POST','/api/v1/auth/logout',{},me['csrf_token'])[0],200)
+                    self.assertEqual(call('GET','/api/v1/accounts/me')[0],401)
             finally:
                 httpd.shutdown();thread.join();httpd.server_close()
                 if httpd.account_service: httpd.account_service.stop()
@@ -2341,7 +2598,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
             remote = web.Application()
             remote.router.add_get('/image', image);remote.router.add_get('/nonimage', nonimage);remote.router.add_get('/redirect', redirect)
             async with TestClient(TestServer(live.LiveAPI(registry).app())) as client, TestServer(remote) as upstream:
-                for invalid in ('http://cards.scryfall.io/card.jpg','https://localhost/card.jpg','https://cards.scryfall.io@localhost/card.jpg','https://ucreg.io/api/me.php','https://ucreg.io/reg/cards/..%2fapi.jpg','https://cards.scryfall.io:444/card.jpg'):
+                for invalid in ('http://cards.scryfall.io/card.jpg','https://localhost/card.jpg','https://cards.scryfall.io@localhost/card.jpg','https://ucreg.io/api/v1/accounts/me','https://ucreg.io/reg/cards/..%2fapi.jpg','https://cards.scryfall.io:444/card.jpg'):
                     result=await client.get('/api/universe/public-image',params={'url':invalid});self.assertEqual(result.status,400,invalid)
                 for endpoint, expected in (('/image',200),('/nonimage',502),('/redirect',502)):
                     with patch.object(live,'public_image_url',return_value=str(upstream.make_url(endpoint))):
@@ -2448,7 +2705,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                     old_origin = await client.get('/?test=1', headers={'Host':'localhost:20350'}, allow_redirects=False)
                     self.assertEqual(old_origin.status, 307)
                     self.assertEqual(old_origin.headers['Location'], 'http://localhost:20380/?test=1')
-                    self.assertEqual((await client.get('/api/me.php', headers={'Host':'localhost:20350'})).status, 401)
+                    self.assertEqual((await client.get('/api/v1/accounts/me', headers={'Host':'localhost:20350'})).status, 401)
                     info = await (await client.get('/api/live/status')).json()
                     self.assertEqual(info['revision'], REVISION)
                     self.assertFalse(info['code'])
@@ -2464,23 +2721,23 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                     self.assertEqual((await client.get('/api/live/identifire-template?name=private')).status, 404)
                     self.assertEqual((await client.get('/identifire/renderers/private.js')).status, 404)
 
-                    self.assertEqual((await client.get('/api/me.php')).status, 401)
-                    logged = await client.post('/api/login.php', json={'email':'admin@example.test', 'password':'local admin password'})
+                    self.assertEqual((await client.get('/api/v1/accounts/me')).status, 401)
+                    logged = await client.post('/api/v1/auth/login', json={'email':'admin@example.test', 'password':'local admin password'})
                     csrf = (await logged.json())['csrf_token']
                     self.assertEqual(logged.status, 200)
-                    me = await (await client.get('/api/me.php')).json()
+                    me = await (await client.get('/api/v1/accounts/me')).json()
                     self.assertEqual(me['role'], 'admin')
                     self.assertEqual(len(me['cinterforge_id']), 6)
                     self.assertIn('Hugo live', await (await client.get('/')).text())
                     result = await (await client.get('/api?resource=initialize')).json()
                     self.assertEqual(result['resource'], 'initialize')
                     self.assertEqual((await client.get('/api/v1/unknown')).status, 404)
-                    self.assertEqual((await client.post('/api/login.php', headers={'Origin':'http://evil.invalid'}, json={})).status, 403)
+                    self.assertEqual((await client.post('/api/v1/auth/login', headers={'Origin':'http://evil.invalid'}, json={})).status, 403)
                     async with client.ws_connect('/livereload', protocols=('livereload-test',), headers={'Origin':str(client.make_url('/')).rstrip('/')}) as ws:
                         self.assertEqual(ws.protocol, 'livereload-test')
                         await ws.send_str('hello')
                         self.assertEqual((await ws.receive()).data, 'hello')
-                    response = await client.post('/api/manage_users.php', headers={'X-CSRF-Token':csrf}, json={
+                    response = await client.post('/api/v1/admin/users', headers={'X-CSRF-Token':csrf}, json={
                         'action':'create','email':'member@example.test','password':'test member password','role':'member'})
                     self.assertEqual(response.status, 200, await response.text())
                     member_id = (await response.json())['id']
@@ -2488,9 +2745,9 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                         'action':'grant','id':member_id,'sku':'developer','reason':'Local beta'})
                     self.assertEqual(response.status,200,await response.text())
                     self.assertEqual((await response.json())['entitlements'],['code','publisher'])
-                    response = await client.post('/api/logout.php', headers={'X-CSRF-Token':csrf}, json={})
+                    response = await client.post('/api/v1/auth/logout', headers={'X-CSRF-Token':csrf}, json={})
                     self.assertEqual(response.status, 200)
-                    self.assertEqual((await client.get('/api/me.php')).status, 401)
+                    self.assertEqual((await client.get('/api/v1/accounts/me')).status, 401)
 
     async def test_live_identifire_owner_renderers(self):
         import sys

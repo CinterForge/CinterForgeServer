@@ -12,9 +12,9 @@ import time
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 
-from cf.hosted.accounts import AccountError
+from cf.hosted.accounts import AccountError, Accounts
 from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login
-from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field
+from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate
 from cf.hosted.federation import FLOW_COOKIE, AGE, native_schema
 
 MAX_BODY = 1024 * 1024
@@ -23,7 +23,7 @@ MAX_BODY = 1024 * 1024
 def body_limit(path):
     if path == '/bootstrap':
         return MIGRATION_LIMIT
-    if path == '/api/bulk_upload.php':
+    if path == '/api/v1/registry/bulk':
         # A bounded CSV is encoded as JSON internally; escaped characters can
         # expand up to sixfold. The shared CSV operation checks decoded bytes.
         return 6 * MAX_BODY + 4096
@@ -78,7 +78,7 @@ class AccountTransport:
             request = SimpleNamespace(host=urlsplit(self.federation.origin).netloc,
                 headers=headers, cookies={k:v.value for k,v in cookies.items()})
             if method == 'GET' and parts.path == '/api/v1/auth/providers':
-                return self.result({'providers': sorted(self.federation.config)})
+                return self.result(self.federation.provider_status(request))
             if method == 'POST' and parts.path == '/api/v1/auth/start':
                 self.rate('federation-start',30,300)
                 if headers.get('Content-Type','').split(';')[0].strip().lower() != 'application/json':
@@ -136,7 +136,7 @@ class AccountTransport:
                 if COOKIE in cookies and re.fullmatch('[0-9a-f]{64}',cookies[COOKIE].value):
                     request.cookies[COOKIE] = cookies[COOKIE].value
                 if route==('GET','/api/v1/auth/providers'):
-                    return self.result({'providers':sorted(self.federation.config)})
+                    return self.result(self.federation.provider_status(request))
                 if method!='POST' or headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json':
                     raise RegistryError('JSON request required',415)
                 body = json.loads(payload)
@@ -193,7 +193,7 @@ class AccountTransport:
                 return self.result({'providers': []})
             if path.startswith(('/api/v1/auth/start', '/api/v1/auth/callback/')):
                 raise RegistryError('Federated sign-in requires the configured browser origin', 503)
-            if route not in JSON_ROUTES and route not in (('POST','/api/login.php'), ('POST','/bootstrap'), ('POST','/api/bulk_upload.php')):
+            if route not in JSON_ROUTES and route not in (('POST','/bootstrap'), ('POST','/api/v1/registry/bulk')):
                 raise RegistryError('Unsupported UCReg API path or method', 404)
             body = None
             if method == 'POST':
@@ -209,9 +209,12 @@ class AccountTransport:
                 created = bootstrap_local(self.transaction, body.get('email'), body.get('password'), body.get('snapshot'))
                 # Upgrade only the active Worker store, never the read-only
                 # legacy migration source. No schema writes on claim polling.
-                self.transaction(native_schema)
+                def upgrade(db):
+                    migrate(db)
+                    native_schema(db)
+                self.transaction(upgrade)
                 return self.result({'created': created})
-            if path == '/api/login.php':
+            if path == '/api/v1/auth/login':
                 self.rate('login', 10, 300)
                 email = text_field(body, 'email', required=True, maximum=254).lower()
                 password = body.get('password')
@@ -219,7 +222,7 @@ class AccountTransport:
                     raise RegistryError('Email & password required')
                 token, csrf, role = login(self.transaction, email, password, request.cookies.get(COOKIE))
                 return self.result({'success': True, 'role': role, 'csrf_token': csrf}, token=token)
-            name = 'bulk' if path == '/api/bulk_upload.php' else JSON_ROUTES[route]
+            name = 'bulk' if path == '/api/v1/registry/bulk' else JSON_ROUTES[route]
             if name in ('search', 'check'):
                 self.rate(name, 30, 60)
             if name in ('change_password', 'recover_account'):

@@ -6,6 +6,7 @@ Neither mode authenticates a hosted account.
 from __future__ import annotations
 
 import asyncio
+import json
 from http.server import SimpleHTTPRequestHandler
 import os
 from pathlib import Path
@@ -249,6 +250,31 @@ async def native_federation_browser(request):
         return web.Response(status=503,text='Local CinterForge authorization is unavailable. Return to Terminal.',headers=headers)
 
 
+async def native_steam_profiles(request):
+    # Only the private native CardService transport can reach this operation.
+    # It receives the already-linked Steam IDs, never account credentials.
+    if (request.app.get(_NATIVE_TOKEN) is None or request.method != 'POST'
+            or request.query_string or request.content_type != 'application/json'):
+        return web.json_response({'error': 'Private native Steam profile request required'}, status=403)
+    try:
+        raw = await request.content.readexactly(request.content_length) if (
+            request.content_length is not None and 0 < request.content_length <= 4096) else b''
+        subjects = json.loads(raw)['subjects']
+        if (not isinstance(subjects, list) or len(subjects) > 32
+                or any(not isinstance(value, str) or not re.fullmatch(r'[0-9]{17}', value) for value in subjects)
+                or len(set(subjects)) != len(subjects)):
+            raise ValueError('Invalid Steam IDs')
+    except (ValueError, KeyError, TypeError, asyncio.IncompleteReadError):
+        return web.json_response({'error': 'Invalid Steam profile request'}, status=400)
+    from cf.io.CinterSteam import resolve_linked_steam_profiles
+    snapshot = {'connected_identities': [{'provider': 'steam', 'reference': subject, 'name': ''}
+                                         for subject in subjects]}
+    await resolve_linked_steam_profiles(snapshot)
+    return web.json_response({'profiles': {identity['reference']: {key: identity[key] for key in
+        ('name', 'name_source', 'name_status') if key in identity} for identity in snapshot['connected_identities']}},
+        headers={'Cache-Control': 'no-store'})
+
+
 @web.middleware
 async def local_http_middleware(request: web.Request, handler):
     federation_browser = is_native_federation_browser(request)
@@ -270,6 +296,8 @@ async def local_http_middleware(request: web.Request, handler):
             (name, value) for name, value in request.headers.items()
             if name.lower() != NATIVE_TOKEN_HEADER.lower()
         ])
+    if request.path == "/api/v1/native/steam/profiles":
+        return await native_steam_profiles(request)
     resp = await handler(request)
 
     if request.path in ("/", "/index.html"):

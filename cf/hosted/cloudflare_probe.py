@@ -68,7 +68,7 @@ def initialize(transaction):
         Accounts.change_manual_grant(db, member, admin, 'code', 'grant', 'fixture')
         Accounts.change_manual_grant(db, member, admin, 'developer', 'revoke', 'fixture')
         require(Accounts.license_snapshot(db, member)['entitlements'] == ['code'], 'overlapping grants')
-        db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',
+        db.execute('INSERT INTO sessions(digest,user_id,session_version,csrf,expires) VALUES (?,?,?,?,?)',
                    (digest(token), 2, 0, csrf, int(time.time()) + 3600))
         request = SimpleNamespace(cookies={COOKIE: token}, headers={'X-CSRF-Token': csrf})
         require(session(db, request, mutate=True)['id'] == 2, 'session lookup and CSRF')
@@ -101,7 +101,7 @@ def initialize(transaction):
         else:
             raise RuntimeError('Cloudflare compatibility: ' + label + ' constraint not enforced')
 
-    require_constraint('INSERT INTO sessions VALUES (?,?,?,?,?)',
+    require_constraint('INSERT INTO sessions(digest,user_id,session_version,csrf,expires) VALUES (?,?,?,?,?)',
                        ('invalid', 9999, 0, 'invalid', 0), 'foreign key', 'FOREIGN KEY')
     require_constraint('INSERT INTO accounts(id,active_code,created) VALUES (?,?,?)',
                        (member, member, 0), 'unique account ID', 'UNIQUE')

@@ -115,8 +115,13 @@ async def provider_http(method, url, *, data=None, headers=None):
         outgoing.set(name,value)
     options = {'method':method,'headers':outgoing,'redirect':'error','signal':AbortSignal.timeout(15000)}
     if data is not None:
-        outgoing.set('Content-Type','application/x-www-form-urlencoded')
-        options['body'] = urlencode(data)
+        if isinstance(data, str):
+            # JSON exchanges use the same bounded HTTPS transport as OAuth forms.
+            outgoing.set('Content-Type','application/json')
+            options['body'] = data
+        else:
+            outgoing.set('Content-Type','application/x-www-form-urlencoded')
+            options['body'] = urlencode(data)
     response = await fetch(url,to_js(options,dict_converter=Object.fromEntries))
     body = bytearray()
     if response.body is not None:

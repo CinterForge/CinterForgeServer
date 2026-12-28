@@ -693,8 +693,12 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                 db.row_factory = sqlite3.Row
                 db.execute('PRAGMA foreign_keys=ON')
                 db.execute('BEGIN IMMEDIATE')
-                db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)', (digest(session), 1, 0, 'c'*64, 2**31-1))
+                db.execute('INSERT INTO sessions(digest,user_id,session_version,csrf,expires) VALUES (?,?,?,?,?)', (digest(session), 1, 0, 'c'*64, 2**31-1))
                 Accounts.change_manual_grant(db, account, account, 'code', 'grant', 'migration fixture')
+                db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',('steam','76561198000000000',account))
+                # Model the original version-2 legacy layout, before identity metadata.
+                db.execute('ALTER TABLE linked_identities DROP COLUMN profile_email')
+                db.execute('ALTER TABLE linked_identities DROP COLUMN profile_name')
             before = legacy.read_bytes()
             with socket.socket() as listener:
                 listener.bind(('127.0.0.1',0)); port=listener.getsockname()[1]
@@ -741,9 +745,14 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                         self.assertEqual(other,token);self.assertIsNone(attached)
                         self.assertEqual(starts,[port])
                     headers={'Cookie':'cinterforge_ucreg_session='+session}
-                    me,_=runtime.json_account('GET','/api/me.php',token,headers=headers,port=port)
+                    me,_=runtime.json_account('GET','/api/v1/accounts/me',token,headers=headers,port=port)
                     self.assertEqual(me['cinterforge_id'],account)
                     self.assertEqual(me['entitlements'],['code'])
+                    self.assertEqual(me['connected_identities'],[{'provider':'steam','reference':'76561198000000000','name':'','email':''}])
+                    # The persisted active store gains metadata in place, not a new DB.
+                    active_db = runtime.account_root(builds)/'Data/reference.sqlite3'
+                    with closing(sqlite3.connect(active_db)) as db, db:
+                        db.execute("UPDATE linked_identities SET profile_name='Fixture Persona' WHERE provider='steam'")
                     self.assertFalse((runtime.account_root(builds)/'local-admin.json').exists())
                     snapshot=runtime.legacy_snapshot(legacy)
                     changed=copy.deepcopy(snapshot)
@@ -752,9 +761,10 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     self.assertEqual(legacy.read_bytes(),before)
                 self.assertFalse(runtime.owner_receipt(builds).exists())
                 with runtime.local_application(builds) as (token, process):
-                    me,_=runtime.json_account('GET','/api/me.php',token,headers=headers,port=port)
+                    me,_=runtime.json_account('GET','/api/v1/accounts/me',token,headers=headers,port=port)
                     self.assertEqual(me['cinterforge_id'],account)
                     self.assertEqual(me['entitlements'],['code'])
+                    self.assertEqual(me['connected_identities'][0]['name'],'Fixture Persona')
                 self.assertEqual(starts,[port,port])
                 self.assertEqual(legacy.read_bytes(),before)
                 self.assertFalse(runtime.owner_receipt(builds).exists())
@@ -789,8 +799,37 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     return callback(db)
             origin = 'http://localhost:20380'
             exchanges = []
+            java_denied = False
+            provider_settings = {'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret',
+                                 'CINTER_AUTH_MICROSOFT_CLIENT_ID':'fixture-ms','CINTER_AUTH_MICROSOFT_CLIENT_SECRET':'fixture-ms-secret'}
             async def provider_http(method,url,*,data=None,headers=None):
                 exchanges.append((method,url))
+                if url == 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token':
+                    self.assertEqual(data['client_id'],'fixture-ms')
+                    self.assertEqual(data['scope'],'XboxLive.signin')
+                    self.assertEqual(data['redirect_uri'],origin+'/api/v1/auth/callback/microsoft')
+                    self.assertTrue(data['code_verifier'])
+                    return 200,b'{"access_token":"fixture-xbox-oauth"}'
+                if url == 'https://user.auth.xboxlive.com/user/authenticate':
+                    self.assertEqual(json.loads(data)['Properties']['RpsTicket'],'d=fixture-xbox-oauth')
+                    return 200,b'{"Token":"fixture-user-token"}'
+                if url == 'https://xsts.auth.xboxlive.com/xsts/authorize':
+                    self.assertEqual(json.loads(data)['Properties']['UserTokens'],['fixture-user-token'])
+                    party = json.loads(data)['RelyingParty']
+                    if party == 'rp://api.minecraftservices.com/':
+                        return 200,b'{"Token":"fixture-java-xsts","DisplayClaims":{"xui":[{"uhs":"hashJava"}]}}'
+                    self.assertEqual(party,'http://xboxlive.com')
+                    return 200,b'{"Token":"fixture-xbox-xsts","DisplayClaims":{"xui":[{"uhs":"hashXbox","xid":"123456789"}]}}'
+                if url == 'https://profile.xboxlive.com/users/xuid(123456789)/profile/settings?settings=Gamertag':
+                    self.assertEqual(headers['Authorization'],'XBL3.0 x=hashXbox;fixture-xbox-xsts')
+                    return 200,b'{"profileUsers":[{"id":"000","settings":[{"id":"Gamertag","value":"Wrong User"}]},{"id":"123456789","settings":[{"id":"Gamertag","value":"Xbox Fixture"}]}]}'
+                if url == 'https://api.minecraftservices.com/authentication/login_with_xbox':
+                    self.assertEqual(json.loads(data)['identityToken'],'XBL3.0 x=hashJava;fixture-java-xsts')
+                    if java_denied: return 403,b'{}'
+                    return 200,b'{"access_token":"fixture-minecraft-token"}'
+                if url == 'https://api.minecraftservices.com/minecraft/profile':
+                    self.assertEqual(headers['Authorization'],'Bearer fixture-minecraft-token')
+                    return 200,b'{"id":"1234567890abcdef1234567890abcdef","name":"JavaFixture"}'
                 if (method,url) == ('POST','https://oauth2.googleapis.com/token'):
                     self.assertEqual(data['client_id'],'fixture-client')
                     self.assertEqual(data['client_secret'],'fixture-secret')
@@ -801,9 +840,12 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     return 200,json.dumps({'access_token': 'native-fixture-token' if data['code']=='native-fixture-code' else 'fixture-token'}).encode()
                 self.assertEqual((method,url),('GET','https://openidconnect.googleapis.com/v1/userinfo'))
                 self.assertIn(headers,({'Authorization':'Bearer fixture-token'},{'Authorization':'Bearer native-fixture-token'}))
-                return 200,json.dumps({'sub':'verified-native-fixture-subject' if headers['Authorization']=='Bearer native-fixture-token' else 'verified-fixture-subject'}).encode()
-            federation = FederationCore(transaction,origin,{'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret'},provider_http)
+                return 200,json.dumps({'sub':'verified-native-fixture-subject' if headers['Authorization']=='Bearer native-fixture-token' else 'verified-fixture-subject','email':'native@example.test' if headers['Authorization']=='Bearer native-fixture-token' else 'browser@example.test','name':'Provider profile'}).encode()
+            federation = FederationCore(transaction,origin,provider_settings,provider_http)
             transport = AccountTransport(transaction,federation=federation)
+            for method, path in [('GET','/api/me.php'),('POST','/api/login.php'),
+                                 ('POST','/api/add_card.php'),('GET','/api/v1/auth/logout')]:
+                self.assertEqual(transport.dispatch(method,path,{},'')['status'],404)
             token = 'a' * 64
             class Handler(http.server.BaseHTTPRequestHandler):
                 def do_GET(self): self.route()
@@ -874,22 +916,22 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             self.assertEqual((await get('/codeoss/out/workbench.js', origin_headers)).status, 401)
                             self.assertEqual((await get('/bootstrap', origin_headers)).status, 404)
                             discovery = await get('/api/v1/auth/providers', origin_headers)
-                            self.assertEqual((await discovery.json())['providers'], ['google','steam'])
-                            created = await (await post('/api/manage_users.php', dict(credentials,action='create',role='member'),admin_headers)).json()
-                            await post('/api/login.php', credentials, dict(origin_headers, Origin='http://evil.invalid'),403)
-                            logged = await post('/api/login.php', credentials, origin_headers)
+                            self.assertEqual((await discovery.json())['providers'], ['google','microsoft','steam'])
+                            created = await (await post('/api/v1/admin/users', dict(credentials,action='create',role='member'),admin_headers)).json()
+                            await post('/api/v1/auth/login', credentials, dict(origin_headers, Origin='http://evil.invalid'),403)
+                            logged = await post('/api/v1/auth/login', credentials, origin_headers)
                             csrf = (await logged.json())['csrf_token']
                             headers = dict(origin_headers, Cookie=COOKIE+'='+logged.cookies[COOKIE].value, **{'X-CSRF-Token': csrf})
-                            me = await (await get('/api/me.php',headers)).json()
+                            me = await (await get('/api/v1/accounts/me',headers)).json()
                             self.assertEqual(me['cinterforge_id'], created['cinterforge_id'])
                             self.assertEqual((await get('/codeoss/out/workbench.js',headers)).status,403)
                             def native_login():
-                                code, _, cookie = native.account_request(handler,'POST','/api/login.php',json.dumps(credentials).encode(),{'Content-Type':'application/json'})
+                                code, _, cookie = native.account_request(handler,'POST','/api/v1/auth/login',json.dumps(credentials).encode(),{'Content-Type':'application/json'})
                                 self.assertEqual(code,200)
                                 handler.headers['Cookie'] = cookie.split(';',1)[0]
                                 self.assertIsInstance(owner.account_service,native.LocalAccountOwner)
                             def native_me():
-                                code, payload, _ = native.account_request(handler,'GET','/api/me.php',None,{})
+                                code, payload, _ = native.account_request(handler,'GET','/api/v1/accounts/me',None,{})
                                 self.assertEqual(code,200)
                                 return json.loads(payload)
                             await asyncio.to_thread(native_login)
@@ -906,7 +948,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             # Real gateway -> HTTP -> Worker adapter -> SQLite.
                             # The only substituted provider boundary is token/userinfo HTTPS.
                             async def begin(mode, active, code='fixture-code'):
-                                response = await post('/api/v1/auth/start',{'provider':'google','mode':mode,**({'current_password':credentials['password']} if mode=='link' else {})},active)
+                                response = await post('/api/v1/auth/start',{'provider':'google','mode':mode},active)
                                 if mode == 'link':
                                     self.assertEqual(len(response.headers.getall('Set-Cookie')),2)
                                     self.assertEqual(response.cookies[COOKIE]['samesite'],'Lax')
@@ -927,9 +969,11 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             self.assertEqual(linked.headers['Location'],'/?account=1')
                             self.assertEqual(linked.cookies[FLOW_COOKIE]['max-age'],'0')
                             self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,401)
-                            self.assertEqual((await (await get('/api/me.php',headers)).json())['connected_providers'],['google'])
-                            await post('/api/logout.php',{},headers)
-                            self.assertEqual((await get('/api/me.php',headers)).status,401)
+                            linked_profile = await (await get('/api/v1/accounts/me',headers)).json()
+                            self.assertEqual(linked_profile['connected_providers'],['google'])
+                            self.assertEqual(linked_profile['connected_identities'][0]['email'],'browser@example.test')
+                            await post('/api/v1/auth/logout',{},headers)
+                            self.assertEqual((await get('/api/v1/accounts/me',headers)).status,401)
                             callback,proof = await begin('login',origin_headers,'rejected')
                             self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,401)
                             callback,proof = await begin('login',origin_headers)
@@ -937,7 +981,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                             self.assertEqual(signed.status,303,await signed.text())
                             self.assertEqual(len(signed.headers.getall('Set-Cookie')),2)
                             signed_headers = dict(origin_headers,Cookie=COOKIE+'='+signed.cookies[COOKIE].value)
-                            self.assertEqual((await (await get('/api/me.php',signed_headers)).json())['cinterforge_id'],me['cinterforge_id'])
+                            self.assertEqual((await (await get('/api/v1/accounts/me',signed_headers)).json())['cinterforge_id'],me['cinterforge_id'])
                             self.assertEqual(len(exchanges),5)
                             # Exercise the actual native POST adapter, its OS-browser
                             # launch boundary, the existing Card-service callback
@@ -982,9 +1026,9 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 async def forbidden(_):
                                     self.fail('Native browser ingress bypassed the account handoff')
                                 return await local_http_middleware(request,forbidden)
-                            async def native_flow(mode, csrf=None):
+                            async def native_flow(mode, csrf=None, resource=None):
                                 code,result,headers = await asyncio.to_thread(native_post,'/api/v1/auth/start',
-                                    {'provider':'google','mode':mode,**({'current_password':credentials['password']} if mode=='link' else {})},csrf)
+                                    {'provider':'microsoft' if resource else 'google','mode':mode,**({'resource':resource} if resource else {})},csrf)
                                 self.assertEqual(code,200,result)
                                 self.assertEqual(set(result),{'success','claim'})
                                 self.assertNotIn('Set-Cookie',headers)
@@ -998,7 +1042,10 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 self.assertNotIn(COOKIE+'=',proof)
                                 self.assertNotIn(parse_qs(launch_url.query)['ticket'][0],proof)
                                 self.assertEqual((await browser_get(launch_path)).status,401)
-                                callback = '/api/v1/auth/callback/google?'+urlencode({'state':parse_qs(urlsplit(launched.headers['Location']).query)['state'][0],'code':'native-fixture-code'})
+                                authorization = parse_qs(urlsplit(launched.headers['Location']).query)
+                                if resource:
+                                    self.assertEqual(authorization['scope'],['XboxLive.signin'])
+                                callback = '/api/v1/auth/callback/'+('microsoft' if resource else 'google')+'?'+urlencode({'state':authorization['state'][0],'code':'native-fixture-code'})
                                 claim = {'claim':result['claim']}
                                 self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim))[1],{'status':'pending'})
                                 self.assertEqual((await browser_get(callback)).status,401)
@@ -1013,7 +1060,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 # after provider return; durable claim survives.
                                 nonlocal transport
                                 transport = AccountTransport(transaction,federation=FederationCore(transaction,origin,
-                                    {'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret'},provider_http))
+                                    provider_settings,provider_http))
                                 result = await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim)
                                 self.assertEqual(result[:2],(200,{'status':'complete'}))
                                 self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim))[0],401)
@@ -1028,9 +1075,14 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 # It must map to the same CinterForge account.
                                 before_native = await asyncio.to_thread(native_me)
                                 self.assertNotIn('Set-Cookie',await native_flow('link',before_native['csrf_token']))
-                                self.assertEqual(await asyncio.to_thread(native_me),before_native)
+                                after_native = await asyncio.to_thread(native_me)
+                                # Linking another subject changes only the connected identity list;
+                                # the original session, account and entitlements are unchanged.
+                                self.assertEqual({k:v for k,v in after_native.items() if k!='connected_identities'},
+                                                 {k:v for k,v in before_native.items() if k!='connected_identities'})
+                                self.assertEqual(len(after_native['connected_identities']),2)
                                 self.assertEqual(transaction(lambda db: db.execute('SELECT COUNT(*) FROM linked_identities WHERE provider=? AND subject=?',('google','verified-native-fixture-subject')).fetchone()[0]),1)
-                                code,_,_ = await asyncio.to_thread(native_post,'/api/logout.php',{},before_native['csrf_token'])
+                                code,_,_ = await asyncio.to_thread(native_post,'/api/v1/auth/logout',{},before_native['csrf_token'])
                                 self.assertEqual(code,200)
                                 handler.headers.pop('Cookie',None)
                                 returned = await native_flow('login')
@@ -1038,7 +1090,60 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 self.assertIn('SameSite=Strict',returned['Set-Cookie'])
                                 handler.headers['Cookie'] = returned['Set-Cookie'].split(';',1)[0]
                                 self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],me['cinterforge_id'])
-                                self.assertEqual((await asyncio.to_thread(native_me))['connected_providers'],['google'])
+                                linked_profiles = await asyncio.to_thread(native_me)
+                                self.assertEqual(linked_profiles['connected_providers'],['google'])
+                                self.assertEqual({p['email'] for p in linked_profiles['connected_identities']},{'browser@example.test','native@example.test'})
+                                removed = next(p for p in linked_profiles['connected_identities'] if p['email']=='browser@example.test')
+                                unlink = {'provider':removed['provider'],'reference':removed['reference']}
+                                route = '/api/v1/accounts/identities/unlink'
+                                self.assertEqual((await asyncio.to_thread(native_post,route,unlink))[0],403)
+                                self.assertEqual((await asyncio.to_thread(native_post,route,unlink,linked_profiles['csrf_token']))[0],200)
+                                current = await asyncio.to_thread(native_me)
+                                self.assertEqual(current['cinterforge_id'],me['cinterforge_id'])
+                                self.assertEqual(current['entitlements'],linked_profiles['entitlements'])
+                                self.assertEqual([p['email'] for p in current['connected_identities']],['native@example.test'])
+                                self.assertEqual((await get('/api/v1/accounts/me',signed_headers)).status,401)
+                                callback,proof = await begin('login',origin_headers)
+                                self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,403)
+                                # Same native application transport, with Xbox resource consent;
+                                # no new sign-in identity, token retention, or manual name entry.
+                                current = await asyncio.to_thread(native_me)
+                                nonlocal java_denied
+                                java_denied = True
+                                self.assertNotIn('Set-Cookie',await native_flow('link',current['csrf_token'],resource='minecraft'))
+                                partial = await asyncio.to_thread(native_me)
+                                self.assertIn('App ID review',partial['minecraft_profile']['java']['status'])
+                                self.assertEqual(partial['minecraft_profile']['bedrock']['name'],'Xbox Fixture')
+                                java_denied = False
+                                self.assertNotIn('Set-Cookie',await native_flow('link',current['csrf_token'],resource='minecraft'))
+                                updated = await asyncio.to_thread(native_me)
+                                self.assertEqual(updated['minecraft_profile'],{'java':{'name':'JavaFixture','status':''},'bedrock':{'name':'Xbox Fixture','status':''}})
+                                self.assertEqual(updated['connected_identities'],current['connected_identities'])
+                                self.assertEqual(updated['cinterforge_id'],current['cinterforge_id'])
+                                self.assertEqual(updated['entitlements'],current['entitlements'])
+                                browser_session = await post('/api/v1/auth/login', credentials, origin_headers)
+                                game_headers = dict(origin_headers,Cookie=COOKIE+'='+browser_session.cookies[COOKIE].value,
+                                    **{'X-CSRF-Token':(await browser_session.json())['csrf_token']})
+                                shared = await (await get('/api/v1/accounts/me',game_headers)).json()
+                                self.assertEqual(shared['minecraft_profile'],updated['minecraft_profile'])
+                                await post('/api/v1/auth/start',{'provider':'microsoft','mode':'login','resource':'minecraft'},origin_headers,400)
+                                game_start = await post('/api/v1/auth/start',{'provider':'microsoft','mode':'link','resource':'minecraft'},game_headers)
+                                authorization = parse_qs(urlsplit((await game_start.json())['url']).query)
+                                self.assertEqual(authorization['scope'],['XboxLive.signin'])
+                                game_callback = '/api/v1/auth/callback/microsoft?'+urlencode({'state':authorization['state'][0],'code':'fixture-code'})
+                                proof = FLOW_COOKIE+'='+game_start.cookies[FLOW_COOKIE].value
+                                game_return_headers = dict(game_headers,Cookie=game_headers['Cookie']+'; '+proof)
+                                game_return_headers.pop('Origin')
+                                game_return = await client.get(game_callback,headers=game_return_headers,allow_redirects=False)
+                                self.assertEqual(game_return.status,303,await game_return.text())
+                                self.assertEqual((await client.get(game_callback,headers=game_return_headers,allow_redirects=False)).status,401)
+                                self.assertEqual((await asyncio.to_thread(native_me))['minecraft_profile'],updated['minecraft_profile'])
+                                self.assertNotIn('fixture-user-token',str(updated))
+                                self.assertNotIn('123456789',json.dumps(updated['minecraft_profile']))
+                                self.assertNotIn('minecraft_profile',await (await get('/api/v1/accounts/me',admin_headers)).json())
+                                self.assertEqual((await asyncio.to_thread(native_post,route,{'resource':'minecraft'},current['csrf_token']))[0],200)
+                                self.assertNotIn('minecraft_profile',await asyncio.to_thread(native_me))
+
                             self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],me['cinterforge_id'])
                             # A failed selected Worker owner must fail closed,
                             # not quietly start the native account database.
@@ -1052,16 +1157,16 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                         async with TestClient(TestServer(full.app()), cookie_jar=DummyCookieJar()) as client:
                             status=await client.get('/api/live/status',headers=origin_headers)
                             self.assertEqual((await status.json())['account_backend'],'workerd')
-                            me=await client.get('/api/me.php',headers=admin_headers)
+                            me=await client.get('/api/v1/accounts/me',headers=admin_headers)
                             self.assertEqual(me.status,200)
                             from aiohttp import FormData
                             form=FormData()
                             form.add_field('type','cards')
                             form.add_field('csv',b'name,description\nFull WebApp fixture,CSV upload\n',filename='cards.csv',content_type='text/csv')
-                            uploaded=await client.post('/api/bulk_upload.php',data=form,headers=admin_headers)
+                            uploaded=await client.post('/api/v1/registry/bulk',data=form,headers=admin_headers)
                             self.assertEqual(uploaded.status,200,await uploaded.text())
                             self.assertEqual((await uploaded.json())['created'],1)
-                            search=await client.get('/api/search.php?q=Full%20WebApp%20fixture',headers=origin_headers)
+                            search=await client.get('/api/v1/registry/search?q=Full%20WebApp%20fixture',headers=origin_headers)
                             self.assertEqual((await search.json())[0]['name'],'Full WebApp fixture')
                     with patch.object(native,'HTTPConnection',side_effect=native_connection), patch.object(native.subprocess,'Popen',return_value=child) as launch:
                         asyncio.run(both_clients())

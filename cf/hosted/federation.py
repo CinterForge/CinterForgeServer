@@ -14,18 +14,20 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, RegistryError, digest,
-                                 session, session_by_digest, verify_password, migrate)
+                                 session, session_by_digest, verify_password, migrate,
+                                 federation_confirmation_recent, issue_session)
 
 # Fixed providers: no caller-defined token/userinfo endpoints or issuer URLs.
 PROVIDERS = {
     'google': ('https://accounts.google.com/o/oauth2/v2/auth', 'https://oauth2.googleapis.com/token',
-               'https://openidconnect.googleapis.com/v1/userinfo', 'openid', 'sub', True),
+               'https://openidconnect.googleapis.com/v1/userinfo', 'openid profile email', 'sub', True),
     'microsoft': ('https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
                   'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-                  'https://graph.microsoft.com/oidc/userinfo', 'openid profile', 'sub', True),
+                  'https://graph.microsoft.com/oidc/userinfo', 'openid profile email https://graph.microsoft.com/User.Read', 'sub', True),
     'discord': ('https://discord.com/oauth2/authorize', 'https://discord.com/api/oauth2/token',
                 'https://discord.com/api/users/@me', 'identify', 'id', True),
     'apple': ('https://appleid.apple.com/auth/authorize', 'https://appleid.apple.com/auth/token',
@@ -38,6 +40,41 @@ AGE = 600
 LOCAL_ORIGIN = 'http://localhost:20380'
 RELAY_ORIGIN = 'https://ucreg.io/api/v1/auth/relay/'
 RELAY_PROVIDERS = frozenset(('apple', 'cloudflare'))
+XBOX_OAUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/'
+XBOX_SCOPE = 'XboxLive.signin'
+
+
+class VerifiedIdentity(NamedTuple):
+    subject: str
+    name: str = ''
+    email: str = ''
+
+
+def profile_text(value):
+    # Provider display text is untrusted presentation data, never an identity
+    # key or authorization claim. Limit length and discard control characters.
+    if not isinstance(value, str):
+        return ''
+    return ''.join(c for c in value if c.isprintable()).strip()[:254]
+
+
+def profile_identity(provider, subject, claims):
+    if provider == 'discord':
+        name = profile_text(claims.get('username'))
+        discriminator = claims.get('discriminator')
+        if name and isinstance(discriminator, str) and re.fullmatch(r'[0-9]{4}', discriminator) and discriminator != '0000':
+            name += '#' + discriminator
+    else:
+        # Prefer a provider's actual display name, not its sign-in username.
+        # A username can be an email address and is not a game/persona name.
+        name = profile_text(claims.get('name')) or profile_text(' '.join(filter(None, (profile_text(claims.get('given_name')), profile_text(claims.get('family_name'))))))
+        if not name and provider != 'microsoft':
+            name = profile_text(claims.get('preferred_username'))
+    email = profile_text(claims.get('email'))
+    if provider == 'microsoft' and '@' in name and name.casefold() in (email.casefold(), profile_text(claims.get('preferred_username')).casefold()):
+        name = ''
+    return VerifiedIdentity(subject, name, email)
+
 
 
 def native_schema(db):
@@ -51,6 +88,8 @@ def native_schema(db):
         provider TEXT NOT NULL, status TEXT NOT NULL, expires INTEGER NOT NULL,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         session_version INTEGER, subject TEXT, error TEXT, error_status INTEGER)''')
+    if 'resource' not in {row[1] for row in db.execute('PRAGMA table_info(native_federation_handoffs)')}:
+        db.execute("ALTER TABLE native_federation_handoffs ADD COLUMN resource TEXT NOT NULL DEFAULT ''")
     db.execute('DELETE FROM native_federation_handoffs WHERE expires<=?',(int(time.time()),))
 
 
@@ -69,6 +108,7 @@ def developer_credentials():
     explicit = os.environ.get('CINTERFORGE_CONFIG_JSON', '').strip()
     candidates = ([Path(explicit).expanduser()] if explicit else
                   [Path.home() / 'dev/config.json', Path.home() / 'cfdev/config.json'])
+    steam_fallback = os.environ.get('STEAM_API_KEY', '').strip()
     for path in candidates:
         if not path.is_file():
             continue
@@ -80,25 +120,35 @@ def developer_credentials():
             provider = (providers.get('ucreg_auth') if isinstance(providers, dict) else None)
             if provider is None:
                 provider = data.get('ucreg_auth')
+            steam = providers.get('steam', {}) if isinstance(providers, dict) else {}
+            steam_env = steam.get('env', {}) if isinstance(steam, dict) and steam.get('enabled') is not False else {}
+            steam_key = steam_env.get('STEAM_API_KEY') if isinstance(steam_env, dict) else None
             if provider is None:
+                if isinstance(steam_key, str) and steam_key.strip():
+                    steam_fallback = steam_key.strip()
                 continue
             if not isinstance(provider, dict) or not isinstance(provider.get('env', {}), dict):
                 raise ValueError('Invalid ucreg_auth provider')
             if provider.get('enabled') is False:
                 return {}
-            return dict(provider.get('env', {}))
+            settings = dict(provider.get('env', {}))
+            if not settings.get('STEAM_API_KEY'):
+                key = steam_key if isinstance(steam_key, str) and steam_key.strip() else steam_fallback
+                if key:
+                    settings['STEAM_API_KEY'] = key.strip()
+            return settings
         except (OSError, UnicodeError, ValueError):
             # Do not leak a malformed file's contents or abort ordinary Dev.
             logging.getLogger(__name__).warning('UCReg: unable to read private developer provider configuration')
             return {}
-    return {}
+    return {'STEAM_API_KEY': steam_fallback} if steam_fallback else {}
 
 
 def provider_settings(settings):
     # Only federation configuration, never unrelated credentials in config.json.
     names = {f'CINTER_AUTH_{name.upper()}_{suffix}' for name in (*PROVIDERS, 'cloudflare')
              for suffix in ('CLIENT_ID', 'CLIENT_SECRET')}
-    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_TEAM'))
+    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_TEAM', 'STEAM_API_KEY'))
     return {key: value for key, value in settings.items() if key in names and isinstance(value, str)}
 
 
@@ -118,6 +168,8 @@ class FederationCore:
         self.config = {}
         self.provider_endpoints = dict(PROVIDERS)
         self.issuer = None
+        steam_key = settings.get('STEAM_API_KEY', '')
+        self.steam_key = steam_key if isinstance(steam_key, str) and re.fullmatch(r'[0-9a-fA-F]{32}', steam_key) else ''
         if not origin:
             return
         if not self.secure or settings.get('CINTER_AUTH_STEAM_ENABLED') == '1':
@@ -169,6 +221,17 @@ class FederationCore:
             return RELAY_ORIGIN + name
         return self.origin + '/api/v1/auth/callback/' + name
 
+    def provider_status(self, request):
+        def check(db):
+            try:
+                user = session(db, request)
+            except RegistryError as exc:
+                if exc.status != 401:
+                    raise
+                return True
+            return not federation_confirmation_recent(user['federation_confirmed_at'])
+        return {'providers': sorted(self.config), 'link_confirmation_required': self.transaction(check)}
+
     async def begin(self, request, body, *, handoff=None):
         name = body.get('provider')
         if not isinstance(name,str) or name not in self.config:
@@ -179,19 +242,34 @@ class FederationCore:
             raise RegistryError('Same-origin authorization required', 403)
         mode = body.get('mode')
         if mode not in ('link','login'): raise RegistryError('Invalid authorization action')
+        resource = body.get('resource', '')
+        if resource != '' and (resource != 'minecraft' or name != 'microsoft' or mode != 'link'):
+            raise RegistryError('Invalid resource authorization action')
         state, browser, verifier = (secrets.token_urlsafe(48) for _ in range(3))
         confirmed = None
         if mode == 'link':
             def password_proof(db):
                 actor = session(db, request, mutate=True)
                 row = db.execute('SELECT id,password_hash,session_version FROM users WHERE id=?',(actor['id'],)).fetchone()
-                return {key: row[key] for key in ('id','password_hash','session_version')}
+                return {**{key: row[key] for key in ('id','password_hash','session_version')},
+                        'recent': federation_confirmation_recent(actor['federation_confirmed_at'])}
             confirmed = self.transaction(password_proof)
-            if not await self.password_check(body.get('current_password'), confirmed['password_hash']):
-                raise RegistryError('Confirm current password before linking',401)
+            supplied = body.get('current_password')
+            if supplied is not None and supplied != '':
+                if not await self.password_check(supplied, confirmed['password_hash']):
+                    raise RegistryError('Incorrect CinterForge password',401)
+                confirmed['password_verified'] = True
+            elif not confirmed['recent']:
+                raise RegistryError('Confirm your CinterForge password to connect services',428)
         authorize, _, _, scope, _, pkce = self.provider_endpoints[name]
         params = dict(client_id=self.config[name][0], redirect_uri=self.redirect_uri(name),
                       response_type='code', scope=scope, state=state)
+        if resource == 'minecraft':
+            # Xbox consent is separate from Graph/OIDC. Never use this token as
+            # a Microsoft sign-in proof; attach only game display metadata to
+            # the authenticated CinterForge account that initiated consent.
+            authorize = XBOX_OAUTH + 'authorize'
+            params['scope'] = XBOX_SCOPE
         if name == 'steam':
             params = {'openid.ns':'http://specs.openid.net/auth/2.0','openid.mode':'checkid_setup',
                       'openid.return_to':self.redirect_uri(name)+'?'+urlencode({'state':state}),
@@ -200,9 +278,14 @@ class FederationCore:
                       'openid.claimed_id':'http://specs.openid.net/auth/2.0/identifier_select'}
         elif name == 'apple':
             params.update(response_mode='form_post' if self.relay else 'query', nonce=verifier)
-            params.pop('scope')
+            if self.relay:
+                params['scope'] = 'email'
+            else:
+                params.pop('scope')
         elif name == 'cloudflare':
             params['nonce'] = verifier
+        if mode == 'link' and name in ('google', 'microsoft'):
+            params['prompt'] = 'select_account'
         if pkce:
             params.update(code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('='), code_challenge_method='S256')
         url = authorize+'?'+urlencode(params)
@@ -214,23 +297,28 @@ class FederationCore:
                 if user_id != confirmed['id'] or db.execute('SELECT session_version FROM users WHERE id=?',(user_id,)).fetchone()[0] != confirmed['session_version']:
                     raise RegistryError('Account changed',409)
                 session_digest = digest(request.cookies[COOKIE])
+                if not federation_confirmation_recent(user['federation_confirmed_at']):
+                    if not confirmed.get('password_verified'):
+                        raise RegistryError('Confirm your CinterForge password to connect services',428)
+                    db.execute('UPDATE sessions SET federation_confirmed_at=? WHERE digest=?',
+                               (int(time.time()), session_digest))
             else:
                 try: session(db,request)
                 except RegistryError as exc:
                     if exc.status != 401: raise
                 else: raise RegistryError('Sign out before signing in with another identity', 409)
             db.execute('DELETE FROM federation_flows WHERE expires<=?', (int(time.time()),))
-            db.execute('INSERT INTO federation_flows VALUES (?,?,?,?,?,?,?)',
-                       (digest(state),digest(browser),name,user_id,session_digest,verifier,int(time.time())+AGE))
+            db.execute('INSERT INTO federation_flows(state,browser,provider,user_id,session_digest,verifier,expires,resource) VALUES (?,?,?,?,?,?,?,?)',
+                       (digest(state),digest(browser),name,user_id,session_digest,verifier,int(time.time())+AGE,resource))
             if handoff is not None:
                 db.execute('DELETE FROM native_federation_handoffs WHERE expires<=?',(int(time.time()),))
                 if db.execute('SELECT COUNT(*) FROM native_federation_handoffs').fetchone()[0]>=64:
                     raise RegistryError('Too many pending authorizations',429)
                 claim,ticket = handoff
                 db.execute('''INSERT INTO native_federation_handoffs
-                    (state,claim,ticket,authorization_url,original_session,mode,provider,status,expires,user_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)''', (digest(state),digest(claim),digest(ticket),url,
-                    session_reference(request),mode,name,'ready',int(time.time())+AGE,user_id))
+                    (state,claim,ticket,authorization_url,original_session,mode,provider,status,expires,user_id,resource)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)''', (digest(state),digest(claim),digest(ticket),url,
+                    session_reference(request),mode,name,'ready',int(time.time())+AGE,user_id,resource))
         self.transaction(insert_flow)
         return url, browser
 
@@ -278,6 +366,11 @@ class FederationCore:
                 JOIN linked_identities i ON i.account_id=l.account_id
                 WHERE u.id=? AND u.is_active=1 AND u.session_version=? AND i.provider=? AND i.subject=?''',
                 (row['user_id'],row['session_version'],row['provider'],row['subject'])).fetchone()
+            if row['resource'] == 'minecraft':
+                user = db.execute("""SELECT u.id,u.session_version FROM users u
+                    JOIN ucreg_account_links l ON l.user_id=u.id JOIN accounts a ON a.id=l.account_id
+                    WHERE u.id=? AND u.is_active=1 AND u.session_version=? AND a.minecraft_profile<>''""",
+                    (row['user_id'],row['session_version'])).fetchone()
             if user is None:
                 raise RegistryError('Account access changed; sign in again',401)
             token = None
@@ -290,7 +383,7 @@ class FederationCore:
                     if exc.status!=401: raise
                 else: raise RegistryError('Account changed during sign-in',409)
                 token,csrf = secrets.token_hex(32),secrets.token_hex(32)
-                db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(digest(token),user['id'],user['session_version'],csrf,int(time.time())+SESSION_AGE))
+                issue_session(db, token, user['id'], user['session_version'], csrf)
             db.execute('DELETE FROM native_federation_handoffs WHERE state=?',(row['state'],))
             return 'complete',token,None
         status,value,error_status = self.transaction(collect)
@@ -298,7 +391,107 @@ class FederationCore:
             raise RegistryError(value,error_status)
         return status,value
 
-    async def verified_subject(self, name, code, verifier):
+    async def minecraft_profile(self, code, verifier):
+        """Read both game names from one separately consented personal Xbox account.
+
+        No game access/refresh tokens, XUID, or game ownership claim is retained.
+        The scope is Xbox-only, not a second login identity or a Graph token.
+        """
+        async def exchange(method, url, stage, *, data=None, headers=None):
+            try:
+                status, body = await self.request_http(method, url, data=data, headers=headers)
+                if status != 200:
+                    if status == 403 and stage == 'Minecraft Services authorization':
+                        raise RegistryError('Minecraft Services denied application access (HTTP 403); App ID review may be required',403)
+                    if status == 404 and stage == 'Minecraft Java profile':
+                        raise RegistryError('No Minecraft Java profile returned',404)
+                    raise RegistryError(f'{stage} failed (HTTP {status})',503 if status >= 500 else 403)
+                value = json.loads(body)
+                if not isinstance(value,dict):
+                    raise ValueError('Invalid profile response')
+                return value
+            except RegistryError:
+                raise
+            except Exception:
+                raise RegistryError(stage+' unavailable',503) from None
+
+        def token(value, key):
+            result = value.get(key)
+            if (not isinstance(result,str) or not result or len(result)>16384 or
+                    any(ord(c)<33 or ord(c)>126 for c in result)):
+                raise RegistryError('Provider returned an invalid game token',503)
+            return result
+
+        async def post(url, stage, data):
+            return await exchange('POST',url,stage,data=json.dumps(data),
+                headers={'Content-Type':'application/json','Accept':'application/json','x-xbl-contract-version':'1'})
+
+        client, secret = self.config['microsoft']
+        grant = await exchange('POST',XBOX_OAUTH+'token','Xbox consent',data=dict(
+            client_id=client,client_secret=secret,grant_type='authorization_code',code=code,
+            redirect_uri=self.redirect_uri('microsoft'),code_verifier=verifier,scope=XBOX_SCOPE))
+        msa = token(grant,'access_token')
+        user = await post('https://user.auth.xboxlive.com/user/authenticate','Xbox user authorization',{
+            'Properties':{'AuthMethod':'RPS','SiteName':'user.auth.xboxlive.com','RpsTicket':'d='+msa},
+            'RelyingParty':'http://auth.xboxlive.com','TokenType':'JWT'})
+        user_token = token(user,'Token')
+
+        async def xsts(party, stage):
+            result = await post('https://xsts.auth.xboxlive.com/xsts/authorize',stage,{
+                'Properties':{'SandboxId':'RETAIL','UserTokens':[user_token]},
+                'RelyingParty':party,'TokenType':'JWT'})
+            try:
+                claims = result['DisplayClaims']['xui']
+                if len(claims)!=1 or not isinstance(claims[0],dict):
+                    raise ValueError('Invalid user claim')
+                claim = claims[0]
+                uhs = token(claim,'uhs')
+                if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',uhs):
+                    raise ValueError('Invalid user hash')
+                return 'XBL3.0 x='+uhs+';'+token(result,'Token'),claim
+            except (KeyError,ValueError,TypeError):
+                raise RegistryError(stage+' returned no verified user claim',503) from None
+
+        async def java():
+            header,_ = await xsts('rp://api.minecraftservices.com/','Minecraft Java Xbox authorization')
+            result = await post('https://api.minecraftservices.com/authentication/login_with_xbox',
+                                'Minecraft Services authorization',{'identityToken':header})
+            profile = await exchange('GET','https://api.minecraftservices.com/minecraft/profile','Minecraft Java profile',
+                                     headers={'Authorization':'Bearer '+token(result,'access_token')})
+            name, identifier = profile.get('name'),profile.get('id')
+            if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{1,16}',name) or not isinstance(identifier,str) or not re.fullmatch(r'[0-9a-fA-F]{32}',identifier):
+                raise RegistryError('Minecraft Services returned no valid Java profile',503)
+            return name
+
+        async def bedrock():
+            header,claim = await xsts('http://xboxlive.com','Xbox profile authorization')
+            name = profile_text(claim.get('gtg'))
+            if name:
+                return name
+            xuid = claim.get('xid',claim.get('xuid'))
+            if not isinstance(xuid,str) or not re.fullmatch(r'[0-9]{1,20}',xuid):
+                raise RegistryError('Xbox returned no profile identifier',503)
+            result = await exchange('GET',f'https://profile.xboxlive.com/users/xuid({xuid})/profile/settings?settings=Gamertag',
+                                    'Xbox gamertag profile',headers={'Authorization':header,'x-xbl-contract-version':'2'})
+            users = result.get('profileUsers',[])
+            if not isinstance(users,list):
+                raise RegistryError('Xbox returned an invalid profile',503)
+            matches = [p for p in users if isinstance(p,dict) and p.get('id')==xuid]
+            if len(matches)==1 and isinstance(matches[0].get('settings'),list):
+                names = [profile_text(p.get('value')) for p in matches[0]['settings'] if isinstance(p,dict) and p.get('id')=='Gamertag']
+                if len(names)==1 and names[0]:
+                    return names[0]
+            raise RegistryError('Xbox did not return a gamertag for the authorized account',503)
+
+        async def read(operation):
+            try:
+                return {'name':await operation(),'status':''}
+            except RegistryError as exc:
+                return {'name':'','status':str(exc)}
+        java_profile, xbox_profile = await asyncio.gather(read(java),read(bedrock))
+        return {'java':java_profile,'bedrock':xbox_profile}
+
+    async def verified_identity(self, name, code, verifier):
         _, token_url, info_url, _, subject_key, pkce = self.provider_endpoints[name]
         client, secret = self.config[name]
         data = dict(client_id=client,client_secret=secret,grant_type='authorization_code',
@@ -331,18 +524,40 @@ class FederationCore:
                     raise RegistryError('Invalid provider subject',401)
                 if name == 'cloudflare':
                     subject = hashlib.sha256((issuer+'\0'+subject).encode()).hexdigest()
-                return subject
+                return profile_identity(name, subject, claims)
             token = tokens.get('access_token')
             if not isinstance(token,str) or not token or len(token)>16384 or any(ord(c)<33 or ord(c)>126 for c in token):
                 raise RegistryError('Invalid provider token',401)
             status, body = await self.request_http('GET', info_url, headers={'Authorization':'Bearer '+token})
             if status != 200: raise RegistryError('Provider identity rejected',401)
-            subject = json.loads(body).get(subject_key)
+            claims = json.loads(body)
+            subject = claims.get(subject_key)
         except RegistryError: raise
         except Exception: raise RegistryError('Provider verification unavailable',503) from None
         if not isinstance(subject,str) or not subject or len(subject)>512:
             raise RegistryError('Provider returned no stable identity',401)
-        return subject
+        identity = profile_identity(name, subject, claims)
+        if name == 'microsoft' and not identity.name:
+            # The UserInfo subject is the verified account key. Use the same
+            # delegated Graph access token only to obtain display metadata.
+            # Never replace the subject with Graph's different user ID.
+            try:
+                status, body = await self.request_http('GET',
+                    'https://graph.microsoft.com/v1.0/me?$select=displayName,givenName,surname',
+                    headers={'Authorization': 'Bearer '+token})
+                if status == 200:
+                    profile = json.loads(body)
+                    extra = profile_identity(name, subject, {
+                        'name': profile.get('displayName'), 'given_name': profile.get('givenName'),
+                        'family_name': profile.get('surname'), 'email': identity.email,
+                        'preferred_username': claims.get('preferred_username')})
+                    if extra.name:
+                        identity = extra
+                else:
+                    logging.getLogger(__name__).warning('UCReg: Microsoft Graph profile lookup returned HTTP %s', status)
+            except Exception:
+                logging.getLogger(__name__).warning('UCReg: Microsoft Graph profile lookup unavailable')
+        return identity
 
     async def steam_subject(self, query, state):
         required = {'op_endpoint','claimed_id','identity','return_to','response_nonce','assoc_handle'}
@@ -369,6 +584,35 @@ class FederationCore:
         except Exception: raise RegistryError('Steam verification unavailable',503) from None
         return match[1]
 
+    async def steam_profiles(self, subjects):
+        """One exact-ID lookup; return presentation data and safe diagnostics.
+
+        OpenID supplies identity, not names. Missing metadata never changes
+        authentication or ownership. The credential stays in the HTTPS header.
+        """
+        subjects = tuple(dict.fromkeys(subjects))
+        if not subjects or len(subjects) > 100 or any(not re.fullmatch(r'[0-9]{17}', subject) for subject in subjects):
+            raise ValueError('Invalid Steam profile subjects')
+        if not self.steam_key:
+            return {subject: ('', 'not_configured') for subject in subjects}
+        reason = 'unavailable'
+        try:
+            url = 'https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?' + urlencode({'steamids': ','.join(subjects)})
+            status, body = await self.request_http('GET', url, headers={'x-webapi-key': self.steam_key})
+            if status == 200:
+                players = json.loads(body)['response']['players']
+                names = {player.get('steamid'): profile_text(player.get('personaname')) for player in players}
+                return {subject: (names.get(subject, ''), '' if names.get(subject) else 'not_returned') for subject in subjects}
+            reason = 'credentials_rejected' if status in (401, 403) else 'unavailable'
+            logging.getLogger(__name__).warning('UCReg: Steam profile lookup returned HTTP %s', status)
+        except Exception:
+            logging.getLogger(__name__).warning('UCReg: Steam profile lookup unavailable')
+        return {subject: ('', reason) for subject in subjects}
+
+    async def steam_identity(self, subject):
+        name, _ = (await self.steam_profiles([subject]))[subject]
+        return VerifiedIdentity(subject, name)
+
     async def complete(self, request, name, pairs, *, native=False):
         self.require_origin(request)
         query = dict(pairs)
@@ -392,15 +636,45 @@ class FederationCore:
             elif handoff:
                 raise RegistryError('Native authorization requires its original browser return',401)
             db.execute('DELETE FROM federation_flows WHERE state=?',(state_digest,))
-            return {key: flow[key] for key in ('user_id','session_digest','verifier')}
+            result = {key: flow[key] for key in ('user_id','session_digest','verifier','resource')}
+            if flow['user_id'] is not None:
+                actor = db.execute('SELECT session_version FROM users WHERE id=?',(flow['user_id'],)).fetchone()
+                result['session_version'] = actor[0] if actor else None
+            return result
         flow = self.transaction(consume_flow)
         try:
+            if flow['resource'] == 'minecraft':
+                code = query.get('code','')
+                if not code or len(code)>4096:
+                    raise RegistryError('Minecraft authorization cancelled or invalid',401)
+                profile = await self.minecraft_profile(code, flow['verifier'])
+                def finish_resource(db):
+                    if native and not db.execute("SELECT 1 FROM native_federation_handoffs WHERE state=? AND status='verifying' AND expires>?", (state_digest,int(time.time()))).fetchone():
+                        raise RegistryError('Native authorization expired',401)
+                    user = session_by_digest(db,flow['session_digest']) if native else session(db,request)
+                    if (user['id'] != flow['user_id'] or (not native and digest(request.cookies[COOKIE]) != flow['session_digest'])
+                            or db.execute('SELECT session_version FROM users WHERE id=?',(user['id'],)).fetchone()[0] != flow['session_version']):
+                        raise RegistryError('Account changed during linking',409)
+                    # Replace the profile pair atomically; never combine different
+                    # Xbox accounts or treat a game name as an identity credential.
+                    old = db.execute('SELECT a.minecraft_profile FROM accounts a JOIN ucreg_account_links l ON l.account_id=a.id WHERE l.user_id=?', (user['id'],)).fetchone()
+                    if old and old[0] and not any(part['name'] for part in profile.values()):
+                        if any(part.get('name') for part in json.loads(old[0]).values()):
+                            raise RegistryError('Minecraft profile not changed: '+profile['java']['status']+'; '+profile['bedrock']['status'],503)
+                    db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=(SELECT account_id FROM ucreg_account_links WHERE user_id=?)',
+                               (json.dumps(profile),user['id']))
+                    if native:
+                        db.execute("UPDATE native_federation_handoffs SET status='complete',user_id=?,session_version=? WHERE state=?",
+                                   (user['id'],flow['session_version'],state_digest))
+                self.transaction(finish_resource)
+                return None
             if name == 'steam':
-                subject = await self.steam_subject(query,state)
+                identity = await self.steam_identity(await self.steam_subject(query,state))
             else:
                 code = query.get('code','')
                 if not code or len(code)>4096: raise RegistryError('Provider sign-in cancelled or invalid',401)
-                subject = await self.verified_subject(name,code,flow['verifier'])
+                identity = await self.verified_identity(name,code,flow['verifier'])
+            subject = identity.subject
             def finish(db):
                 token = None
                 if native:
@@ -409,11 +683,12 @@ class FederationCore:
                 existing = db.execute('SELECT account_id FROM linked_identities WHERE provider=? AND subject=?',(name,subject)).fetchone()
                 if flow['user_id'] is not None:
                     user = session_by_digest(db,flow['session_digest']) if native else session(db,request)
-                    if user['id'] != flow['user_id'] or (not native and digest(request.cookies[COOKIE]) != flow['session_digest']):
+                    if (user['id'] != flow['user_id'] or (not native and digest(request.cookies[COOKIE]) != flow['session_digest'])
+                            or db.execute('SELECT session_version FROM users WHERE id=?',(user['id'],)).fetchone()[0] != flow['session_version']):
                         raise RegistryError('Account changed during linking',409)
                     account = db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=?',(user['id'],)).fetchone()[0]
                     if existing and existing[0]!=account: raise RegistryError('Identity is already linked to another account',409)
-                    if not existing: db.execute('INSERT INTO linked_identities VALUES (?,?,?)',(name,subject,account))
+                    if not existing: db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',(name,subject,account))
                     user = db.execute('SELECT id,session_version FROM users WHERE id=?',(user['id'],)).fetchone()
                 else:
                     try:
@@ -426,7 +701,14 @@ class FederationCore:
                     if not user: raise RegistryError('Identity is not linked. Sign in with your invited account and link it first.',403)
                     if not native:
                         token,csrf = secrets.token_hex(32),secrets.token_hex(32)
-                        db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',(digest(token),user['id'],user['session_version'],csrf,int(time.time())+SESSION_AGE))
+                        issue_session(db, token, user['id'], user['session_version'], csrf)
+                # Refresh display metadata only after the verified link or
+                # existing sign-in has succeeded. A missing optional claim must
+                # not erase previously supplied profile information.
+                db.execute("""UPDATE linked_identities SET
+                    profile_name=COALESCE(NULLIF(?, ''),profile_name),
+                    profile_email=COALESCE(NULLIF(?, ''),profile_email)
+                    WHERE provider=? AND subject=?""", (identity.name,identity.email,name,subject))
                 if native:
                     # No session token is minted for the external browser. The
                     # device must redeem its separate claim against this proof.
@@ -469,7 +751,7 @@ class Federation(FederationCore):
         from aiohttp import web
         if self.origin:
             self.require_origin(request)
-        return web.json_response({'providers': sorted(self.config)})
+        return web.json_response(self.provider_status(request))
 
     async def start(self, request):
         from cf.hosted.ucreg import body_json, success

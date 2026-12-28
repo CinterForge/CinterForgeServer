@@ -379,6 +379,87 @@ def _parse_steam_loginusers_vdf(text):
         users[current_id] = current
     return users
 
+def _local_steam_users():
+    """Read Steam's existing client metadata; do not expose private login names."""
+    for path in _steam_loginusers_paths():
+        try:
+            if path.is_file() and path.stat().st_size <= 4 * 1024 * 1024:
+                yield _parse_steam_loginusers_vdf(path.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            # A client cache is optional; never block an account response.
+            continue
+
+
+def local_linked_steam_profiles(snapshot):
+    """Decorate a successful private account snapshot with exact local matches.
+
+    A cached PersonaName is presentation only, not provider authentication,
+    ownership, a saved identity claim, or proof of current Steam sign-in.
+    Do not infer names from the active/most recent account, AccountName,
+    environment overrides, machine name, or an unmatched cache entry.
+    """
+    identities = snapshot.get("connected_identities", ()) if isinstance(snapshot, dict) else ()
+    if not isinstance(identities, list):
+        return False
+    missing = {}
+    for identity in identities:
+        if not isinstance(identity, dict) or identity.get("provider") != "steam" or identity.get("name"):
+            continue
+        subject = identity.get("reference")
+        if isinstance(subject, str) and re.fullmatch(r"[0-9]{15,20}", subject):
+            missing[subject] = identity
+    changed = False
+    if missing:
+        for users in _local_steam_users():
+            for subject in tuple(missing):
+                name = users.get(subject, {}).get("PersonaName", "")
+                name = "".join(c for c in name if c.isprintable()).strip()[:254]
+                if name:
+                    missing[subject]["name"] = name
+                    missing[subject]["name_source"] = "local_steam_client"
+                    del missing[subject]
+                    changed = True
+            if not missing:
+                break
+    return changed
+
+
+async def resolve_linked_steam_profiles(snapshot):
+    """Resolve display metadata without repeating OpenID or changing ownership.
+
+    Called only in the existing Server-owned native runtime. The account
+    snapshot has already been authenticated by the account authority. A local
+    exact match is sufficient; otherwise reuse the existing Web API resolver
+    with the existing private developer credential. Never use AccountName.
+    """
+    import asyncio
+    from cf.hosted.federation import Federation, FederationCore, developer_credentials
+    changed = await asyncio.to_thread(local_linked_steam_profiles, snapshot)
+    missing = [identity for identity in snapshot.get("connected_identities", [])
+               if isinstance(identity, dict) and identity.get("provider") == "steam"
+               and not identity.get("name") and isinstance(identity.get("reference"), str)
+               and re.fullmatch(r"[0-9]{17}", identity["reference"])]
+    if not missing:
+        return changed
+    resolver = FederationCore(None, None, developer_credentials(), Federation.native_http)
+    # A single bounded batch instead of separate calls per connected account.
+    # Stay inside the existing account-client request deadline.
+    subjects = [identity['reference'] for identity in missing]
+    try:
+        results = await asyncio.wait_for(resolver.steam_profiles(subjects[:100]), timeout=8)
+    except asyncio.TimeoutError:
+        results = {}
+    for identity in missing:
+        name, status = results.get(identity['reference'], ('', 'unavailable'))
+        if name:
+            identity['name'] = name
+            identity['name_source'] = 'steam_web_api'
+        else:
+            identity['name_status'] = status
+        changed = True
+    return changed
+
+
 def get_visible_steam_persona_name(steam_id_64=""):
     """Return Steam's visible PersonaName from loginusers.vdf.
 
@@ -389,24 +470,18 @@ def get_visible_steam_persona_name(steam_id_64=""):
     """
     wanted = str(steam_id_64 or "").strip()
     fallback = ""
-    for path in _steam_loginusers_paths():
-        try:
-            if not path.exists():
+    for users in _local_steam_users():
+        if wanted and wanted in users:
+            persona = str(users[wanted].get("PersonaName") or "").strip()
+            if persona:
+                print_log(f"Steam visible PersonaName: {persona}")
+                return persona
+        for _steamid, data in users.items():
+            persona = str(data.get("PersonaName") or "").strip()
+            if not persona:
                 continue
-            users = _parse_steam_loginusers_vdf(path.read_text(encoding="utf-8", errors="ignore"))
-            if wanted and wanted in users:
-                persona = str(users[wanted].get("PersonaName") or "").strip()
-                if persona:
-                    print_log(f"Steam visible PersonaName: {persona}")
-                    return persona
-            for _steamid, data in users.items():
-                persona = str(data.get("PersonaName") or "").strip()
-                if not persona:
-                    continue
-                if not fallback or str(data.get("MostRecent") or "") == "1":
-                    fallback = persona
-        except Exception as e:
-            print_log(f"Steam loginusers parse failed for {path}: {e}")
+            if not fallback or str(data.get("MostRecent") or "") == "1":
+                fallback = persona
     if fallback:
         print_log(f"Steam visible PersonaName fallback: {fallback}")
         return fallback

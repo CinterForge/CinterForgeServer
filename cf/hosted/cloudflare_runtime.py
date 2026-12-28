@@ -372,7 +372,7 @@ def private_json(path, value):
 
 def legacy_snapshot(path):
     """Read the old account database without opening it as a writable authority."""
-    from cf.hosted.account_api import MIGRATION_TABLES, SEQUENCE_TABLES, MIGRATION_LIMIT
+    from cf.hosted.account_api import MIGRATION_TABLES, SEQUENCE_TABLES, MIGRATION_LIMIT, IDENTITY_PROFILE_COLUMNS
     if not path.is_file() or path.is_symlink():
         raise RuntimeError('Existing UCReg migration source is not a regular database')
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
@@ -387,9 +387,23 @@ def legacy_snapshot(path):
         result = {}
         for name, columns in MIGRATION_TABLES.items():
             actual = [row[1] for row in db.execute('PRAGMA table_info('+name+')')]
-            if actual != columns.split():
+            expected = columns.split()
+            allowed = (expected, expected + IDENTITY_PROFILE_COLUMNS.split()) if name == 'linked_identities' else (expected,)
+            if name == 'sessions':
+                allowed += (expected + ['federation_confirmed_at'],)
+            if name == 'accounts':
+                allowed += (expected + ['minecraft_profile'],)
+            if name == 'federation_flows':
+                allowed += (expected + ['resource'],)
+            if actual not in allowed:
                 raise RuntimeError('Existing UCReg schema differs for '+name+'; no data was changed')
-            result[name] = [list(row) for row in db.execute('SELECT '+','.join(actual)+' FROM '+name+' ORDER BY rowid')]
+            # Recent confirmation is transient; do not transfer it or change the legacy fingerprint.
+            selected = expected if name == 'sessions' else actual
+            # Preserve the existing legacy fingerprint for empty additive fields.
+            if name in ('accounts', 'federation_flows') and actual != expected:
+                if not db.execute("SELECT 1 FROM "+name+" WHERE "+actual[-1]+"<>'' LIMIT 1").fetchone():
+                    selected = expected
+            result[name] = [list(row) for row in db.execute('SELECT '+','.join(selected)+' FROM '+name+' ORDER BY rowid')]
         sequences = dict(db.execute('SELECT name,seq FROM sqlite_sequence'))
         if set(sequences) - SEQUENCE_TABLES:
             raise RuntimeError('Unexpected UCReg ID sequence; no migration performed')
@@ -585,11 +599,11 @@ def exercise_application(token, legacy=None):
         result, _ = json_account('POST', '/bootstrap', token, admin)
     if result.get('created') is not True:
         raise RuntimeError('Expected a fresh isolated account store')
-    json_account('GET', '/api/me.php', token, status=401)
-    json_account('POST', '/api/login.php', token, dict(admin, password='incorrect password'), status=401)
-    _, cookie = json_account('POST', '/api/login.php', token, admin)
+    json_account('GET', '/api/v1/accounts/me', token, status=401)
+    json_account('POST', '/api/v1/auth/login', token, dict(admin, password='incorrect password'), status=401)
+    _, cookie = json_account('POST', '/api/v1/auth/login', token, admin)
     ah = {'Cookie': cookie.split(';', 1)[0]}
-    me, _ = json_account('GET', '/api/me.php', token, headers=ah)
+    me, _ = json_account('GET', '/api/v1/accounts/me', token, headers=ah)
     ah['X-CSRF-Token'] = me['csrf_token']
     # Verify the real browser entrypoint can create and consume a persisted
     # authorization flow without contacting an external provider or real account.
@@ -639,18 +653,18 @@ def exercise_application(token, legacy=None):
         if me['cinterforge_id'] != expected:
             raise RuntimeError('Migration changed the existing CinterForge ID')
         # Exercise the shared CSV mutation and check the legacy ID high-water mark.
-        json_account('POST', '/api/bulk_upload.php', token,
+        json_account('POST', '/api/v1/registry/bulk', token,
                      {'type':'cards','csv':'name,description\nMigrated fixture,Local acceptance\n'}, ah)
-        cards, _ = json_account('GET', '/api/search.php?q=Migrated%20fixture', token, headers=ah)
+        cards, _ = json_account('GET', '/api/v1/registry/search?q=Migrated%20fixture', token, headers=ah)
         # The legacy search returns a result envelope; check the actual row below.
         found = cards.get('cards', cards.get('results', [])) if isinstance(cards, dict) else cards
         if not any(row.get('name') == 'Migrated fixture' and row.get('id', 0) > 100 for row in found):
             raise RuntimeError('Migrated account card sequence was not preserved')
-    created, _ = json_account('POST', '/api/manage_users.php', token, dict(member, action='create', role='member'), ah)
-    json_account('POST', '/api/manage_users.php', token, dict(member, action='create', role='member'), ah, 409)
-    _, cookie = json_account('POST', '/api/login.php', token, member)
+    created, _ = json_account('POST', '/api/v1/admin/users', token, dict(member, action='create', role='member'), ah)
+    json_account('POST', '/api/v1/admin/users', token, dict(member, action='create', role='member'), ah, 409)
+    _, cookie = json_account('POST', '/api/v1/auth/login', token, member)
     mh = {'Cookie': cookie.split(';', 1)[0]}
-    profile, _ = json_account('GET', '/api/me.php', token, headers=mh)
+    profile, _ = json_account('GET', '/api/v1/accounts/me', token, headers=mh)
     mh['X-CSRF-Token'] = profile['csrf_token']
     if profile['cinterforge_id'] != created['cinterforge_id'] or profile['entitlements']:
         raise RuntimeError('New account snapshot does not match created identity')
@@ -675,15 +689,15 @@ def verify_application(token, state):
     json_account('GET',native_return,token,headers=proof,status=401)
     json_account('POST','/api/v1/auth/native/claim',token,claim,client,status=401)
     json_account('POST','/api/v1/auth/native/claim',token,claim,client,status=401)
-    profile, _ = json_account('GET', '/api/me.php', token, headers=state['member'])
+    profile, _ = json_account('GET', '/api/v1/accounts/me', token, headers=state['member'])
     if profile['cinterforge_id'] != state['profile']['cinterforge_id'] or profile['entitlements'] != ['code']:
         raise RuntimeError('Account session or grant did not survive Workers restart')
     json_account('POST', '/api/v1/admin/licenses', token, dict(state['change'], action='revoke'), state['admin'])
-    profile, _ = json_account('GET', '/api/me.php', token, headers=state['member'])
+    profile, _ = json_account('GET', '/api/v1/accounts/me', token, headers=state['member'])
     if profile['entitlements']:
         raise RuntimeError('Revocation did not update the live account')
-    json_account('POST', '/api/logout.php', token, {}, state['member'])
-    json_account('GET', '/api/me.php', token, headers=state['member'], status=401)
+    json_account('POST', '/api/v1/auth/logout', token, {}, state['member'])
+    json_account('GET', '/api/v1/accounts/me', token, headers=state['member'], status=401)
 
 
 if __name__ == '__main__':

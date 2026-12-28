@@ -20,7 +20,7 @@ from cf.hosted.accounts import Accounts, LICENSE_PRODUCTS
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, CARD_COLUMNS, RegistryError,
     digest, password_hash, verify_password, text_field, email_field, row_id,
     active_field, role_field, scope_field, expiration, provision_account,
-    account_snapshot, valid_csrf, session, SCHEMA, migrate_accounts, migrate)
+    account_snapshot, valid_csrf, session, issue_session, SCHEMA, migrate_accounts, migrate)
 
 def login(transaction, email, password, previous):
     # Verify outside the write transaction; recheck version/hash before
@@ -39,8 +39,7 @@ def login(transaction, email, password, previous):
         db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
         if re.fullmatch(r'[0-9a-f]{64}', previous or ''):
             db.execute('DELETE FROM sessions WHERE digest=?', (digest(previous),))
-        db.execute('INSERT INTO sessions VALUES (?,?,?,?,?)',
-                   (digest(token), user['id'], current['session_version'], csrf, now+SESSION_AGE))
+        issue_session(db, token, user['id'], current['session_version'], csrf)
         return token, csrf, current['role']
     return transaction(issue)
 
@@ -169,9 +168,12 @@ class AccountAPI:
     def __init__(self, transaction):
         self.transaction = transaction
 
-    def me(self, request, body=None):
+    def account_me(self, request, body=None):
+        if 'Authorization' in request.headers:
+            raise RegistryError('Account access requires a browser session', 401)
         def operation(db):
             user = dict(session(db, request))
+            user.pop('federation_confirmed_at', None)
             user.update(account_snapshot(db, user['id']))
             return user
         user = self.transaction(operation)
@@ -179,14 +181,44 @@ class AccountAPI:
         user['permissions'] = {key: user['role']=='admin' for key in ('manageUsers','manageTokens')}
         return user
 
-    def account_me(self, request, body=None):
-        if 'Authorization' in request.headers:
-            raise RegistryError('Account access requires a browser session', 401)
-        return self.transaction(lambda db: account_snapshot(db, session(db, request)['id']))
-
     def logout(self, request, body=None):
         self.transaction(lambda db: logout_session(db, request, request.headers.get('X-CSRF-Token', '')))
         return success()
+
+    def unlink_identity(self, request, body=None):
+        # A removal is scoped to the signed-in account, never an admin-wide
+        # identity operation. Password sign-in remains available.
+        if 'Authorization' in request.headers:
+            raise RegistryError('Account access requires a browser session', 401)
+        provider, reference = body.get('provider'), body.get('reference')
+        game_profile = body.get('resource') == 'minecraft'
+        if 'resource' in body and (not game_profile or provider is not None or reference is not None):
+            raise RegistryError('Choose a single connected resource')
+        if not game_profile and (not isinstance(provider, str) or not isinstance(reference, str) or not provider or not reference):
+            raise RegistryError('Choose a connected account')
+        def operation(db):
+            actor = session(db, request, mutate=True)
+            account = account_snapshot(db, actor['id'])['cinterforge_id']
+            if game_profile:
+                if not db.execute("UPDATE accounts SET minecraft_profile='' WHERE id=? AND minecraft_profile<>''", (account,)).rowcount:
+                    raise RegistryError('Minecraft connection not found',404)
+            else:
+                matches = [row[0] for row in db.execute('SELECT subject FROM linked_identities WHERE account_id=? AND provider=?', (account, provider))
+                           if Accounts.identity_reference(provider, row[0]) == reference]
+                if len(matches) != 1:
+                    raise RegistryError('Connected account not found', 404)
+                db.execute('DELETE FROM linked_identities WHERE account_id=? AND provider=? AND subject=?', (account, provider, matches[0]))
+            # Revoke other sessions and cancel pending linking; the currently
+            # authorized account remains usable and keeps its licenses.
+            token_digest = digest(request.cookies[COOKIE])
+            db.execute('UPDATE users SET session_version=session_version+1 WHERE id=?', (actor['id'],))
+            db.execute('DELETE FROM sessions WHERE user_id=? AND digest<>?', (actor['id'], token_digest))
+            db.execute('UPDATE sessions SET session_version=session_version+1 WHERE digest=?', (token_digest,))
+            db.execute('DELETE FROM federation_flows WHERE user_id=?', (actor['id'],))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='native_federation_handoffs'").fetchone():
+                db.execute('DELETE FROM native_federation_handoffs WHERE user_id=?', (actor['id'],))
+            return success()
+        return self.transaction(operation)
 
     def users(self, request, body=None):
         action = body.get('action')
@@ -283,7 +315,7 @@ class AccountAPI:
         return self.transaction(operation)
 
     def cards(self, request, body=None):
-        action = 'create' if request.path.endswith('/add_card.php') else body.get('action')
+        action = body.get('action')
         if action not in ('read','create','update','delete'):
             raise RegistryError('Invalid action')
         def operation(db):
@@ -439,6 +471,7 @@ class AccountAPI:
             db.execute('DELETE FROM sessions WHERE user_id=?',(identifier,))
             db.execute('DELETE FROM federation_flows WHERE user_id=?',(identifier,))
             count = db.execute('DELETE FROM linked_identities WHERE account_id=?',(target[0],)).rowcount
+            db.execute("UPDATE accounts SET minecraft_profile='' WHERE id=?", (target[0],))
             db.execute('UPDATE credentials SET revoked=1 WHERE account_id=?',(target[0],))
             db.execute('INSERT INTO account_recoveries(actor_account,target_account,reason,identities_revoked,created) VALUES (?,?,?,?,?)',(actor_account,target[0],reason,count,int(time.time())))
             return success(identities_revoked=count,cinterforge_id=target[0]), identifier==actor['id']
@@ -479,6 +512,18 @@ MIGRATION_TABLES = {
 SEQUENCE_TABLES = frozenset(('users', 'cards', 'api_tokens', 'assets', 'token_logs'))
 MIGRATION_LIMIT = 8 * 1024 * 1024
 MIGRATION_KEY = 'local_legacy_snapshot_sha256'
+IDENTITY_PROFILE_COLUMNS = 'profile_name profile_email'
+
+
+def migration_columns(name, entries):
+    columns = MIGRATION_TABLES[name]
+    if name == 'linked_identities' and entries and isinstance(entries[0], list) and len(entries[0]) == 5:
+        return columns + ' ' + IDENTITY_PROFILE_COLUMNS
+    if name == 'accounts' and entries and isinstance(entries[0], list) and len(entries[0]) == 5:
+        return columns + ' minecraft_profile'
+    if name == 'federation_flows' and entries and isinstance(entries[0], list) and len(entries[0]) == 8:
+        return columns + ' resource'
+    return columns
 
 
 def snapshot_digest(snapshot):
@@ -514,6 +559,7 @@ def import_local_snapshot(transaction, snapshot):
         raise RegistryError('Unsupported local account migration schema', 409)
     for name, columns in MIGRATION_TABLES.items():
         entries = tables[name]
+        columns = migration_columns(name, entries) if isinstance(entries, list) else columns
         if not isinstance(entries, list) or any(not isinstance(row, list) or len(row) != len(columns.split()) or any(
                 value is not None and not isinstance(value, str) and
                 (type(value) is not int or abs(value) > 2**53-1) for value in row) for row in entries):
@@ -539,6 +585,7 @@ def import_local_snapshot(transaction, snapshot):
             db.execute('DELETE FROM ' + name)
         for name, columns in MIGRATION_TABLES.items():
             entries = tables[name]
+            columns = migration_columns(name, entries)
             if entries:
                 db.executemany('INSERT INTO ' + name + '(' + ','.join(columns.split()) + ') VALUES (' +
                                ','.join('?' for _ in columns.split()) + ')', entries)
@@ -582,14 +629,15 @@ def bootstrap_local(transaction, email, password, snapshot=None):
     return transaction(create_database)
 
 
-# The existing UCReg URLs; the transport adapters do not implement account rules.
+# Canonical versioned UCReg URLs; the transport adapters do not implement account rules.
 JSON_ROUTES = {
-    ('POST','/api/login.php'): 'login',
-    ('GET','/api/me.php'): 'me', ('GET','/api/v1/accounts/me'): 'account_me',
-    ('POST','/api/logout.php'): 'logout', ('POST','/api/manage_users.php'): 'users',
-    ('POST','/api/v1/admin/licenses'): 'licenses', ('GET','/api/admin_stats.php'): 'stats',
-    ('GET','/api/search.php'): 'search', ('GET','/api/check_card.php'): 'check',
-    ('POST','/api/admin.php'): 'cards', ('POST','/api/add_card.php'): 'cards',
-    ('POST','/api/manage_tokens.php'): 'tokens', ('POST','/api/assets.php'): 'assets',
+    ('POST','/api/v1/auth/login'): 'login',
+    ('GET','/api/v1/accounts/me'): 'account_me',
+    ('POST','/api/v1/accounts/identities/unlink'): 'unlink_identity',
+    ('POST','/api/v1/auth/logout'): 'logout', ('POST','/api/v1/admin/users'): 'users',
+    ('POST','/api/v1/admin/licenses'): 'licenses', ('GET','/api/v1/admin/stats'): 'stats',
+    ('GET','/api/v1/registry/search'): 'search', ('GET','/api/v1/registry/cards/check'): 'check',
+    ('POST','/api/v1/registry/cards'): 'cards',
+    ('POST','/api/v1/admin/tokens'): 'tokens', ('POST','/api/v1/registry/assets'): 'assets',
     ('POST','/api/v1/auth/password'): 'change_password', ('POST','/api/v1/admin/recovery'): 'recover_account',
 }
