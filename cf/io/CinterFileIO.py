@@ -3221,9 +3221,18 @@ def cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=False):
   from cf.io.CinterUCI import get_cached_embedded_json_blobs
   storage = application_root(os.environ.get("CINTERFORGE_DESKTOP_USER_DATA_ROOT") or None, create=True)
   configured = os.environ.get("CINTERFORGE_DESKTOP_CATALOG_ROOT", "").strip()
-  packaged = Path(configured).resolve() if configured else None
-  if packaged is not None and not packaged.is_relative_to(Path(cinterforgeAppRootPath()).resolve()):
-    raise RuntimeError(f"Desktop Card catalog is outside application resources: {packaged}")
+  packaged = None
+  if configured:
+    # Resolve the distribution input or the ordinary native Catalog through
+    # the existing signed installer contract. The data need not live in the
+    # app bundle; arbitrary caller-selected locations are not accepted.
+    from CinterForgeOfflineCatalog import resolve as resolve_catalog
+    service = Path(__file__).resolve().parents[3]
+    if not service.is_relative_to(Path(cinterforgeAppRootPath()).resolve()):
+      raise RuntimeError(f"Desktop Card service is outside application resources: {service}")
+    packaged = resolve_catalog(service, storage)
+    if Path(configured) != packaged:
+      raise RuntimeError(f"Desktop Card catalog differs from authorized source: {configured}")
 
   def pack_metadata(card):
     blobs = get_cached_embedded_json_blobs(str(card)) or {}
