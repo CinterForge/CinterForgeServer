@@ -1493,7 +1493,7 @@ const {Cinter}=context;
  // application initializer, not a UCReg Login tab. Stub unrelated workspace boot.
  window.CINTERFORGE_DESKTOP_HOST=false;window.location=new URL('http://localhost:20380/?account=1&keep=1');
  let opened=[],selected=[];
- window.CinterSettingsPanel={openAccountReturn:()=>opened.push('account-return')};
+ window.CinterSettingsPanel={openAccountReturn:()=>opened.push('account-return'),open:section=>opened.push(section)};
  window.history={state:null,replaceState:(state,title,url)=>{window.location=new URL(url)}};
  Cinter.Web.enabled=true;Cinter.gWebFullAccess=true;
  Cinter.InitializeStage=()=>{};Cinter.InitializeComponents=()=>{};Cinter.InitializeWorkspaces=done=>done();
@@ -1503,6 +1503,12 @@ const {Cinter}=context;
  Cinter.InitializeApplication();await Promise.resolve();await Promise.resolve();
  assert.deepEqual(selected,['Universe']);assert.deepEqual(opened,['account-return']);
  assert.equal(window.location.search,'?keep=1');
+ window.CINTERFORGE_DESKTOP_HOST=true;
+ const offered={...profile('NEW123'),java_connection_offer:{id:'one',name:'JavaFixture'}};
+ a.publish('authenticated',offered);assert.deepEqual(opened,['account-return','account-federation']);
+ a.publish('authenticated',{...offered,entitlements:['code']});assert.equal(opened.length,2);
+ a.publish('authenticated',{...offered,java_connection_offer:{id:'two',name:'Other'}});assert.equal(opened.length,3);
+ window.CINTERFORGE_DESKTOP_HOST=false;a.publish('authenticated',{...offered,java_connection_offer:{id:'three',name:'Other'}});assert.equal(opened.length,3);
  console.log('Account lifecycle, grant refresh, network loss, expiry, stale session responses and callback navigation passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -1940,6 +1946,17 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
  const gameButton=gameRow.children[1].children[0];assert.equal(gameButton.textContent,'Change Bedrock account');
  input.value='fixture-password';await gameButton.onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'microsoft',mode:'link',resource:'minecraft',current_password:'fixture-password'},'fixture-csrf']);
  assert.equal(redirects.length,3);redirects.pop();
+ // New local Java joins require a single explicit decision; no name or UUID is sent by the browser.
+ account.minecraft_profile={java:{name:'OldUnconfirmed',source:'local_server'},bedrock:{name:'Xbox Fixture'}};
+ account.java_connection_offer={id:'fixture-offer',name:'NewPlayer',replaces:'OldUnconfirmed'};
+ workspace.isVisible=()=>false;let decisions=0;workspace.RefreshUCRegAccount=async(r,fresh)=>{assert.equal(r,root);assert(fresh);decisions++;};
+ await render({status:'authenticated',account});
+ let javaPrompt=button('microsoft').list.children.at(-1);
+ assert(javaPrompt.children[0].textContent.includes('Replace Minecraft Java player OldUnconfirmed with NewPlayer?'));
+ assert(button('microsoft').list.children.at(-2).children[0].children.some(n=>n.textContent==='Minecraft Java: Log into a Minecraft Java server managed by Terminal'));
+ await javaPrompt.children[1].children[1].onclick();assert.deepEqual(calls.at(-1),['/api/v1/accounts/minecraft/java/confirm',{offer:'fixture-offer',accept:false},'fixture-csrf']);
+ await javaPrompt.children[1].children[0].onclick();assert.deepEqual(calls.at(-1),['/api/v1/accounts/minecraft/java/confirm',{offer:'fixture-offer',accept:true},'fixture-csrf']);assert.equal(decisions,2);
+ delete account.java_connection_offer;
  delete account.minecraft_profile;
  // Recent authorization must omit the password, and stale server policy must ask for it.
  workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers:['steam'],link_confirmation_required:false};const error=Error('Confirm your CinterForge password to connect services');error.status=428;throw error;};
@@ -2473,18 +2490,51 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                         db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=?',(json.dumps(game),me['cinterforge_id']))
                     httpd.craftmaster_admin_process=Mock();httpd.craftmaster_admin_process.poll.return_value=None
                     observed={'session':'a'*32,'sequence':1,'player':{'name':'JavaFixture','uuid':'01234567-89ab-4cde-8fab-0123456789ab'}}
+                    route='/api/v1/accounts/minecraft/java/confirm'
                     with patch('runtime.CinterForgeCraftMasterMap.management_request',return_value=observed) as observation:
-                        status,profile,_=call('GET','/api/v1/accounts/me');self.assertEqual(status,200)
+                        status,pending,_=call('GET','/api/v1/accounts/me');self.assertEqual(status,200)
+                        offer=pending['java_connection_offer']
+                        self.assertEqual(offer['name'],'JavaFixture')
+                        self.assertEqual(pending['minecraft_profile'],game)
+                        observation.assert_called_once_with('/api/craftmaster/manage/java-connection-observation',{},optional=True,timeout=2)
+                        with registry.transaction() as db:
+                            self.assertEqual(account_snapshot(db,me['id'])['minecraft_profile'],game)
+                        self.assertEqual(call('GET','/api/v1/accounts/me')[1]['java_connection_offer'],offer)
+                        self.assertEqual(call('POST','/api/v1/auth/native/java-observation',observed['player'],me['csrf_token'])[0],404)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True,'name':'Forged'},me['csrf_token'])[0],400)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True},'wrong')[0],403)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True},me['csrf_token'],cookie='cinter_native=fixture-native')[0],409)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':False},me['csrf_token'])[0],200)
+                        self.assertNotIn('java_connection_offer',call('GET','/api/v1/accounts/me')[1])
+                        self.assertEqual(call('GET','/api/v1/accounts/me')[1]['minecraft_profile'],game)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True},me['csrf_token'])[0],409)
+                        # The next actual join can be approved, exactly once.
+                        observed['sequence']=2
+                        offer=call('GET','/api/v1/accounts/me')[1]['java_connection_offer']
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True},me['csrf_token'])[0],200)
+                        self.assertEqual(call('POST',route,{'offer':offer['id'],'accept':True},me['csrf_token'])[0],409)
+                        profile=call('GET','/api/v1/accounts/me')[1]
+                        self.assertNotIn('java_connection_offer',profile)
                         self.assertEqual(profile['minecraft_profile']['java']['name'],'JavaFixture')
                         self.assertEqual(profile['minecraft_profile']['java']['source'],'local_server')
+                        self.assertTrue(profile['minecraft_profile']['java']['confirmed'])
                         self.assertEqual(profile['minecraft_profile']['bedrock'],game['bedrock'])
                         self.assertEqual(profile['cinterforge_id'],me['cinterforge_id'])
                         self.assertEqual(profile['entitlements'],[])
-                        observation.assert_called_once_with('/api/craftmaster/manage/java-connection-observation',{},optional=True,timeout=2)
-                        self.assertEqual(call('POST','/api/v1/auth/native/java-observation',observed['player'],me['csrf_token'])[0],404)
                         with registry.transaction() as db:
                             self.assertEqual(account_snapshot(db,me['id'])['minecraft_profile'],profile['minecraft_profile'])
                             self.assertEqual(db.execute('SELECT count(*) FROM linked_identities').fetchone()[0],3)
+                        observed['sequence']=3
+                        self.assertNotIn('java_connection_offer',call('GET','/api/v1/accounts/me')[1])
+                        observed['sequence']=4
+                        observed['player']={'name':'OtherPlayer','uuid':'01234567-89ab-4cde-8fab-0123456789ac'}
+                        other=call('GET','/api/v1/accounts/me')[1]
+                        self.assertEqual(other['java_connection_offer']['replaces'],'JavaFixture')
+                        self.assertEqual(other['minecraft_profile'],profile['minecraft_profile'])
+                        # A changed/ambiguous receipt invalidates the outstanding approval.
+                        observed['sequence']=5;observed['player']=None
+                        self.assertEqual(call('POST',route,{'offer':other['java_connection_offer']['id'],'accept':True},me['csrf_token'])[0],409)
+                        self.assertEqual(call('GET','/api/v1/accounts/me')[1]['minecraft_profile'],profile['minecraft_profile'])
                         self.assertEqual(call('POST','/api/v1/accounts/identities/unlink',{'resource':'minecraft'},me['csrf_token'])[0],200)
                         self.assertNotIn('minecraft_profile',call('GET','/api/v1/accounts/me')[1])
                     httpd.craftmaster_admin_process=None

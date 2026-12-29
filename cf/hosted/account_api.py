@@ -191,7 +191,7 @@ class AccountAPI:
         The private transport has already restricted the source to an authenticated
         local Java join. Never grant a license or create a linked login identity.
         """
-        if 'Authorization' in request.headers or set(body) != {'name','uuid','expected_profile'}:
+        if 'Authorization' in request.headers or set(body) != {'name','uuid','expected_profile','confirmed'} or type(body['confirmed']) is not bool:
             raise RegistryError('Invalid local Java observation',403)
         name, identifier = body['name'],body['uuid']
         if (not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{1,16}',name)
@@ -206,11 +206,13 @@ class AccountAPI:
                 raise RegistryError('Minecraft connection changed during observation',409)
             profile=previous or {'java':{'name':'','status':''},'bedrock':{'name':'','status':''}}
             old=profile.get('java',{})
-            # A separately authorized profile wins. Never replace a different
-            # previously selected local player automatically.
-            if old.get('name') and (old.get('source')!='local_server' or old.get('uuid')!=identifier):
-                return success(minecraft_profile=profile)
-            profile['java']={'name':name,'status':'','source':'local_server','uuid':identifier}
+            # Separately authorized profiles are not replaced by local observations.
+            if old.get('name') and old.get('source')!='local_server':
+                raise RegistryError('Java profile already authorized separately',409)
+            # Only explicit native approval can add or replace a local UUID.
+            if not body['confirmed'] and not (old.get('uuid')==identifier and old.get('confirmed') is True):
+                raise RegistryError('Confirm the local Java connection first',403)
+            profile['java']={'name':name,'status':'','source':'local_server','uuid':identifier,'confirmed':True}
             db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=?',(json.dumps(profile),account))
             return success(minecraft_profile=profile)
         return self.transaction(operation)
