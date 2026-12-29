@@ -1,118 +1,52 @@
-# CinterForgeServer
+# CinterForge WebApp
 
-Public CinterForge Python service and command entrypoint. The Server Python
-package is **`cf`**; the user-facing command is **`./Cinter`**.
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
 
-```bash
-./Cinter setup
-./Cinter run
-./Cinter build cfimage linux Release  # delegates to CinterForgeOS/CFOS
-```
+### Native release integration — December 28
 
-The full Server entrypoint is `CinterCore.py`, and Python dependencies are
-specified by `requirements.txt`. The managed Python environment is staged in
-the **sibling `Builds` directory**, not the source checkout.
+The existing Terminal native Build invokes `tools/build_integrated_webapps.py` for the current authored Hugo frontend, not an obsolete self-consistent corporate-site bundle. Development and release use the same native producer; the existing development intermediate uses the local Pack catalog, while `Builds/WebApps/CinterForgeWebApp/2026` uses the approved published Plugins Collection metadata and the existing bundle manifest format. Both use prepared Code, Voxel, Converter and approved browser content. Validate current controllers, registry, SVG sprite and catalog before promoting the complete native candidate through the existing Terminal build-time tree transaction. This is an explicit build-time dependency on Terminal's transaction implementation and ServerSDK cleanup, not a new runtime dependency. No new user command or alternate site. Actual Hugo compilation, installed UI and native release acceptance remain pending.
 
-`cf/build_cinterforge/` retains Server-owned data, registries, asset preparation,
-publishing and Python environment utilities. The macOS/Linux/Windows Creative
-Suite application lifecycle, adapters and recipes are **owned by the sibling
-`CinterForgeOS/build/creativeSuite/` directory**; they are not duplicated in
-this repository. The former package path `cinter/` is retired.
+### Integrated WebApp and Converter (target and current gap)
 
-For the OS image, use `CinterForgeOS/CFOS`; for conversion use
-`CinterForgeConverter/CC`; for the integrated Hugo WebApp use
-`CinterForgeWebApp/Cinter`.
+The integrated release lifecycle historically consumed CinterForgeWebApp through `cinterforge_website`; standalone live Hugo development is now owned by CinterForgeWebApp (see below). Converter owns Conversion Queue and Asset Search; the current frontend producer is `./CC build web` from Converter. The standard `./Cinter` Converter lifecycle and automatic WebApp consumption are planned, not delivered: current tests explicitly exclude the Converter vendor artifact and sibling build. Plugins invokes only Converter `setup-databases`, `databases`, `test-databases`; it does not build the frontend or native engine. Restore integration and acceptance before exposing the workspace. Target loopback Converter service: 20340, shared RuntimeEnv, native job/progress/cancel/error plumbing. Voxel owns Assets Report, Blockify, Assets commands and Terrain Atelier. Reuse local pinned Babylon, not CDN copies. Converter must consume independently installed provider indexes rather than bundle a unified search DB. Legacy CreativeSuite output paths and native packaging still need migration. No installed app writes into developer Builds.
 
-The canonical developer RuntimeEnv producer remains `cf/build_cinterforge/runtime/developer_runtime_bundle.py`, with tests in `cf/build_cinterforge/tests/`. The duplicate producer and superseded IF-maintenance copy of its suite are retired. Generated-tree cleanup is shared through `ServerSDK/Common/Hosting/filesystem.py`; actual macOS lifecycle acceptance of the December 28 recovery change is pending.
+### Product ownership and packaging (current plan)
 
-## Standard Server lifecycle
+Free CinterForge Terminal includes IF/retro games, Computer Museum, Collection, Cinter (built-in Pleias) and baseline Forge. Permanent Desktop workspaces: Terminal (default), Collection, Forge, Cinter and Registry where configured; dynamic native sessions remain. Registry discovery is distinct from Identifire recognition. Paid workspaces require installation and entitlement; paid unentitled commands hidden, entitled uninstalled and free uninstalled commands visible disabled, installed authorized commands enabled. Catalog lists every product, including Coming Soon. No fabricated purchases or entitlements. Commercial Installer Cards enable bundled software without a second payload Card.
 
-```bash
-./Cinter setup all
-./Cinter build all
-./Cinter stage all
-./Cinter test all
-./Cinter all all publish beta
-```
+| SKU ID | Scope |
+|---|---|
+| `CinterForgeCode` | IDE with embedded Terminal |
+| `CinterForgeConverter` | Conversion Queue (landing), Asset Search, shared native conversion engine |
+| `CinterForgePublisher` | CraftMaster and CraftMaster commands |
+| `CinterForgeVoxel` | Assets Report (landing), Voxel editor, Blockify, all Assets commands, Terrain Atelier |
+| `CinterForgeDesignerBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeDeveloperBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeUltimate` | Named bundle; exact grants pending approval |
 
-Use `mac`, `win`, `linux` or `all` in the platform position. Explicit standalone Publish is `./Cinter publish <platform> <channel>`. The default lifecycle still produces CinterEnv and RuntimeEnv. To run RuntimeEnv and ServerSDK without CinterEnv, use `./Cinter <setup|build|stage|test> runtimeenv <platform>`, `./Cinter publish runtimeenv <platform> <channel>`, or `./Cinter all runtimeenv <platform> publish <channel>`. This scope skips CinterEnv, includes Endstone and the headless Inform toolchain, independently resolves RuntimeEnv wheels (reusing verified prior wheels when available), shares existing native-library caches, and preserves the other environment entry in the remote manifest. macOS is the maintainer build host. Server-owned portable environment candidates, wheel inventories, Runtime packages, and staging are under sibling `Builds/Applications/CinterForgeServer`. Lifecycle logs are in the native application root under `Logs/CinterForgeServer/Lifecycle`, with stable operation/target filenames replaced per invocation. Shared DevTools remain in `Builds/Toolchains`. The old special targets are retired; delete `cf/runtime/lifecycle.py` if present from prior deliveries.
+Prices, bundle membership and release dates are not approved; the earlier $10 assumptions are financial-model placeholders only. Content Packs and paid Companion are separate. Stable CinterForge IDs, not Steam App IDs, determine product identity. Account/commerce comes after free Terminal acceptance. General-purpose conversion expansion follows Terminal and Companion.
 
-`all all` runs the Mac lifecycle first, then Linux and Windows, stopping at the first failed target. The `publish <channel>` suffix starts publication only after every requested target passes Test. A missing or incomplete shared IF browser tree or missing/empty third-party web closure fails Build before target Python environment assembly. Mac Setup owns the shared browser tree; Mac Build owns the resulting IF products. Fix the first Mac error rather than creating replacement directories or running foreign Builds. Read the original `all-mac.log` under the native Lifecycle logs before rerunning, since logs are replaced on invocation. Existing verified Python candidates remain reusable when their exact current input and member checks pass.
+## Standalone live Hugo development
 
-IF Setup explicitly acquires missing Bocfel WASM through the existing Eidolon producer before consolidating browser libraries. The finished `Builds/InteractiveFiction/Bocfel/Web` package (runtime, notices and producer manifest in its parent) is shared by headless traversal, optional replay and web-tool packaging. Subsequent Setup reuses the existing complete package; an incomplete package fails visibly. JavaScript remains the default gameplay backend.
+CinterForgeWebApp owns the shared Hugo frontend, including the UCReg workspace. The local browser uses the same WebApp source as Terminal. UCReg's Python account and Registry service lives in the sibling CinterForgeServer repository; neither `ucreg_website` nor `cinterforge_website` is needed to launch the live development shell. The legacy UCReg checkout is read-only migration input until its remaining functionality and data are migrated and tested; no changes there are required to run or test this application. The marketing site is a separate product.
 
-Mac IF Setup produces Graphviz from the existing maintainer Homebrew native dependency collector and uses the official pinned macOS Inform 10.1.2 prebuilt DMG (Inform 6 6.41), extracts only the headless CLI tools and Internal resources, and verifies the release checksum and native compilation. No third-party Inform source compilation during Setup. Source-built CLI receipts are no longer accepted; Setup replaces the obsolete compiler closure with the official prebuilt. Windows and Linux retain their existing official ZIP and Debian prebuilt acquisition. It does not download the old `cdndev.ucreg.io/interactive-fiction/tools` runtime bundle. The native Graphviz closure includes relocated plugins, redistribution notices, receipt hashes and real SVG/plain/PNG probes. GLib SPDX license files in the installed keg are collected directly; if the keg lacks the primary license, Setup acquires the exact installed formula’s GNOME source archive, verifies its recorded SHA-256, and copies the regular LICENSES members with provenance. Missing or invalid source notices are fatal. Existing verified native tools are reused. Foreign Setup uses retained tools or explicitly configured archives, otherwise directly acquires the existing upstream prerequisites; an explicitly configured download failure is fatal. Compiler identification probes use Inform 6 `-h1` and Inform 7 `-version` and reject failures. Setup also acquires the pinned standalone Inform 6 library 6/11 from IF Archive, verifies its archive SHA-256 and exact members, and retains its original readme and member receipt at `Builds/InteractiveFiction/Tools/Inform/Library/6.11`. The same library is sealed into all RuntimeEnv targets and used explicitly by standalone Inform 6 compilation; project-local PunyInform retains precedence. Verified official prebuilt compilers are not rebuilt to acquire the library. The real compilation/relocated environment Test remains required before Publish.
+From the Terminal checkout, the ordinary developer workflow is `git pull --ff-only` then `./Cinter all dev`. The lifecycle prepares the shared UCReg account environment and database automatically. Open the native development app, or quit it and use `./Cinter run local` from Terminal (delegates to the WebApp owner). The WebApp checkout also accepts `./Cinter run local` directly. No separate setup or initialization is necessary.
 
-Environment Test extracts a staged ZIP once into a visible disposable `Intermediates/EnvironmentAcceptance/<platform>-<arch>-<profile>` workspace (Linux on macOS uses guest-native extraction). The relocated file inventory and native probes are still verified. The workspace is removed on success or failure; a forcibly interrupted run can leave only the named workspace, and an existing workspace is an explicit error rather than a new copy. Stop active lifecycle operations before removing an abandoned workspace. Test never retains a full extracted environment. Verified Test receipts remain alongside the staged ZIPs, not in temporary directories. Native audits, last-command logs and Linux failure diagnostics use stable filenames under `Builds/Logs/CinterForgeServer/EnvironmentAcceptance/<platform>/<arch>/<profile>`. Existing Setup wheel caches and Build products are separate and unchanged.
+Open **http://localhost:20380/**. Edit the existing `layouts/`, `content/`, `Assets/SASS/`, `Assets/JS/`, or `static/` trees directly. Hugo watches the authored source and sends live reload events through the local host. Ctrl-C stops the launcher and its owned services. Stop any older standalone UCReg service or Terminal instance before switching hosts. The launcher binds loopback only and refuses port conflicts; it is not a deployment server.
 
-IF story packs and Starter resources follow the same distribution channels as the environment archives. `internal` uses `cdn-assets-dev/CinterForgeServer/Distribution/InteractiveFiction`, `beta` uses `cinterforge/CinterForgeServer/Distribution/beta/InteractiveFiction`, and public `release` uses `cinterforge/CinterForgeServer/Distribution/InteractiveFiction`. Each has `story-packs/` and `resources/` children. The normal Server Publish selects exactly its requested channel; `dryrun` performs no IF uploads. Setup preserves available local projects and bundles first; when restoration is needed it uses the explicit lifecycle Publish channel, `CINTERFORGE_IF_CHANNEL` for standalone Setup, or defaults to internal with maintainer credentials and release without them. Public distribution must have the necessary rights for the story and resource contents. Existing legacy R2 objects are not deleted.
+All local hosts use the same Server-owned Workers account database at `Builds/Applications/UCReg/Cloudflare/Data`. Fresh machines create a unique private bootstrap credential at `Builds/Applications/UCReg/Cloudflare/local-admin.json`; use it only for local login, change the password and remove the file securely. Existing databases and accounts are preserved. Open the global Settings → Account → Federation after ordinary `./Cinter run local`: Steam is available automatically, without an application secret, alternate build, environment variable or flag. Google, Microsoft and Discord become available when their real developer credentials are in the existing private CinterForge provider configuration; Apple and Cloudflare account OAuth use the separately deployed HTTPS development callback relay once it and their provider credentials are configured. The same account is used in native Dev; native federation uses the existing external-browser handoff. First-time verified provider sign-in creates a new member; a linked provider returns to the same account. To add a new service without creating another account, first sign in to the intended account and select Connect in Federation. No email-based merging. Provider-only accounts need no local password and must retain a sign-in method. Ordinary Dev remains Full. Existing account-policy/restricted invocations are retained only for explicit regression diagnostics, not for login or routine development. `./Cinter test local` runs account and gateway tests. Staging means a private application actually deployed on Cloudflare, not a local command. See [Cloudflare staging and local acceptance](readmes/Cloudflare-Staging.md).
 
+| Port | Owner |
+|---:|---|
+| 20380 | WebApp browser entry, same-origin Python API and live reload |
+| 20350 | UCReg API (same service and database) |
+| 20340 | Local Converter owner (started/stopped by launcher) |
+| 20381 | Internal Hugo development server |
+| 20383 | Existing public WebApp runtime adapter |
 
-The current implementation is partial: Setup acquires pinned interpreter archives and resolves platform-specific Python wheelhouses using the target interpreter. Build now installs the exact Setup wheel inventories offline into the target portable Python interpreters, and Stage copies and verifies those Python-only candidates. Linux candidates include the verified Cairo native closure and a generated executable `python/bin/cinter-python` (inside either environment ZIP), which resolves the installed root and supplies the bundled native loader path. Use that entrypoint with Python arguments or `-m`, not the build-time console-script shebangs. The existing Stage Test exercises that same launcher. Other native dependencies, console-script relocation, macOS/Windows native library provisioning and full environment assembly remain incomplete. Build/Stage also create the shared Endstone display candidate; incomplete phases return nonzero. Test and Publish are blocked until the actual target environments and acceptance exist. For the current Linux candidate checkpoint, invoke `./Cinter setup linux`, `./Cinter build linux`, `./Cinter stage linux`, and `./Cinter test linux` separately: the deliberate incomplete-environment exit status prevents the aggregate `all` workflow from reaching later phases. Stop if a phase fails for any other reason; no publication is authorized by a candidate check. See [deployment instructions](cf/runtime/DEPLOY.md) for standalone display prerequisites. The legacy developer virtual environment still uses its previous paths; moving that provisioning and its consumers remains outstanding. Existing working environments are not relocated in place.
+The launcher discovers installed Hugo via `CINTER_HUGO`, PATH or the native CinterForge Hugo tool on macOS. Dart Sass must be available to Hugo. Live output, caches and resources stay in `Builds/Intermediates/WebApps/Live`. When a verified Builds inventory exists, the runtime uses it; otherwise only existing public catalog metadata is available. Live preview serves Search, Convert and Blockify directly from the sibling CinterForgeConverter web source and starts its owner API. Native conversion requires its existing staged executable. Voxel Assets uses the local owner gallery and shared Builds/Assets. Registry reads Builds/Registry/Output/Upload/Cards.zip (with older layout compatibility), falling back to the published public archive through the same-origin gateway. No legacy website is needed. CodeOSS and Blockbench still use their existing staged products. Browser workspace navigation animates by default. Collection → Settings → General → Animate workspace buttons switches to a fixed row immediately and persists the preference in this browser. `workspaceSwitcherMotion = "animated"` is the authored default. The installed Terminal strip retains its existing native layout. Port 20350 is API-only; page requests redirect to 20380. The raw Hugo port is not the account-enabled browser entry point. Check `/api/live/status` for the current live revision and Code/Blockbench marker availability; if Code is missing, refresh the existing owner outputs with Terminal `./Cinter all dev`. No substitute editor is generated.
 
-See [RuntimeArchitecture.md](RuntimeArchitecture.md) for the capability matrix, six-bundle chart, Creative Suite ownership, SVG and deployment architecture. See [ServerProject.md](ServerProject.md) for current status and the next task. The Creative Suite remains under CinterForgeOS; its separately built native applications consume appropriate Server environment artifacts later.
+The integrated component producer remains `tools/build_integrated_webapps.py` and the portable package builder remains `runtime/package.py`. Keep the release closure and existing build verification intact. Production Worker deployment and Cloudflare database migration are separate from this local development host.
 
 
-Foreign-platform Setup consumes the independent Terminal-owned DevTools product from `Builds/Toolchains`. If missing, it downloads the verified standalone beta SDK; it never invokes its producer. Publish DevTools independently from the Terminal repository with `./Cinter all devtools publish beta`. The existing sibling Terminal source is still used for shared runner/portable-Python code, not for installing or building Terminal.
-
-### macOS native Cairo checkpoint (Drop 22)
-
-Mac ARM64 Setup now acquires Cairo from the existing Server maintainer Homebrew installation (installs the Cairo formula if absent), records the local keg versions and source hashes, collects redistribution notices, and copies the non-system ARM64 dylib closure into the existing Mac environment intermediate directory. Copied load commands use `@loader_path` and the copied libraries are ad-hoc signed. No Homebrew dependency is introduced on consumer machines. Build installs the same exact Setup wheelhouse, includes this receipted closure and generates `python/bin/cinter-python` in both Mac archives. Stage verifies the native file inventory and launcher; Test invokes the relocated pinned interpreter, renders SVG pixels and checks dyld's actual loaded image paths. Native Mac execution is not yet verified. Unresolved Mach-O references or missing notices fail closed. Font resources, other native/executable dependencies, service closure, release signing and actual publication are not completed by this checkpoint.
-
-The Linux producer is running on HOPE-DEV under Drop 20. Do not replace its producer source until Linux Build, Stage and Test have finished: the current archive verifier fingerprints the producer file. While Linux runs, `./Cinter setup mac` on the existing source can acquire Mac wheel candidates independently without using the AMD64 VM. After Linux completes, apply Drop 22 and run Mac Setup again; the verified wheel receipt is reused if unchanged. Run Mac Build, Stage, Test individually, advancing only on the known deliberate incomplete-environment guard. Do not run aggregate Publish until full target closure and acceptance are implemented.
-
-### RuntimeEnv dialogue and Glulxe release review
-
-Server Setup acquires RiveScript JS 2.2.1 (npm registry SHA-512 integrity) and the Standard Brain from the exact release source commit (`gitHead`), retaining both MIT license files and a member-hash receipt under `Builds/InteractiveFiction/Dialogue`. A.L.I.C.E. is not packaged. Build seals these files in RuntimeEnv; Test executes the actual prebuilt using existing MiniRacer, tests upstream player-name dialogue plus a single authored `smoke.rive` character, and requires isolated player state before issuing a RuntimeEnv receipt. No new service, Node installation or character schema is required.
-
-Publishing the selected Glulxe runtime requires an explicit release-owner review before Setup begins. After reviewing the embedded dependency licensing and notices, answer the interactive preflight once. Approval is saved in `Builds/Applications/CinterForgeServer/Approvals/Glulxe.json` and reused across future publishes (including unattended runs and other targets). It is scoped to the exact pinned archive, version and distributed member hashes; changed pins or a missing/invalid receipt require renewed approval. Delete the receipt to revoke saved approval. For independent CI workspaces, `CINTERFORGE_GLULXE_LICENSE_REVIEW=emglken-0.7.2-672a65fb2c6cb039` remains an explicit invocation-only acknowledgement. Unapproved noninteractive publication fails before Setup rather than waiting for input. This acknowledgement is not a substitute for license compliance. Local Setup/Build/Stage/Test and dry-run publication do not require publication approval.
-
-## ServerSDK
-
-See [ServerSDK](ServerSDK/README.md). Normal `build`, `stage`, `test` and explicit `publish` include the platform-neutral ServerSDK, including `./Cinter all runtimeenv all publish beta`. SDK-only Build/Stage remain optional shortcuts. Consumer Setup reuses the owner RuntimeEnv preparation boundary for stale Build/Stage/Test closures; it preserves current accepted bytes, stages a valid new Build, executes only the affected existing environment acceptance, or invokes the existing scoped producer if no verified current artifact survives. Never create a passing receipt without actual target execution. Publish verifies the staged SDK and distributes one shared ZIP in the selected channel under `CinterForgeServer/Distribution/[beta/]ServerSDK/`.
-
-## Desktop HTTP listener contract
-
-`CinterCore.py` starts the existing CinterHTTP listener on IPv4 loopback (default
-20380), waits for the actual socket bind before reporting readiness, and closes
-the aiohttp runner on shutdown. The optional legacy progress/files helpers use
-the same managed lifecycle. The desktop HTTP middleware rejects foreign Host,
-Origin, Referer and cross-origin browser requests; it no longer grants wildcard
-CORS. Serve the desktop WebApp and its direct API calls from the same origin.
-The separate Runtime Preview on 20383 is not changed.
-
-Managed native mode is selected explicitly with `--native-session`. The parent
-must provide a fresh 36-byte URL-safe random credential (48 ASCII characters)
-followed by a newline on its private stdin pipe. Missing or malformed input
-fails startup; the credential is never placed in argv, saved CinterSession
-settings or logs. All routes, including static files and optional auxiliary
-listeners when started with that credential, require exactly one matching
-`X-CPH-Token` header in addition to the existing loopback/Origin policy.
-The middleware consumes that header before dispatch so legacy route handlers
-and the embedded IFPlayer adapter cannot log or forward the credential.
-Standalone invocation without that flag retains the existing local-only
-behavior for development. The native owner must launch in managed mode and
-forward requests server-side with a separate process credential, not expose it
-to WebView JavaScript or use the LAN session token. Native launcher, routing,
-Collection ownership and hosted account authorization still need integration.
-Do not expose this listener to a remote network or treat a local caller as an
-authenticated CinterForge account. Optional AI catalog diagnostics remain
-separate from socket readiness.
-
-### Managed desktop process ownership
-
-The launcher's private stdin pipe must stay open after the token line.
-CinterCore reads the token without buffering, then watches that pipe for EOF.
-Closing the write end (including launcher process exit) requests normal HTTP
-and worker shutdown. Additional bytes are a protocol error. After successful
-listener bind, managed mode emits the exact private stdout line
-`CINTER_NATIVE_READY http://127.0.0.1:20380/` (using the actual configured port).
-The line contains no credential and is not account or feature readiness.
-Terminal must still supply the actual packaged Server interpreter/entrypoint,
-retain the pipe, monitor process exit, and forward authorized requests.
-
-Legacy AI generation, bot commands and the unfinished Suite routes load their
-existing owners on invocation instead of imposing their dependencies on HTTP
-startup. Missing command dependencies report the actual error. Discord OAuth
-identity federation and existing communications remain shipping requirements;
-they are not replaced by this transport contract.
+Account license testing: sign in on UCReg → Login as the local administrator, create or select a member, and choose Manage in the Licenses column. Grant or revoke a canonical Pack with a reason. Sign out and sign in as the member to inspect My Packs & Licenses. Restart the service and refresh the account to verify persistence. No Stripe credentials, legacy site build, or Terminal rebuild are required. This tests the server authority and browser administration; native authorization and hosted paid-route enforcement remain separate integration work.

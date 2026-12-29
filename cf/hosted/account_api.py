@@ -20,15 +20,17 @@ from cf.hosted.accounts import Accounts, LICENSE_PRODUCTS
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, CARD_COLUMNS, RegistryError,
     digest, password_hash, verify_password, text_field, email_field, row_id,
     active_field, role_field, scope_field, expiration, provision_account,
-    account_snapshot, valid_csrf, session, issue_session, SCHEMA, migrate_accounts, migrate)
+    account_snapshot, valid_csrf, session, issue_session, SCHEMA, migrate_accounts, migrate,
+    internal_federated_email, password_signin_available)
 
 def login(transaction, email, password, previous):
     # Verify outside the write transaction; recheck version/hash before
     # creating the new session so a concurrent password reset wins.
     user = transaction(lambda db: db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone())
     fallback = 'pbkdf2-sha256:600000:' + '00'*32 + ':' + '00'*32
-    valid = verify_password(password, user['password_hash'] if user else fallback)
-    if not user or not valid or not user['is_active']:
+    available = user and password_signin_available(user['email'], user['password_hash'])
+    valid = verify_password(password, user['password_hash'] if available else fallback)
+    if not available or not valid or not user['is_active']:
         raise RegistryError('Invalid credentials', 401)
     token, csrf = secrets.token_hex(32), secrets.token_hex(32)
     now = int(time.time())
@@ -175,6 +177,13 @@ class AccountAPI:
             user = dict(session(db, request))
             user.pop('federation_confirmed_at', None)
             user.update(account_snapshot(db, user['id']))
+            stored = db.execute('SELECT password_hash FROM users WHERE id=?', (user['id'],)).fetchone()[0]
+            user['password_configured'] = password_signin_available(user['email'], stored)
+            if internal_federated_email(user['email']):
+                user['email'] = ''
+                identities = user['connected_identities']
+                user['display_name'] = next((i['name'] for i in identities if i['name']),
+                    next((i['email'] for i in identities if i['email']), user['cinterforge_id']))
             return user
         user = self.transaction(operation)
         user['csrf_token'] = user.pop('csrf')
@@ -219,7 +228,7 @@ class AccountAPI:
 
     def unlink_identity(self, request, body=None):
         # A removal is scoped to the signed-in account, never an admin-wide
-        # identity operation. Password sign-in remains available.
+        # identity operation. A provider-only user must retain a sign-in method.
         if 'Authorization' in request.headers:
             raise RegistryError('Account access requires a browser session', 401)
         provider, reference = body.get('provider'), body.get('reference')
@@ -239,6 +248,10 @@ class AccountAPI:
                            if Accounts.identity_reference(provider, row[0]) == reference]
                 if len(matches) != 1:
                     raise RegistryError('Connected account not found', 404)
+                credential = db.execute('SELECT email,password_hash FROM users WHERE id=?', (actor['id'],)).fetchone()
+                if (not password_signin_available(credential['email'], credential['password_hash'])
+                        and db.execute('SELECT COUNT(*) FROM linked_identities WHERE account_id=?', (account,)).fetchone()[0] <= 1):
+                    raise RegistryError('Connect another sign-in service before removing your last sign-in method.',409)
                 db.execute('DELETE FROM linked_identities WHERE account_id=? AND provider=? AND subject=?', (account, provider, matches[0]))
             # Revoke other sessions and cancel pending linking; the currently
             # authorized account remains usable and keeps its licenses.
@@ -264,6 +277,9 @@ class AccountAPI:
                 sql = ('SELECT u.id,u.email,u.role,u.is_active,l.account_id AS cinterforge_id '
                        'FROM users u JOIN ucreg_account_links l ON l.user_id=u.id')
                 data = one(db.execute(sql+' WHERE u.id=?',(row_id(body),))) if 'id' in body else rows(db.execute(sql+' ORDER BY u.id DESC'))
+                for user in ([data] if isinstance(data,dict) else data or []):
+                    if internal_federated_email(user['email']):
+                        user['email'] = ''
                 return success(data=data)
             if action == 'create':
                 identifier = create(db,'users',{'email':email_field(body),'password_hash':password_hash(body.get('password')),
@@ -281,7 +297,10 @@ class AccountAPI:
                 if 'email' in body: fields['email'] = email_field(body)
                 if 'role' in body: fields['role'] = role_field(body)
                 if 'is_active' in body: fields['is_active'] = active_field(body)
-                if body.get('password'): fields['password_hash'] = password_hash(body['password'])
+                if body.get('password'):
+                    if internal_federated_email(fields.get('email', old['email'])):
+                        raise RegistryError('Assign a verified login email before setting a password',409)
+                    fields['password_hash'] = password_hash(body['password'])
                 if not fields: raise RegistryError('Nothing to update')
             removing_admin = action=='delete' or fields.get('role',old['role'])!='admin' or not fields.get('is_active',old['is_active'])
             if old['role']=='admin' and old['is_active'] and removing_admin and db.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND is_active=1").fetchone()[0] <= 1:
@@ -496,10 +515,13 @@ class AccountAPI:
             current = session(db,request,{'admin'},True)
             if current['id'] != actor['id'] or db.execute('SELECT session_version FROM users WHERE id=?',(actor['id'],)).fetchone()[0]!=proof['session_version']:
                 raise RegistryError('Administrator session changed',409)
-            target = db.execute('SELECT l.account_id FROM ucreg_account_links l JOIN users u ON u.id=l.user_id WHERE u.id=? AND u.is_active=1',(identifier,)).fetchone()
+            target = db.execute('SELECT l.account_id,u.email FROM ucreg_account_links l JOIN users u ON u.id=l.user_id WHERE u.id=? AND u.is_active=1',(identifier,)).fetchone()
             if not target: raise RegistryError('Active user not found',404)
             actor_account = account_snapshot(db,actor['id'])['cinterforge_id']
-            db.execute('UPDATE users SET password_hash=?,session_version=session_version+1 WHERE id=?',(hashed,identifier))
+            # Recovery removes every provider; a provider-only user needs a
+            # real independently verified login address to avoid lockout.
+            email = email_field(body) if internal_federated_email(target['email']) else target['email']
+            db.execute('UPDATE users SET email=?,password_hash=?,session_version=session_version+1 WHERE id=?',(email,hashed,identifier))
             db.execute('DELETE FROM sessions WHERE user_id=?',(identifier,))
             db.execute('DELETE FROM federation_flows WHERE user_id=?',(identifier,))
             count = db.execute('DELETE FROM linked_identities WHERE account_id=?',(target[0],)).rowcount

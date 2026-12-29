@@ -21,6 +21,9 @@ SCOPES = frozenset({'cards:read', 'cards:write', 'assets:read', 'assets:write',
 COOKIE = 'cinterforge_ucreg_session'
 SESSION_AGE = 8 * 60 * 60
 FEDERATION_CONFIRM_AGE = 10 * 60
+# Legacy users.email is NOT NULL UNIQUE. Provider-only users need an internal
+# non-routable identifier, not an asserted email or a fabricated password.
+FEDERATED_EMAIL_DOMAIN = "@accounts.invalid"
 CARD_COLUMNS = 'id, name, description, image_url'
 SCHEMA = '''
 CREATE TABLE ucreg_schema (version INTEGER NOT NULL CHECK(version=1));
@@ -133,11 +136,21 @@ def text_field(body, name, *, required=False, default='', maximum=4096):
     return value
 
 
+def internal_federated_email(email):
+    return email.casefold().endswith(FEDERATED_EMAIL_DOMAIN)
+
+
+def password_signin_available(email, stored):
+    return bool(stored) and not internal_federated_email(email)
+
+
 def email_field(body):
     email = text_field(body, 'email', required=True, maximum=254).lower()
     # Match ordinary email addresses used by the legacy UCReg login.
     if not re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z0-9-]+", email):
         raise RegistryError('Invalid email address')
+    if internal_federated_email(email):
+        raise RegistryError("Reserved internal account address")
     return email
 
 
@@ -204,6 +217,19 @@ def provision_account(db, user_id, *, reserve=True):
     code = Accounts.allocate_account(db)
     db.execute('INSERT INTO ucreg_account_links(account_id,user_id) VALUES (?,?)', (code, user_id))
     return code
+
+
+def provision_verified_user(db, provider, subject):
+    """Called only after provider proof, within the existing account transaction."""
+    # Neither provider email nor name is a login credential. A random internal
+    # identifier satisfies the old users schema without reserving anyone’s email.
+    address = "federated-" + secrets.token_hex(16) + FEDERATED_EMAIL_DOMAIN
+    user_id = db.execute("INSERT INTO users(email,password_hash,role,is_active) VALUES (?,?,'member',1)",
+                         (address, "")).lastrowid
+    account = provision_account(db, user_id)
+    db.execute("INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)",
+               (provider, subject, account))
+    return db.execute("SELECT id,session_version FROM users WHERE id=?", (user_id,)).fetchone()
 
 
 def migrate_accounts(db):

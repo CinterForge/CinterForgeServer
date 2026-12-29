@@ -1,7 +1,8 @@
 """Local Workers request/response adapter for the shared UCReg account API.
 
 Only the host-owned loopback ingress calls this adapter. Provider secrets stay
-in the Worker; no public enrollment or native database access is involved.
+in the Worker; verified provider enrollment uses the same account ledger.
+No native database access is involved.
 """
 from collections import defaultdict, deque
 from http.cookies import CookieError, SimpleCookie

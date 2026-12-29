@@ -300,13 +300,14 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
         settings = {'CINTER_AUTH_APPLE_CLIENT_ID':'fixture-apple',
-                    'CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-secret', 'CINTER_AUTH_CLOUDFLARE_TEAM':'fixture-team',
-                    'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'fixture-client', 'CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET':'fixture-secret'}
+                    'CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-secret',
+                    'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32}
         request = SimpleNamespace(host='localhost:20380',headers={'Origin':LOCAL_ORIGIN},cookies={})
-        self.assertEqual(provider_settings(settings),settings)
+        self.assertEqual(provider_settings({**settings,'CINTER_AUTH_CLOUDFLARE_TEAM':'obsolete',
+            'CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET':'obsolete-secret'}),settings)
         unconfigured = FederationCore(self.registry.apply,LOCAL_ORIGIN,{},AsyncMock())
         self.assertEqual(set(unconfigured.config),{'steam'})
-        invalid = FederationCore(self.registry.apply,LOCAL_ORIGIN,{**settings,'CINTER_AUTH_CLOUDFLARE_TEAM':'bad/team'},AsyncMock())
+        invalid = FederationCore(self.registry.apply,LOCAL_ORIGIN,{**settings,'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'bad/client'},AsyncMock())
         self.assertNotIn('cloudflare',invalid.config)
         local = FederationCore(self.registry.apply,LOCAL_ORIGIN,settings,AsyncMock())
         self.assertEqual(set(local.config),{'steam','apple','cloudflare'})
@@ -318,9 +319,19 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             url,browser = await local.begin(request,{'provider':provider,'mode':'login'})
             params = parse_qs(urlsplit(url).query)
             self.assertEqual(params['redirect_uri'],[RELAY_ORIGIN+provider])
-            self.assertIn('nonce',params)
-            if provider=='apple': self.assertEqual(params['response_mode'],['form_post'])
-            else: self.assertEqual(params['code_challenge_method'],['S256'])
+            if provider=='apple':
+                self.assertEqual(params['response_mode'],['form_post'])
+                verifier = params['nonce'][0]
+            else:
+                import base64
+                self.assertEqual(urlsplit(url).netloc,'dash.cloudflare.com')
+                self.assertEqual(params['code_challenge_method'],['S256'])
+                self.assertNotIn('nonce',params)
+                verifier = self.registry.apply(lambda db: db.execute(
+                    'SELECT verifier FROM federation_flows WHERE state=?', (digest(params['state'][0]),)).fetchone()[0])
+                self.assertNotIn(verifier,url)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+                self.assertEqual(params['code_challenge'],[challenge])
             pairs = [('state',params['state'][0]),('code','fixture-code')]
             # A public callback alone is insufficient. The original browser
             # cookie is required, and the state can only be consumed once.
@@ -330,10 +341,13 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             verified = AsyncMock(return_value=VerifiedIdentity('unlinked-identity'))
             with patch.object(local,'verified_identity',verified):
                 original = SimpleNamespace(host=request.host,headers=request.headers,cookies={FLOW_COOKIE:browser})
-                with self.assertRaises(RegistryError) as exc:
-                    await local.complete(original,provider,pairs)
-                self.assertEqual(exc.exception.status,403)
-                verified.assert_awaited_once_with(provider,'fixture-code',params['nonce'][0])
+                token = await local.complete(original,provider,pairs)
+                self.assertRegex(token,r'^[0-9a-f]{64}$')
+                enrolled = self.registry.apply(lambda db: db.execute(
+                    'SELECT u.role,u.password_hash FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.digest=?',
+                    (digest(token),)).fetchone())
+                self.assertEqual(tuple(enrolled),('member',''))
+                verified.assert_awaited_once_with(provider,'fixture-code',verifier)
                 with self.assertRaises(RegistryError) as exc:
                     await local.complete(original,provider,pairs)
                 self.assertEqual(exc.exception.status,401)
@@ -654,7 +668,8 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         self.provider_patch=patch.dict(os.environ,{'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client','CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret',
             'CINTER_AUTH_STEAM_ENABLED':'1','CINTER_AUTH_MICROSOFT_CLIENT_ID':'fixture-ms','CINTER_AUTH_MICROSOFT_CLIENT_SECRET':'fixture-ms-secret',
             'CINTER_AUTH_DISCORD_CLIENT_ID':'fixture-discord','CINTER_AUTH_DISCORD_CLIENT_SECRET':'fixture-discord-secret',
-            'CINTER_AUTH_APPLE_CLIENT_ID':'fixture-apple','CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-apple-secret'})
+            'CINTER_AUTH_APPLE_CLIENT_ID':'fixture-apple','CINTER_AUTH_APPLE_CLIENT_SECRET':'fixture-apple-secret',
+            'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32})
         self.provider_patch.start();self.addCleanup(self.provider_patch.stop)
         self.client=TestClient(TestServer(LocalAPI(self.registry,self.site,origin=self.origin).app()))
         await self.client.start_server(); self.addAsyncCleanup(self.client.close)
@@ -712,38 +727,98 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('GET','/api/v1/accounts/me',cookie=old)).status,401)
         self.assertEqual((await self.login(password='new secure password'))['cinterforge_id'],me['cinterforge_id'])
 
-    async def test_cloudflare_access_verified_issuer_subject(self):
-        import jwt
-        from cryptography.hazmat.primitives.asymmetric import rsa
-        from cf.hosted.federation import FederationCore
+    async def test_cloudflare_account_oauth(self):
+        from cf.hosted.federation import Federation, FederationCore, LOCAL_ORIGIN, RELAY_ORIGIN
         from cf.hosted.ucreg_core import RegistryError
-        key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
-        public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
-        public['kid'] = 'fixture-key'
-        issuer = 'https://fixture-team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/fixture-client'
-        claims = {'iss':issuer,'aud':'fixture-client','sub':'stable-user','nonce':'fixture-nonce',
-                  'iat':int(time.time()),'exp':int(time.time())+300,'email':'access@example.test'}
+        import base64
+        client_id, user_id = 'a'*32, 'b'*32
+        scopes = 'user-details.read account-settings.read'
+        grant = {'access_token':'fixture-access','token_type':'Bearer','scope':scopes}
+        user = {'id':user_id,'first_name':'Fixture','last_name':'Person','email':'cloudflare@example.test'}
+        envelope = {'success':True,'result':user}
+        accounts = {'success':True,'result':[{'id':'c'*32,'name':'Not a user identity'}]}
+        expected_uri = self.origin+'/api/v1/auth/callback/cloudflare'
+        expected_challenge = None
+        calls = []
         async def provider_http(method,url,*,data=None,headers=None):
+            calls.append((method,url))
             if method == 'POST':
-                self.assertEqual(url,issuer+'/token')
-                self.assertEqual(data['code_verifier'],'fixture-nonce')
-                return 200,json.dumps({'id_token':jwt.encode(claims,key,algorithm='RS256',headers={'kid':'fixture-key'})}).encode()
-            self.assertEqual(url,issuer+'/jwks')
-            return 200,json.dumps({'keys':[public]}).encode()
-        settings = {'CINTER_AUTH_CLOUDFLARE_TEAM':'fixture-team','CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'fixture-client','CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET':'fixture-secret'}
-        federation = FederationCore(self.registry.apply,'https://stage.example.test',settings,provider_http)
-        self.assertIn('cloudflare',federation.config)
-        self.assertNotIn('interserver',federation.config)
-        verified = await federation.verified_identity('cloudflare','proof','fixture-nonce')
-        self.assertEqual(verified.subject,hashlib.sha256((issuer+'\0stable-user').encode()).hexdigest())
-        self.assertEqual(verified.email,'access@example.test')
-        for claim,bad in [('iss','https://wrong.example.test'),('aud','wrong-client'),('nonce','wrong-nonce')]:
-            before=claims[claim]; claims[claim]=bad
+                self.assertEqual(url,'https://dash.cloudflare.com/oauth2/token')
+                self.assertEqual(data['client_id'],client_id)
+                self.assertEqual(data['redirect_uri'],expected_uri)
+                self.assertEqual(data['grant_type'],'authorization_code')
+                self.assertNotIn('client_secret',data)
+                if expected_challenge:
+                    challenge = base64.urlsafe_b64encode(hashlib.sha256(data['code_verifier'].encode()).digest()).decode().rstrip('=')
+                    self.assertEqual(challenge,expected_challenge)
+                return 200,json.dumps(grant).encode()
+            self.assertEqual(headers,{'Authorization':'Bearer fixture-access'})
+            if url == 'https://api.cloudflare.com/client/v4/user':
+                return 200,json.dumps(envelope).encode()
+            self.assertEqual(url,'https://api.cloudflare.com/client/v4/accounts?per_page=1')
+            return 200,json.dumps(accounts).encode()
+        # Use the real reference HTTP routes and account ledger; substitute
+        # only the external provider HTTPS boundary, not identity verification.
+        with patch.object(Federation,'native_http',staticmethod(provider_http)):
+            self.client=TestClient(TestServer(LocalAPI(self.registry,self.site,origin=self.origin).app()))
+        await self.client.start_server(); self.addAsyncCleanup(self.client.close)
+        me=await self.login()
+        legacy=hashlib.sha256(('https://old.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client\0'+user_id).encode()).hexdigest()
+        self.registry.apply(lambda db: db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',
+            ('cloudflare',legacy,me['cinterforge_id'])))
+        state,flow,params=await self.start('link',provider='cloudflare')
+        self.assertEqual(params['client_id'],[client_id])
+        self.assertEqual(params['redirect_uri'],[expected_uri])
+        self.assertEqual(params['scope'],[scopes])
+        self.assertEqual(params['response_type'],['code'])
+        self.assertEqual(params['code_challenge_method'],['S256'])
+        self.assertNotIn('nonce',params)
+        expected_challenge=params['code_challenge'][0]
+        callback='/api/v1/auth/callback/cloudflare?code=proof&state='+state
+        cookies=self.session_cookie+'; '+flow
+        self.assertEqual((await self.request('GET',callback,cookie=self.session_cookie,origin=False)).status,401)
+        self.assertFalse(calls)
+        result=await self.request('GET',callback,cookie=cookies,origin=False)
+        self.assertEqual(result.status,303,await result.text())
+        self.assertEqual(len(calls),3)
+        self.assertEqual((await self.request('GET',callback,cookie=cookies,origin=False)).status,401)
+        self.assertEqual(len(calls),3)
+        linked=await (await self.request('GET','/api/v1/accounts/me')).json()
+        self.assertEqual(linked['cinterforge_id'],me['cinterforge_id'])
+        self.assertEqual(linked['entitlements'],me['entitlements'])
+        identity=next(i for i in linked['connected_identities'] if i['name']=='Fixture Person')
+        self.assertEqual(identity['email'],'cloudflare@example.test')
+        subject=hashlib.sha256(('https://dash.cloudflare.com\0'+user_id).encode()).hexdigest()
+        self.assertNotEqual(subject,legacy)
+        self.assertEqual(self.registry.apply(lambda db: {row[0] for row in db.execute(
+            "SELECT subject FROM linked_identities WHERE provider='cloudflare'")}),{subject,legacy})
+        self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':self.csrf})).status,200)
+        self.session_cookie=''; self.csrf=''
+        state,flow,params=await self.start('login',provider='cloudflare')
+        expected_challenge=params['code_challenge'][0]
+        result=await self.request('GET','/api/v1/auth/callback/cloudflare?code=proof&state='+state,cookie=flow,origin=False)
+        self.assertEqual(result.status,303,await result.text())
+        self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+        returned=await (await self.request('GET','/api/v1/accounts/me')).json()
+        self.assertEqual(returned['cinterforge_id'],me['cinterforge_id'])
+        self.assertEqual(returned['entitlements'],me['entitlements'])
+        # Required scopes and authenticated stable user ID, never account ID,
+        # email, a failed envelope or an unverified token claim.
+        expected_challenge=None
+        settings={'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':client_id}
+        expected_uri=RELAY_ORIGIN+'cloudflare'
+        local=FederationCore(self.registry.apply,LOCAL_ORIGIN,settings,provider_http)
+        self.assertEqual(local.config['cloudflare'],(client_id,''))
+        self.assertEqual(await local.verified_identity('cloudflare','proof','verifier'),
+                         VerifiedIdentity(subject,'Fixture Person','cloudflare@example.test'))
+        self.assertNotIn('cloudflare',FederationCore(self.registry.apply,'http://127.0.0.1:20380',settings,provider_http).config)
+        for obj,key,bad,status in [(grant,'token_type','Basic',401),(grant,'scope','user-details.read',403),
+                                   (envelope,'success',False,401),(user,'id','',401),(accounts,'success',False,403)]:
+            old=obj[key]; obj[key]=bad
             with self.assertRaises(RegistryError) as error:
-                await federation.verified_identity('cloudflare','proof','fixture-nonce')
-            self.assertEqual(error.exception.status,401)
-            claims[claim]=before
-        self.assertIn('cloudflare',FederationCore(self.registry.apply,'http://localhost:20380',settings,provider_http).config)
+                await local.verified_identity('cloudflare','proof','verifier')
+            self.assertEqual(error.exception.status,status)
+            obj[key]=old
 
     async def test_link_login_conflicts_state_and_replay(self):
         from cf.hosted.federation import Federation
@@ -867,15 +942,104 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         with self.registry.transaction() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM account_recoveries').fetchone()[0],1)
 
-    async def test_unlinked_provider_cannot_create_account(self):
+    async def provider_login(self, provider):
+        state,flow,_=await self.start('login',provider=provider)
+        cb=f'/api/v1/auth/callback/{provider}?code=proof&state='+state
+        response=await self.request('GET',cb,cookie=flow,origin=False)
+        return response,cb,flow
+
+    async def test_first_provider_login_enrolls_member_and_returns_same_account(self):
+        from cf.hosted.federation import Federation, PROVIDERS
+        from unittest.mock import AsyncMock
+        # Even a provider reporting the existing administrator's email must
+        # receive a separate member account, never administrative grants.
+        codes=set()
+        for provider in PROVIDERS:
+            with self.subTest(provider=provider), \
+                    patch.object(Federation,'verified_identity',new_callable=AsyncMock,
+                                 return_value=VerifiedIdentity('fixture-subject','Provider Person','admin@example.test')), \
+                    patch.object(Federation,'steam_subject',new_callable=AsyncMock,return_value='76561198000000000'), \
+                    patch.object(Federation,'steam_identity',new_callable=AsyncMock,
+                                 return_value=VerifiedIdentity('76561198000000000','Steam Person')):
+                result,callback,flow=await self.provider_login(provider)
+                self.assertEqual(result.status,303,await result.text())
+                self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+                me=await (await self.request('GET','/api/v1/accounts/me')).json()
+                self.csrf=me['csrf_token']
+                self.assertRegex(me['cinterforge_id'],r'^[A-Z][A-Z0-9]{5}$')
+                self.assertNotIn(me['cinterforge_id'],codes)
+                codes.add(me['cinterforge_id'])
+                self.assertEqual(me['role'],'member')
+                self.assertEqual(me['email'],'')
+                self.assertFalse(me['password_configured'])
+                self.assertEqual(me['entitlements'],[])
+                self.assertEqual(me['connected_providers'],[provider])
+                self.assertEqual((await self.request('GET',callback,cookie=flow,origin=False)).status,401)
+                unlink={k:me['connected_identities'][0][k] for k in ('provider','reference')}
+                self.assertEqual((await self.request('POST','/api/v1/accounts/identities/unlink',unlink,**{'X-CSRF-Token':self.csrf})).status,409)
+                self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':self.csrf})).status,200)
+                self.session_cookie=''; self.csrf=''
+                result,_,_=await self.provider_login(provider)
+                self.assertEqual(result.status,303,await result.text())
+                self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+                returned=await (await self.request('GET','/api/v1/accounts/me')).json()
+                self.assertEqual(returned['cinterforge_id'],me['cinterforge_id'])
+                self.assertEqual(returned['connected_identities'],me['connected_identities'])
+                self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':returned['csrf_token']})).status,200)
+                self.session_cookie=''; self.csrf=''
+        with self.registry.transaction() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1+len(PROVIDERS))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM users WHERE password_hash='' AND email LIKE '%@accounts.invalid'").fetchone()[0],len(PROVIDERS))
+
+    async def test_provider_only_link_recent_signin_and_recovery(self):
         from cf.hosted.federation import Federation
         from unittest.mock import AsyncMock
-        state,flow,_=await self.start('login')
-        with patch.object(Federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('unlinked')):
-            result=await self.request('GET','/api/v1/auth/callback/google?code=proof&state='+state,cookie=flow,origin=False)
+        with patch.object(Federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('new-user','New User')):
+            result,_,_=await self.provider_login('cloudflare')
+            self.assertEqual(result.status,303,await result.text())
+            self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+            me=await (await self.request('GET','/api/v1/accounts/me')).json()
+            self.csrf=me['csrf_token']
+            with self.registry.transaction() as db:
+                db.execute('UPDATE sessions SET federation_confirmed_at=0')
+            headers={'X-CSRF-Token':self.csrf}
+            response=await self.request('POST','/api/v1/auth/start',{'provider':'discord','mode':'link'},**headers)
+            self.assertEqual(response.status,428)
+            self.assertIn('Sign out and sign in again',await response.text())
+            self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**headers)).status,200)
+            self.session_cookie='';self.csrf=''
+            result,_,_=await self.provider_login('cloudflare')
+            self.assertEqual(result.status,303,await result.text())
+            self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+            self.csrf=(await (await self.request('GET','/api/v1/accounts/me')).json())['csrf_token']
+            state,flow,_=await self.start('link',provider='discord',password='')
+            result=await self.request('GET','/api/v1/auth/callback/discord?code=proof&state='+state,cookie=self.session_cookie+'; '+flow,origin=False)
+            self.assertEqual(result.status,303,await result.text())
+            linked=await (await self.request('GET','/api/v1/accounts/me')).json()
+            self.assertEqual(linked['cinterforge_id'],me['cinterforge_id'])
+            self.assertEqual(linked['connected_providers'],['cloudflare','discord'])
+            unlink={k:linked['connected_identities'][0][k] for k in ('provider','reference')}
+            self.assertEqual((await self.request('POST','/api/v1/accounts/identities/unlink',unlink,**{'X-CSRF-Token':self.csrf})).status,200)
+            self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':self.csrf})).status,200)
+            self.session_cookie='';self.csrf=''
+            with self.registry.transaction() as db:
+                db.execute('UPDATE users SET is_active=0 WHERE id=?',(me['id'],))
+            result,_,_=await self.provider_login('discord')
             self.assertEqual(result.status,403)
-        with self.registry.transaction() as db:
-            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+            with self.registry.transaction() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+                db.execute('UPDATE users SET is_active=1 WHERE id=?',(me['id'],))
+            await self.login()
+            recovery={'id':me['id'],'reason':'independently verified claimant','current_password':'local admin password','new_password':'new recovered password'}
+            headers={'X-CSRF-Token':self.csrf}
+            self.assertEqual((await self.request('POST','/api/v1/admin/recovery',recovery,**headers)).status,400)
+            self.assertEqual((await self.request('POST','/api/v1/admin/recovery',{**recovery,'email':'admin@example.test'},**headers)).status,409)
+            self.assertEqual((await self.request('POST','/api/v1/admin/recovery',{**recovery,'email':'recovered@example.test'},**headers)).status,200)
+            recovered=await self.login('recovered@example.test','new recovered password')
+            self.assertEqual(recovered['cinterforge_id'],me['cinterforge_id'])
+            self.assertTrue(recovered['password_configured'])
+            self.assertEqual(recovered['connected_providers'],[])
 
 
 class UCRegStorageTests(unittest.TestCase):
@@ -1903,7 +2067,7 @@ const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provi
  if(m[1]!=='interserver'){assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));}
  return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,profile,after(list){this.list=list;},querySelector:s=>s==='[data-ucreg-provider-label]'?label:s==='[data-ucreg-provider-accounts]'?profile:badge};
 });
-assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','google','discord','cloudflare','interserver']);
+assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','discord','cloudflare','interserver']);
 const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
 const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
 const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-unavailable-buttons]'];
@@ -1919,13 +2083,14 @@ workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/
 const render=state=>{workspace.gCinter.Accounts.state=state;return workspace.RenderUCRegProviders(root,state);};
 const allDisabled=()=>assert(controls.every(b=>b.disabled));
 const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
+assert.equal(button('google'),undefined); // Deferred provider is absent even when advertised by the server.
 (async()=>{
  await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert(button('interserver').badge.textContent==='Not supported yet');assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
- const account={csrf_token:'fixture-csrf',connected_providers:['google'],connected_identities:[{provider:'google',reference:'one',email:'first@example.test'},{provider:'google',reference:'two',email:'second@example.test'}]};
- await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('google').badge.textContent==='Connected');assert(button('google').parent===active);assert(controls.every(b=>b.parent===active));
- providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(!button('google').disabled);assert(button('google').list.children[0].children[0].textContent.includes('first@example.test'));assert(button('google').list.children[1].children[0].textContent.includes('second@example.test'));assert(button('apple').disabled);assert(nodes['[data-ucreg-link-password]'].hidden);
+ const account={csrf_token:'fixture-csrf',connected_providers:['discord'],connected_identities:[{provider:'discord',reference:'one',email:'first@example.test'},{provider:'discord',reference:'two',email:'second@example.test'}]};
+ await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('discord').badge.textContent==='Connected');assert(button('discord').parent===active);assert(controls.every(b=>b.parent===active));
+ providers=['discord','google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(!button('discord').disabled);assert(button('discord').list.children[0].children[0].textContent.includes('first@example.test'));assert(button('discord').list.children[1].children[0].textContent.includes('second@example.test'));assert(button('apple').disabled);assert(nodes['[data-ucreg-link-password]'].hidden);
  const count=calls.length;await button('steam').onclick();assert.equal(calls.length,count);assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Confirm'));input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);assert(nodes['[data-ucreg-link-password]'].hidden);
- await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
+ await render({status:'anonymous'});assert.equal(button('google'),undefined);assert(!button('discord').disabled);assert(!button('steam').disabled);await button('discord').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'discord',mode:'login'},undefined]);assert.equal(redirects.length,2);
  // Java's missing profile is a passive instruction, not another OAuth action or a developer error.
  providers=['microsoft','steam'];
  for (const profile of [undefined,{java:{name:'',status:'Minecraft Services denied application access (HTTP 403); App ID review may be required'},bedrock:{name:'Xbox Fixture'}}]) {
@@ -1961,6 +2126,14 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
  // Recent authorization must omit the password, and stale server policy must ask for it.
  workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers:['steam'],link_confirmation_required:false};const error=Error('Confirm your CinterForge password to connect services');error.status=428;throw error;};
  await render({status:'authenticated',account});assert(nodes['[data-ucreg-link-password]'].hidden);await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link'},'fixture-csrf']);assert(!nodes['[data-ucreg-link-password]'].hidden);assert(!button('steam').disabled);
+ // Provider-only accounts must not be asked for a nonexistent password.
+ const providerOnly={...account,password_configured:false};
+ workspace.UCRegRequest=async (...args)=>{calls.push(args);return {providers:['steam'],link_confirmation_required:true};};
+ await render({status:'authenticated',account:providerOnly});const before=calls.length;await button('steam').onclick();
+ assert.equal(calls.length,before);assert(nodes['[data-ucreg-link-password]'].hidden);assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Sign out and sign in again'));
+ workspace.UCRegRequest=async (...args)=>{calls.push(args);if(args[0].endsWith('/providers'))return {providers:['steam'],link_confirmation_required:false};const error=Error('Sign out and sign in again with a connected service before connecting another service.');error.status=428;throw error;};
+ await render({status:'authenticated',account:providerOnly});await button('steam').onclick();
+ assert(nodes['[data-ucreg-link-password]'].hidden);assert(!button('steam').disabled);
  // Native uses the host-opened browser and polls a one-use claim; it never navigates the WebView.
  window.CINTERFORGE_DESKTOP_HOST=true;let polls=0,refreshed=0;const claim='C'.repeat(64);
  workspace.UCRegRequest=async (path,body)=>{if(path.endsWith('/providers'))return {providers:['steam']};if(path.endsWith('/start'))return {claim};assert.equal(path,'/api/v1/auth/native/claim');assert.deepEqual(body,{claim});return {status:++polls===1?'pending':'complete'};};
@@ -2050,7 +2223,8 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
                         self.assertFalse(federation.is_visible())
                         nav('federation').dispatch_event('click')
                         federation.wait_for(state='visible')
-                        self.assertEqual(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').count(),7)
+                        self.assertEqual(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').count(),6)
+                        self.assertEqual(root.locator('[data-ucreg-provider="google"]').count(),0)
                         steam = root.locator('[data-ucreg-provider="steam"]')
                         self.assertIn('Connect / add account',steam.locator('[data-ucreg-provider-badge]').inner_text())
                         identities = root.locator('[data-ucreg-identity-list="steam"]')

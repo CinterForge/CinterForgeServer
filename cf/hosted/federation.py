@@ -1,7 +1,8 @@
 """Verified provider sign-in/linking against the existing UCReg account ledger.
 
-No email matching or automatic merging. Invited members link once while signed
-in. Provider secrets exist only in the server process. No token retention.
+No email matching or automatic merging. First verified sign-in provisions a
+member; returning sign-in and signed-in linking preserve account ownership.
+Provider secrets exist only in the server process. No token retention.
 """
 from __future__ import annotations
 import asyncio
@@ -19,7 +20,8 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, RegistryError, digest,
                                  session, session_by_digest, verify_password, migrate,
-                                 federation_confirmation_recent, issue_session)
+                                 federation_confirmation_recent, issue_session, provision_verified_user,
+                                 password_signin_available)
 
 # Fixed providers: no caller-defined token/userinfo endpoints or issuer URLs.
 PROVIDERS = {
@@ -33,6 +35,8 @@ PROVIDERS = {
     'apple': ('https://appleid.apple.com/auth/authorize', 'https://appleid.apple.com/auth/token',
               'https://appleid.apple.com/auth/keys', '', 'sub', False),
     'steam': ('https://steamcommunity.com/openid/login', '', '', '', '', False),
+    'cloudflare': ('https://dash.cloudflare.com/oauth2/auth', 'https://dash.cloudflare.com/oauth2/token',
+                   'https://api.cloudflare.com/client/v4/user', 'user-details.read account-settings.read', 'id', True),
 }
 FLOW_COOKIE = 'cinterforge_auth_flow'
 AGE = 600
@@ -146,9 +150,9 @@ def developer_credentials():
 
 def provider_settings(settings):
     # Only federation configuration, never unrelated credentials in config.json.
-    names = {f'CINTER_AUTH_{name.upper()}_{suffix}' for name in (*PROVIDERS, 'cloudflare')
+    names = {f'CINTER_AUTH_{name.upper()}_{suffix}' for name in PROVIDERS if name != 'cloudflare'
              for suffix in ('CLIENT_ID', 'CLIENT_SECRET')}
-    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_TEAM', 'STEAM_API_KEY'))
+    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_CLIENT_ID', 'STEAM_API_KEY'))
     return {key: value for key, value in settings.items() if key in names and isinstance(value, str)}
 
 
@@ -167,36 +171,29 @@ class FederationCore:
         self.password_check = password_check or self.check_password
         self.config = {}
         self.provider_endpoints = dict(PROVIDERS)
-        self.issuer = None
         steam_key = settings.get('STEAM_API_KEY', '')
         self.steam_key = steam_key if isinstance(steam_key, str) and re.fullmatch(r'[0-9a-fA-F]{32}', steam_key) else ''
         if not origin:
             return
         if not self.secure or settings.get('CINTER_AUTH_STEAM_ENABLED') == '1':
             self.config['steam'] = ('', '')
-        # Cloudflare Access issues an app-specific OIDC subject. Scope the
-        # stored subject to its exact issuer so replacing the Access app cannot
-        # turn another account into an existing CinterForge identity.
-        team = settings.get('CINTER_AUTH_CLOUDFLARE_TEAM', '')
-        client = settings.get('CINTER_AUTH_CLOUDFLARE_CLIENT_ID', '')
-        if (self.secure or self.relay) and (team or client or settings.get('CINTER_AUTH_CLOUDFLARE_CLIENT_SECRET')):
-            if not (re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', team)
-                    and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', client)):
-                if self.secure:
-                    raise RuntimeError('Invalid Cloudflare Access team or client ID')
-                logging.getLogger(__name__).warning('UCReg: incomplete or invalid developer Cloudflare Access configuration')
-                team = client = ''
-        else:
-            team = client = ''
-        if team and client:
-            self.issuer = f'https://{team}.cloudflareaccess.com/cdn-cgi/access/sso/oidc/{client}'
-            self.provider_endpoints['cloudflare'] = (self.issuer+'/authorization', self.issuer+'/token',
-                                             self.issuer+'/jwks', 'openid', 'sub', True)
         for name in self.provider_endpoints:
-            if name == 'steam' or (name == 'apple' and not (self.secure or self.relay)):
+            if name == 'steam' or (name in RELAY_PROVIDERS and not (self.secure or self.relay)):
                 continue
             prefix = 'CINTER_AUTH_' + name.upper()
             client, secret = settings.get(prefix+'_CLIENT_ID'), settings.get(prefix+'_CLIENT_SECRET')
+            if name == 'cloudflare':
+                # The registered self-managed client is public (none + S256),
+                # not an Access SaaS OIDC client or an operator API token.
+                if not client:
+                    continue
+                if not isinstance(client, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', client):
+                    if self.secure:
+                        raise RuntimeError('Invalid Cloudflare OAuth client ID')
+                    logging.getLogger(__name__).warning('UCReg: invalid developer Cloudflare OAuth client ID')
+                    continue
+                self.config[name] = (client, '')
+                continue
             if not client and not secret:
                 continue
             if not all(isinstance(value, str) and value.strip() for value in (client, secret)):
@@ -250,11 +247,13 @@ class FederationCore:
         if mode == 'link':
             def password_proof(db):
                 actor = session(db, request, mutate=True)
-                row = db.execute('SELECT id,password_hash,session_version FROM users WHERE id=?',(actor['id'],)).fetchone()
-                return {**{key: row[key] for key in ('id','password_hash','session_version')},
+                row = db.execute('SELECT id,email,password_hash,session_version FROM users WHERE id=?',(actor['id'],)).fetchone()
+                return {**{key: row[key] for key in ('id','email','password_hash','session_version')},
                         'recent': federation_confirmation_recent(actor['federation_confirmed_at'])}
             confirmed = self.transaction(password_proof)
             supplied = body.get('current_password')
+            if not confirmed['recent'] and not password_signin_available(confirmed['email'], confirmed['password_hash']):
+                raise RegistryError('Sign out and sign in again with a connected service before connecting another service.',428)
             if supplied is not None and supplied != '':
                 if not await self.password_check(supplied, confirmed['password_hash']):
                     raise RegistryError('Incorrect CinterForge password',401)
@@ -282,8 +281,6 @@ class FederationCore:
                 params['scope'] = 'email'
             else:
                 params.pop('scope')
-        elif name == 'cloudflare':
-            params['nonce'] = verifier
         if mode == 'link' and name in ('google', 'microsoft'):
             params['prompt'] = 'select_account'
         if pkce:
@@ -494,15 +491,17 @@ class FederationCore:
     async def verified_identity(self, name, code, verifier):
         _, token_url, info_url, _, subject_key, pkce = self.provider_endpoints[name]
         client, secret = self.config[name]
-        data = dict(client_id=client,client_secret=secret,grant_type='authorization_code',
+        data = dict(client_id=client,grant_type='authorization_code',
                     code=code,redirect_uri=self.redirect_uri(name))
+        if name != 'cloudflare':
+            data['client_secret'] = secret
         if pkce: data['code_verifier']=verifier
         # Fixed HTTPS destinations, no redirects, bounded response, no proof logs.
         try:
             status, body = await self.request_http('POST', token_url, data=data)
             if status != 200: raise RegistryError('Provider code rejected',401)
             tokens = json.loads(body)
-            if name in ('apple','cloudflare'):
+            if name == 'apple':
                 import jwt
                 encoded = tokens.get('id_token','')
                 if not isinstance(encoded,str) or not encoded or len(encoded)>16384:
@@ -510,7 +509,7 @@ class FederationCore:
                 status, body = await self.request_http('GET', info_url)
                 if status != 200: raise RegistryError('Provider keys unavailable',503)
                 keys = json.loads(body)['keys']
-                issuer = 'https://appleid.apple.com' if name == 'apple' else self.issuer
+                issuer = 'https://appleid.apple.com'
                 try:
                     header = jwt.get_unverified_header(encoded)
                     if header.get('alg') != 'RS256': raise RegistryError('Unexpected signing algorithm',401)
@@ -522,16 +521,47 @@ class FederationCore:
                 subject = claims['sub']
                 if not isinstance(subject,str) or not subject or len(subject)>512:
                     raise RegistryError('Invalid provider subject',401)
-                if name == 'cloudflare':
-                    subject = hashlib.sha256((issuer+'\0'+subject).encode()).hexdigest()
                 return profile_identity(name, subject, claims)
+            if name == 'cloudflare':
+                # Cloudflare code-only clients authorize API scopes, not an
+                # OIDC ID token. Never assume an openid grant or accept an
+                # unverified identity from the browser or token payload.
+                if str(tokens.get('token_type', '')).lower() != 'bearer':
+                    raise RegistryError('Cloudflare returned an invalid token type',401)
+                granted = tokens.get('scope')
+                if granted is not None and (not isinstance(granted,str) or
+                        not set(self.provider_endpoints[name][3].split()).issubset(granted.split())):
+                    raise RegistryError('Cloudflare required permissions were not granted',403)
             token = tokens.get('access_token')
             if not isinstance(token,str) or not token or len(token)>16384 or any(ord(c)<33 or ord(c)>126 for c in token):
                 raise RegistryError('Invalid provider token',401)
             status, body = await self.request_http('GET', info_url, headers={'Authorization':'Bearer '+token})
             if status != 200: raise RegistryError('Provider identity rejected',401)
             claims = json.loads(body)
-            subject = claims.get(subject_key)
+            if name == 'cloudflare':
+                if not isinstance(claims,dict) or claims.get('success') is not True or not isinstance(claims.get('result'),dict):
+                    raise RegistryError('Cloudflare user details rejected',401)
+                user = claims['result']
+                user_id = user.get('id')
+                if not isinstance(user_id,str) or not re.fullmatch(r'[0-9a-fA-F]{32}',user_id):
+                    raise RegistryError('Cloudflare returned no stable user identity',401)
+                # Check the required read-only account grant with a bounded
+                # discovery request. Account IDs are not user identities.
+                status, body = await self.request_http('GET',
+                    'https://api.cloudflare.com/client/v4/accounts?per_page=1',
+                    headers={'Authorization':'Bearer '+token})
+                if status != 200:
+                    raise RegistryError('Cloudflare account discovery rejected',503 if status >= 500 else 403)
+                accounts = json.loads(body)
+                if not isinstance(accounts,dict) or accounts.get('success') is not True or not isinstance(accounts.get('result'),list):
+                    raise RegistryError('Cloudflare account discovery rejected',403)
+                # Preserve the distinction from all legacy Access issuer/subject
+                # pairs. No email matching, account merge or token retention.
+                subject = hashlib.sha256(('https://dash.cloudflare.com\0'+user_id.lower()).encode()).hexdigest()
+                claims = {'given_name':user.get('first_name'), 'family_name':user.get('last_name'),
+                          'email':user.get('email')}
+            else:
+                subject = claims.get(subject_key)
         except RegistryError: raise
         except Exception: raise RegistryError('Provider verification unavailable',503) from None
         if not isinstance(subject,str) or not subject or len(subject)>512:
@@ -703,7 +733,11 @@ class FederationCore:
                         if exc.status != 401: raise
                     else: raise RegistryError('Account changed during sign-in',409)
                     user = db.execute('SELECT u.id,u.session_version FROM users u JOIN ucreg_account_links l ON l.user_id=u.id WHERE l.account_id=? AND u.is_active=1', (existing[0],)).fetchone() if existing else None
-                    if not user: raise RegistryError('Identity is not linked. Sign in with your invited account and link it first.',403)
+                    if existing:
+                        # A disabled/deleted linked owner is not a new user.
+                        if not user: raise RegistryError('Account access is unavailable',403)
+                    else:
+                        user = provision_verified_user(db, name, subject)
                     if not native:
                         token,csrf = secrets.token_hex(32),secrets.token_hex(32)
                         issue_session(db, token, user['id'], user['session_version'], csrf)

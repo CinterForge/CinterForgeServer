@@ -836,11 +836,17 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     self.assertEqual(data['redirect_uri'],origin+'/api/v1/auth/callback/google')
                     self.assertTrue(data['code_verifier'])
                     if data['code'] == 'rejected': return 400,b'{}'
-                    self.assertIn(data['code'],('fixture-code','native-fixture-code'))
-                    return 200,json.dumps({'access_token': 'native-fixture-token' if data['code']=='native-fixture-code' else 'fixture-token'}).encode()
+                    tokens={'fixture-code':'fixture-token','native-fixture-code':'native-fixture-token',
+                            'new-native-code':'new-native-token'}
+                    self.assertIn(data['code'],tokens)
+                    return 200,json.dumps({'access_token':tokens[data['code']]}).encode()
                 self.assertEqual((method,url),('GET','https://openidconnect.googleapis.com/v1/userinfo'))
-                self.assertIn(headers,({'Authorization':'Bearer fixture-token'},{'Authorization':'Bearer native-fixture-token'}))
-                return 200,json.dumps({'sub':'verified-native-fixture-subject' if headers['Authorization']=='Bearer native-fixture-token' else 'verified-fixture-subject','email':'native@example.test' if headers['Authorization']=='Bearer native-fixture-token' else 'browser@example.test','name':'Provider profile'}).encode()
+                profiles={'Bearer fixture-token':('verified-fixture-subject','browser@example.test'),
+                          'Bearer native-fixture-token':('verified-native-fixture-subject','native@example.test'),
+                          'Bearer new-native-token':('new-native-subject','native@example.test')}
+                self.assertIn(headers['Authorization'],profiles)
+                subject,email=profiles[headers['Authorization']]
+                return 200,json.dumps({'sub':subject,'email':email,'name':'Provider profile'}).encode()
             federation = FederationCore(transaction,origin,provider_settings,provider_http)
             transport = AccountTransport(transaction,federation=federation)
             for method, path in [('GET','/api/me.php'),('POST','/api/login.php'),
@@ -1026,7 +1032,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 async def forbidden(_):
                                     self.fail('Native browser ingress bypassed the account handoff')
                                 return await local_http_middleware(request,forbidden)
-                            async def native_flow(mode, csrf=None, resource=None):
+                            async def native_flow(mode, csrf=None, resource=None, provider_code='native-fixture-code'):
                                 code,result,headers = await asyncio.to_thread(native_post,'/api/v1/auth/start',
                                     {'provider':'microsoft' if resource else 'google','mode':mode,**({'resource':resource} if resource else {})},csrf)
                                 self.assertEqual(code,200,result)
@@ -1045,7 +1051,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 authorization = parse_qs(urlsplit(launched.headers['Location']).query)
                                 if resource:
                                     self.assertEqual(authorization['scope'],['XboxLive.signin'])
-                                callback = '/api/v1/auth/callback/'+('microsoft' if resource else 'google')+'?'+urlencode({'state':authorization['state'][0],'code':'native-fixture-code'})
+                                callback = '/api/v1/auth/callback/'+('microsoft' if resource else 'google')+'?'+urlencode({'state':authorization['state'][0],'code':provider_code})
                                 claim = {'claim':result['claim']}
                                 self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/native/claim',claim))[1],{'status':'pending'})
                                 self.assertEqual((await browser_get(callback)).status,401)
@@ -1103,8 +1109,17 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 self.assertEqual(current['entitlements'],linked_profiles['entitlements'])
                                 self.assertEqual([p['email'] for p in current['connected_identities']],['native@example.test'])
                                 self.assertEqual((await get('/api/v1/accounts/me',signed_headers)).status,401)
+                                # A deliberately detached identity no longer has access to
+                                # its former owner's account; it enrolls a new member.
                                 callback,proof = await begin('login',origin_headers)
-                                self.assertEqual((await client.get(callback,headers=proof,allow_redirects=False)).status,403)
+                                enrolled = await client.get(callback,headers=proof,allow_redirects=False)
+                                self.assertEqual(enrolled.status,303,await enrolled.text())
+                                enrollment_headers = dict(origin_headers,Cookie=COOKIE+'='+enrolled.cookies[COOKIE].value)
+                                new_member = await (await get('/api/v1/accounts/me',enrollment_headers)).json()
+                                self.assertNotEqual(new_member['cinterforge_id'],current['cinterforge_id'])
+                                self.assertEqual(new_member['role'],'member')
+                                self.assertFalse(new_member['password_configured'])
+                                self.assertEqual(new_member['entitlements'],[])
                                 # Same native application transport, with Xbox resource consent;
                                 # no new sign-in identity, token retention, or manual name entry.
                                 current = await asyncio.to_thread(native_me)
@@ -1143,6 +1158,25 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                                 self.assertNotIn('minecraft_profile',await (await get('/api/v1/accounts/me',admin_headers)).json())
                                 self.assertEqual((await asyncio.to_thread(native_post,route,{'resource':'minecraft'},current['csrf_token']))[0],200)
                                 self.assertNotIn('minecraft_profile',await asyncio.to_thread(native_me))
+                                # First-time native sign-in: account creation happens
+                                # only after provider proof; only the device claim
+                                # gets a session. Repeat sign-in must reuse the ID.
+                                old_member=await asyncio.to_thread(native_me)
+                                self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/logout',{},old_member['csrf_token']))[0],200)
+                                handler.headers.pop('Cookie',None)
+                                enrolled=await native_flow('login',provider_code='new-native-code')
+                                handler.headers['Cookie']=enrolled['Set-Cookie'].split(';',1)[0]
+                                new_native=await asyncio.to_thread(native_me)
+                                self.assertNotEqual(new_native['cinterforge_id'],old_member['cinterforge_id'])
+                                self.assertFalse(new_native['password_configured'])
+                                self.assertEqual(new_native['role'],'member')
+                                self.assertEqual(new_native['entitlements'],[])
+                                self.assertEqual((await asyncio.to_thread(native_post,'/api/v1/auth/logout',{},new_native['csrf_token']))[0],200)
+                                handler.headers.pop('Cookie',None)
+                                returned=await native_flow('login',provider_code='new-native-code')
+                                handler.headers['Cookie']=returned['Set-Cookie'].split(';',1)[0]
+                                self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],new_native['cinterforge_id'])
+                                await asyncio.to_thread(native_login)
 
                             self.assertEqual((await asyncio.to_thread(native_me))['cinterforge_id'],me['cinterforge_id'])
                             # A failed selected Worker owner must fail closed,
