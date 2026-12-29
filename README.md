@@ -1,16 +1,11 @@
 # CinterForge WebApp
 
-**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
 
-### Native release integration — December 28
-
-The existing Terminal native Build invokes `tools/build_integrated_webapps.py` for the current authored Hugo frontend, not an obsolete self-consistent corporate-site bundle. Development and release use the same native producer; the existing development intermediate uses the local Pack catalog, while `Builds/WebApps/CinterForgeWebApp/2026` uses the approved published Plugins Collection metadata and the existing bundle manifest format. Both use prepared Code, Voxel, Converter and approved browser content. Validate current controllers, registry, SVG sprite and catalog before promoting the complete native candidate through the existing Terminal build-time tree transaction. This is an explicit build-time dependency on Terminal's transaction implementation and ServerSDK cleanup, not a new runtime dependency. No new user command or alternate site. Actual Hugo compilation, installed UI and native release acceptance remain pending.
-
-### Integrated WebApp and Converter (target and current gap)
+### Integrated WebApp and Converter 
 
 The integrated release lifecycle historically consumed CinterForgeWebApp through `cinterforge_website`; standalone live Hugo development is now owned by CinterForgeWebApp (see below). Converter owns Conversion Queue and Asset Search; the current frontend producer is `./CC build web` from Converter. The standard `./Cinter` Converter lifecycle and automatic WebApp consumption are planned, not delivered: current tests explicitly exclude the Converter vendor artifact and sibling build. Plugins invokes only Converter `setup-databases`, `databases`, `test-databases`; it does not build the frontend or native engine. Restore integration and acceptance before exposing the workspace. Target loopback Converter service: 20340, shared RuntimeEnv, native job/progress/cancel/error plumbing. Voxel owns Assets Report, Blockify, Assets commands and Terrain Atelier. Reuse local pinned Babylon, not CDN copies. Converter must consume independently installed provider indexes rather than bundle a unified search DB. Legacy CreativeSuite output paths and native packaging still need migration. No installed app writes into developer Builds.
 
-### Product ownership and packaging (current plan)
+### Product ownership and packaging
 
 Free CinterForge Terminal includes IF/retro games, Computer Museum, Collection, Cinter (built-in Pleias) and baseline Forge. Permanent Desktop workspaces: Terminal (default), Collection, Forge, Cinter and Registry where configured; dynamic native sessions remain. Registry discovery is distinct from Identifire recognition. Paid workspaces require installation and entitlement; paid unentitled commands hidden, entitled uninstalled and free uninstalled commands visible disabled, installed authorized commands enabled. Catalog lists every product, including Coming Soon. No fabricated purchases or entitlements. Commercial Installer Cards enable bundled software without a second payload Card.
 

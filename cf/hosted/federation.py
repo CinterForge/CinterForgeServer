@@ -102,6 +102,42 @@ def session_reference(request):
     return digest(value) if isinstance(value,str) and re.fullmatch('[0-9a-f]{64}',value) else ''
 
 
+def shared_discord_client(account_paths):
+    """Read the same public application ID as Companion, not its bot credentials.
+
+    The existing discord_dev enabled flag controls automatic environment export;
+    Companion deliberately reads its public ID even when export is disabled.
+    Local federation is another explicit consumer of that same public client.
+    """
+    explicit = os.environ.get('CINTERFORGE_CFDEV_CONFIG', '').strip()
+    home = Path.home()
+    workspace = Path(__file__).resolve().parents[3]
+    paths = [Path(explicit).expanduser()] if explicit else [
+        workspace / 'cfdev.json', home / 'cfdev/cfdev.json',
+        home / 'cfdev/config.json', home / 'cfdev.json', home / 'dev/config.json',
+        workspace / 'CinterForgeCompanion/cfdev.json', *account_paths]
+    for path in dict.fromkeys(paths):
+        if not path.is_file():
+            continue
+        try:
+            config = json.loads(path.read_text(encoding='utf-8'))
+            providers = config.get('providers', {})
+            provider = config.get('discord_dev')
+            if provider is None and isinstance(providers, dict):
+                provider = providers.get('discord_dev')
+            if provider is None:
+                continue
+            value = provider['env']['CINTERFORGE_DISCORD_DEV_CLIENT_ID']
+            client = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ''
+            if not re.fullmatch(r'[1-9][0-9]{0,19}', client) or int(client) >= 2**64:
+                raise ValueError('Invalid Discord application ID')
+            return {'CINTER_AUTH_DISCORD_CLIENT_ID': client}
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):
+            logging.getLogger(__name__).warning('UCReg: unable to read shared Discord application ID from developer configuration')
+            return {}
+    return {}
+
+
 def developer_credentials():
     """Read the existing private CinterForge provider config, never a new file.
 
@@ -113,6 +149,7 @@ def developer_credentials():
     candidates = ([Path(explicit).expanduser()] if explicit else
                   [Path.home() / 'dev/config.json', Path.home() / 'cfdev/config.json'])
     steam_fallback = os.environ.get('STEAM_API_KEY', '').strip()
+    settings = {}
     for path in candidates:
         if not path.is_file():
             continue
@@ -127,25 +164,25 @@ def developer_credentials():
             steam = providers.get('steam', {}) if isinstance(providers, dict) else {}
             steam_env = steam.get('env', {}) if isinstance(steam, dict) and steam.get('enabled') is not False else {}
             steam_key = steam_env.get('STEAM_API_KEY') if isinstance(steam_env, dict) else None
+            if isinstance(steam_key, str) and steam_key.strip():
+                steam_fallback = steam_key.strip()
             if provider is None:
-                if isinstance(steam_key, str) and steam_key.strip():
-                    steam_fallback = steam_key.strip()
                 continue
             if not isinstance(provider, dict) or not isinstance(provider.get('env', {}), dict):
                 raise ValueError('Invalid ucreg_auth provider')
             if provider.get('enabled') is False:
                 return {}
             settings = dict(provider.get('env', {}))
-            if not settings.get('STEAM_API_KEY'):
-                key = steam_key if isinstance(steam_key, str) and steam_key.strip() else steam_fallback
-                if key:
-                    settings['STEAM_API_KEY'] = key.strip()
-            return settings
+            break
         except (OSError, UnicodeError, ValueError):
             # Do not leak a malformed file's contents or abort ordinary Dev.
             logging.getLogger(__name__).warning('UCReg: unable to read private developer provider configuration')
             return {}
-    return {'STEAM_API_KEY': steam_fallback} if steam_fallback else {}
+    if not any(key in settings for key in ('CINTER_AUTH_DISCORD_CLIENT_ID', 'CINTER_AUTH_DISCORD_CLIENT_SECRET')):
+        settings.update(shared_discord_client(candidates))
+    if not settings.get('STEAM_API_KEY') and steam_fallback:
+        settings['STEAM_API_KEY'] = steam_fallback
+    return settings
 
 
 def provider_settings(settings):
@@ -195,6 +232,11 @@ class FederationCore:
                 self.config[name] = (client, '')
                 continue
             if not client and not secret:
+                continue
+            if name == 'discord' and not secret and isinstance(client, str) and re.fullmatch(r'[1-9][0-9]{0,19}', client) and int(client) < 2**64:
+                # Companion's public client uses S256; the initial code
+                # exchange supports PKCE without a client secret.
+                self.config[name] = (client, '')
                 continue
             if not all(isinstance(value, str) and value.strip() for value in (client, secret)):
                 if self.secure:
@@ -493,7 +535,7 @@ class FederationCore:
         client, secret = self.config[name]
         data = dict(client_id=client,grant_type='authorization_code',
                     code=code,redirect_uri=self.redirect_uri(name))
-        if name != 'cloudflare':
+        if secret:
             data['client_secret'] = secret
         if pkce: data['code_verifier']=verifier
         # Fixed HTTPS destinations, no redirects, bounded response, no proof logs.

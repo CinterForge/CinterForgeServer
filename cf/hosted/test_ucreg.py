@@ -288,6 +288,35 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
             path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':{}}}}))
             with patch.dict(os.environ,{'STEAM_API_KEY':'c'*32}):
                 self.assertEqual(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).steam_key,'c'*32)
+            # Companion deliberately consumes the public ID even when its
+            # automatic provider export is disabled. The account config and
+            # Companion config may be in different existing private files.
+            from cf.hosted.federation import developer_credentials, provider_settings
+            shared_path = root/'cfdev/cfdev.json'
+            shared_path.write_text(json.dumps({'providers':{'discord_dev':{'enabled':False,'env':{
+                'CINTERFORGE_DISCORD_DEV_CLIENT_ID':'123456789012345678',
+                'CINTERFORGE_DISCORD_DEV_CLIENT_SECRET':'never-export-secret',
+                'CINTERFORGE_DISCORD_DEV_BOT_TOKEN':'never-used-for-federation'}}}}))
+            path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':{
+                'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32}}}}))
+            shared = Federation(LocalAPI(self.registry,None,origin='http://localhost:20380'))
+            self.assertEqual(shared.config['discord'],('123456789012345678',''))
+            self.assertIn('cloudflare',shared.config)
+            self.assertEqual(provider_settings(developer_credentials()),{
+                'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32,
+                'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'})
+            # Explicit account settings still take priority, including a
+            # deliberately disabled provider. Never replace a partial override.
+            for env, expected in [({'CINTER_AUTH_DISCORD_CLIENT_ID':'explicit-client',
+                                     'CINTER_AUTH_DISCORD_CLIENT_SECRET':'explicit-secret'},('explicit-client','explicit-secret')),
+                                  ({'CINTER_AUTH_DISCORD_CLIENT_ID':''},None)]:
+                path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':env}}}))
+                self.assertEqual(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config.get('discord'),expected)
+            path.write_text(json.dumps({'providers':{'ucreg_auth':{'enabled':False,'env':{}}}}))
+            self.assertNotIn('discord',Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config)
+            path.write_text(json.dumps({'providers':{'ucreg_auth':{'env':{}}}}))
+            shared_path.write_text(json.dumps({'discord_dev':{'env':{'CINTERFORGE_DISCORD_DEV_CLIENT_ID':True}}}))
+            self.assertNotIn('discord',Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config)
             path.write_text('{invalid json')
             self.assertEqual(set(Federation(LocalAPI(self.registry,None,origin='http://localhost:20380')).config),{'steam'})
         self.assertTrue(any('incomplete developer provider configuration: discord' in line for line in messages.output))
@@ -726,6 +755,57 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request('POST','/api/v1/auth/password',{'current_password':'local admin password','new_password':'new secure password'},**{'X-CSRF-Token':self.csrf})).status,200)
         self.assertEqual((await self.request('GET','/api/v1/accounts/me',cookie=old)).status,401)
         self.assertEqual((await self.login(password='new secure password'))['cinterforge_id'],me['cinterforge_id'])
+
+    async def test_discord_public_client_oauth(self):
+        from cf.hosted.federation import Federation
+        import base64
+        app = '123456789012345678'
+        subject = '234567890123456789'
+        expected_challenge = ''
+        async def provider_http(method,url,*,data=None,headers=None):
+            if method == 'POST':
+                self.assertEqual(url,'https://discord.com/api/oauth2/token')
+                self.assertEqual(data['client_id'],app)
+                self.assertEqual(data['redirect_uri'],self.origin+'/api/v1/auth/callback/discord')
+                self.assertEqual(data['grant_type'],'authorization_code')
+                self.assertNotIn('client_secret',data)
+                challenge=base64.urlsafe_b64encode(hashlib.sha256(data['code_verifier'].encode()).digest()).decode().rstrip('=')
+                self.assertEqual(challenge,expected_challenge)
+                return 200,json.dumps({'access_token':'fixture-access','token_type':'Bearer'}).encode()
+            self.assertEqual(url,'https://discord.com/api/users/@me')
+            self.assertEqual(headers,{'Authorization':'Bearer fixture-access'})
+            return 200,json.dumps({'id':subject,'username':'FixtureDiscord','discriminator':'0'}).encode()
+        with patch.dict(os.environ,{'CINTER_AUTH_DISCORD_CLIENT_ID':app,'CINTER_AUTH_DISCORD_CLIENT_SECRET':''}), \
+                patch.object(Federation,'native_http',staticmethod(provider_http)):
+            self.client=TestClient(TestServer(LocalAPI(self.registry,self.site,origin=self.origin).app()))
+        await self.client.start_server(); self.addAsyncCleanup(self.client.close)
+        self.assertIn('discord',(await (await self.request('GET','/api/v1/auth/providers')).json())['providers'])
+        async def authorize(mode):
+            nonlocal expected_challenge
+            state,flow,params=await self.start(mode,provider='discord')
+            self.assertEqual(params['client_id'],[app])
+            self.assertEqual(params['code_challenge_method'],['S256'])
+            expected_challenge=params['code_challenge'][0]
+            result=await self.request('GET','/api/v1/auth/callback/discord?code=proof&state='+state,
+                                      cookie='; '.join(filter(None,(self.session_cookie,flow))),origin=False)
+            self.assertEqual(result.status,303,await result.text())
+            if mode == 'login':
+                self.session_cookie=COOKIE+'='+result.cookies[COOKIE].value
+            me=await (await self.request('GET','/api/v1/accounts/me')).json()
+            self.csrf=me['csrf_token']
+            self.assertIn('discord',me['connected_providers'])
+            return me
+        async def logout():
+            self.assertEqual((await self.request('POST','/api/v1/auth/logout',{},**{'X-CSRF-Token':self.csrf})).status,200)
+            self.session_cookie='';self.csrf=''
+        member=await authorize('login')
+        self.assertEqual(member['entitlements'],[])
+        await logout()
+        self.assertEqual((await authorize('login'))['cinterforge_id'],member['cinterforge_id'])
+        await logout()
+        admin=await self.login()
+        subject='345678901234567890'
+        self.assertEqual((await authorize('link'))['cinterforge_id'],admin['cinterforge_id'])
 
     async def test_cloudflare_account_oauth(self):
         from cf.hosted.federation import Federation, FederationCore, LOCAL_ORIGIN, RELAY_ORIGIN
@@ -2064,10 +2144,10 @@ assert(section);assert(!/\bhidden\b/.test(section[1]));
 const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provider-button" data-settings-action-row data-ucreg-provider="(\w+)" data-order="(\d+)" data-label="([^"]+)" disabled>([\s\S]*?)<\/button>/g)].map(m=>{
  const label={textContent:m[3]},badge={textContent:'Not configured'},profile={textContent:'',hidden:true};
  assert(m[4].includes('data-ucreg-provider-label')&&m[4].includes('data-ucreg-provider-badge'));
- if(m[1]!=='interserver'){assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));}
+ assert(m[4].includes('"name" "'+m[1]+'"'));assert(fs.existsSync('Assets/svg/'+m[1]+'.svg'));
  return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,profile,after(list){this.list=list;},querySelector:s=>s==='[data-ucreg-provider-label]'?label:s==='[data-ucreg-provider-accounts]'?profile:badge};
 });
-assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','discord','cloudflare','interserver']);
+assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','discord','cloudflare']);
 const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
 const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
 const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-unavailable-buttons]'];
@@ -2085,7 +2165,7 @@ const allDisabled=()=>assert(controls.every(b=>b.disabled));
 const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
 assert.equal(button('google'),undefined); // Deferred provider is absent even when advertised by the server.
 (async()=>{
- await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert(button('interserver').badge.textContent==='Not supported yet');assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
+ await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.parent===other&&b.label.textContent===b.dataset.label));assert(button('apple').badge.textContent==='Not configured');assert.equal(button('interserver'),undefined);assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Use your email'));assert(nodes['[data-ucreg-link-password]'].hidden);
  const account={csrf_token:'fixture-csrf',connected_providers:['discord'],connected_identities:[{provider:'discord',reference:'one',email:'first@example.test'},{provider:'discord',reference:'two',email:'second@example.test'}]};
  await render({status:'authenticated',account});assert(!panel.hidden);allDisabled();assert(button('discord').badge.textContent==='Connected');assert(button('discord').parent===active);assert(controls.every(b=>b.parent===active));
  providers=['discord','google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(!button('discord').disabled);assert(button('discord').list.children[0].children[0].textContent.includes('first@example.test'));assert(button('discord').list.children[1].children[0].textContent.includes('second@example.test'));assert(button('apple').disabled);assert(nodes['[data-ucreg-link-password]'].hidden);
@@ -2431,7 +2511,7 @@ const controls=new Set(), exits=[];
 const source=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(source,{filename:'CinterForge.js'});
 Object.assign(Cinter,{Web:{enabled:true},app_mode:'Web',gOriginalWorkspacesJSON:{workspaces:entries},gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},Accounts:{state:{status:'anonymous'}},EnsureWorkspaceControl:n=>controls.add(n),WorkspaceButtonClicked:n=>exits.push(n)});
 Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert(controls.has('Universe'));assert(controls.has('Terminal'));
-Cinter.Accounts.state={status:'authenticated',account:{entitlements:['code']}};Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(!controls.has('Publish'));
+Cinter.Accounts.state={status:'authenticated',account:{entitlements:['code']}};Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(controls.has('Publish'));
 Cinter.gCurrentWorkspace='Code';Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert.deepEqual(exits,['Terminal']);
 Cinter.gWebFullAccess=true;Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(controls.has('Publish'));
 window.CINTERFORGE_DESKTOP_HOST=true;Cinter.app_mode='Desktop';Cinter.gDesktopDevelopmentAccess=true;
