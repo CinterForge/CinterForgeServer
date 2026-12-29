@@ -1920,12 +1920,24 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
  providers=['google','steam','unknown'];await render({status:'authenticated',account});assert(!button('steam').disabled);assert(button('steam').label.textContent==='Connect Steam');assert(button('steam').parent===active);assert(!button('google').disabled);assert(button('google').list.children[0].children[0].textContent.includes('first@example.test'));assert(button('google').list.children[1].children[0].textContent.includes('second@example.test'));assert(button('apple').disabled);assert(nodes['[data-ucreg-link-password]'].hidden);
  const count=calls.length;await button('steam').onclick();assert.equal(calls.length,count);assert(nodes['[data-ucreg-provider-status]'].textContent.includes('Confirm'));input.value='fixture-password';await button('steam').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'steam',mode:'link',current_password:'fixture-password'},'fixture-csrf']);assert.equal(input.value,'');assert.equal(redirects.length,1);assert(nodes['[data-ucreg-link-password]'].hidden);
  await render({status:'anonymous'});assert(!button('google').disabled);assert(!button('steam').disabled);await button('google').onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'google',mode:'login'},undefined]);assert.equal(redirects.length,2);
- // Minecraft is a separate consent action, not another sign-in provider.
- providers=['microsoft','steam'];account.minecraft_profile={java:{name:'JavaFixture'},bedrock:{name:'Xbox Fixture'}};
+ // Java's missing profile is a passive instruction, not another OAuth action or a developer error.
+ providers=['microsoft','steam'];
+ for (const profile of [undefined,{java:{name:'',status:'Minecraft Services denied application access (HTTP 403); App ID review may be required'},bedrock:{name:'Xbox Fixture'}}]) {
+     account.minecraft_profile=profile;
+     const requestsBefore=calls.length, redirectsBefore=redirects.length;
+     await render({status:'authenticated',account});
+     const row=button('microsoft').list.children.at(-1);
+     assert(row.children[0].children.some(n=>n.textContent==='Minecraft Java: Log into a Minecraft Java server managed by Terminal'));
+     assert(!row.children[0].children.some(n=>n.textContent.includes('App ID review')));
+     assert.equal(row.children[1].children[0].textContent,profile?'Change Bedrock account':'Connect Bedrock');
+     assert.equal(calls.length,requestsBefore+1);assert.equal(calls.at(-1)[0],'/api/v1/auth/providers');assert.equal(redirects.length,redirectsBefore);
+ }
+ // Bedrock keeps the existing separate consent action and previously obtained names.
+ account.minecraft_profile={java:{name:'JavaFixture'},bedrock:{name:'Xbox Fixture'}};
  await render({status:'authenticated',account});const gameRow=button('microsoft').list.children.at(-1);
  assert(gameRow.children[0].children.some(n=>n.textContent==='Minecraft Java: JavaFixture'));
  assert(gameRow.children[0].children.some(n=>n.textContent==='Minecraft Bedrock / Xbox: Xbox Fixture'));
- const gameButton=gameRow.children[1].children[0];assert.equal(gameButton.textContent,'Change Minecraft account');
+ const gameButton=gameRow.children[1].children[0];assert.equal(gameButton.textContent,'Change Bedrock account');
  input.value='fixture-password';await gameButton.onclick();assert.deepEqual(calls.at(-1),['/api/v1/auth/start',{provider:'microsoft',mode:'link',resource:'minecraft',current_password:'fixture-password'},'fixture-csrf']);
  assert.equal(redirects.length,3);redirects.pop();
  delete account.minecraft_profile;
@@ -2040,7 +2052,7 @@ const button=p=>controls.find(b=>b.dataset.ucregProvider===p);
                         other.wait_for(state='detached')
                         self.assertIn('Updated Persona',identities.inner_text())
                         microsoft = root.locator('[data-ucreg-identity-list="microsoft"]')
-                        self.assertIn('Minecraft Java: Not connected',microsoft.inner_text())
+                        self.assertIn('Minecraft Java: Log into a Minecraft Java server managed by Terminal',microsoft.inner_text())
                         self.assertIn('Minecraft Bedrock / Xbox: Not connected',microsoft.inner_text())
                         page.evaluate("fixtureUser.minecraft_profile={java:{name:'JavaFixture',status:''},bedrock:{name:'Xbox Fixture',status:''}}")
                         nav('password').dispatch_event('click')
@@ -2336,20 +2348,30 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                 launcher.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
                 launcher.chmod(0o755)
             self.assertFalse((hosted/'Environment').exists())
+            # Management transport imports its existing verified Map SDK resource.
+            # Stage the exact owner file as an explicit fixture, not a fake module.
+            sdk=builds/'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK'
+            name='Bedrock/Display/CinterForgeBedrockMap.py'
+            resource=sdk/name;resource.parent.mkdir(parents=True)
+            resource.write_bytes((Path(__file__).resolve().parents[2]/'ServerSDK'/name).read_bytes())
+            (sdk/'Manifest.json').write_text(json.dumps({'schema':'cinterforge.server-sdk.v1','files':{name:hashlib.sha256(resource.read_bytes()).hexdigest()}}))
             # Substitute only the upstream workerd process at the HTTP boundary.
             # Use the same shared application adapter and real SQLite transactions.
             from cf.hosted.cloudflare_account import AccountTransport
             from unittest.mock import Mock
             from io import BytesIO
             grant = 'a'*64
-            adapter = AccountTransport(registry.apply)
+            from cf.hosted.federation import FederationCore
+            import asyncio
+            adapter = AccountTransport(registry.apply,federation=FederationCore(registry.apply,'http://localhost:20380',{},None))
             class Worker(http.server.BaseHTTPRequestHandler):
                 def do_GET(self): self.route()
                 def do_POST(self): self.route()
                 def route(self):
                     if self.headers.get('X-Cinter-Probe') != grant:
                         self.send_error(404); return
-                    result = adapter.dispatch(self.command,self.path,dict(self.headers),self.rfile.read(int(self.headers.get('Content-Length','0'))).decode())
+                    args=(self.command,self.path,dict(self.headers),self.rfile.read(int(self.headers.get('Content-Length','0'))).decode())
+                    result = (asyncio.run(adapter.dispatch_federation(*args)) if self.path.startswith('/api/v1/auth/native/') else adapter.dispatch(*args))
                     self.send_response(result['status'])
                     for k,v in result['headers'].items(): self.send_header(k,v)
                     self.end_headers(); self.wfile.write(result['body'].encode())
@@ -2379,6 +2401,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
             child = Mock(stdin=BytesIO(),stdout=BytesIO(json.dumps({'port':fixture_port,'token':grant}).encode()+b'\n'))
             child.poll.return_value = None
             httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock();httpd.card_service=card_service
+            httpd.java_profile_lock=threading.Lock();httpd.java_profile_observation=None;httpd.craftmaster_admin_process=None
             httpd.development_entitlements=DevelopmentEntitlements(True);httpd.development_entitlements.apply("account")
             thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
             host='127.0.0.1:'+str(httpd.server_port);cookies='cinter_native=fixture-native'
@@ -2391,7 +2414,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                     conn.request(method,path,json.dumps(body) if body is not None else None,headers); response=conn.getresponse();return response.status,json.loads(response.read()),response.getheader('Set-Cookie')
                 finally:conn.close()
             try:
-                with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer'}), patch.object(transport,'PORT',fixture_port), patch.object(transport.subprocess,'Popen',return_value=child):
+                with patch.dict(os.environ,{'CINTER_TERMINAL_RUNTIME_MODE':'developer','CINTER_BUILDS_ROOT':str(builds)}), patch.object(transport,'PORT',fixture_port), patch.object(transport.subprocess,'Popen',return_value=child):
                     self.assertEqual(call('GET','/api/v1/accounts/me',cookie='')[0],403)
                     self.assertEqual(call('POST','/api/v1/auth/login',{},origin='http://evil.invalid')[0],403)
                     self.assertIsNone(httpd.account_service)
@@ -2442,6 +2465,29 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
                         self.assertTrue(fallback['csrf_token'])
                     with registry.transaction() as db:
                         self.assertEqual(db.execute('SELECT profile_name FROM linked_identities WHERE subject=?',('76561198000000000',)).fetchone()[0],'')
+                    # Real native account GET -> private Worker request ->
+                    # persistent shared snapshot. Only the external CraftMaster
+                    # process/console observation is substituted at this boundary.
+                    game={'java':{'name':'','status':'API unavailable'},'bedrock':{'name':'Xbox Fixture','status':''}}
+                    with registry.transaction() as db:
+                        db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=?',(json.dumps(game),me['cinterforge_id']))
+                    httpd.craftmaster_admin_process=Mock();httpd.craftmaster_admin_process.poll.return_value=None
+                    observed={'session':'a'*32,'sequence':1,'player':{'name':'JavaFixture','uuid':'01234567-89ab-4cde-8fab-0123456789ab'}}
+                    with patch('runtime.CinterForgeCraftMasterMap.management_request',return_value=observed) as observation:
+                        status,profile,_=call('GET','/api/v1/accounts/me');self.assertEqual(status,200)
+                        self.assertEqual(profile['minecraft_profile']['java']['name'],'JavaFixture')
+                        self.assertEqual(profile['minecraft_profile']['java']['source'],'local_server')
+                        self.assertEqual(profile['minecraft_profile']['bedrock'],game['bedrock'])
+                        self.assertEqual(profile['cinterforge_id'],me['cinterforge_id'])
+                        self.assertEqual(profile['entitlements'],[])
+                        observation.assert_called_once_with('/api/craftmaster/manage/java-connection-observation',{},optional=True,timeout=2)
+                        self.assertEqual(call('POST','/api/v1/auth/native/java-observation',observed['player'],me['csrf_token'])[0],404)
+                        with registry.transaction() as db:
+                            self.assertEqual(account_snapshot(db,me['id'])['minecraft_profile'],profile['minecraft_profile'])
+                            self.assertEqual(db.execute('SELECT count(*) FROM linked_identities').fetchone()[0],3)
+                        self.assertEqual(call('POST','/api/v1/accounts/identities/unlink',{'resource':'minecraft'},me['csrf_token'])[0],200)
+                        self.assertNotIn('minecraft_profile',call('GET','/api/v1/accounts/me')[1])
+                    httpd.craftmaster_admin_process=None
                     self.assertEqual(call('GET','/fixture/protected-code')[0],403)
                     payload={'action':'grant','sku':'code','id':me['id'],'reason':'native fixture'}
                     self.assertEqual(call('POST','/api/v1/admin/licenses',payload)[0],403)

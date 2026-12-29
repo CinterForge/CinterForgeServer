@@ -147,6 +147,10 @@ class AccountTransport:
                 if route==('POST','/api/v1/auth/native/claim'):
                     status,token = self.federation.claim_native(request,body.get('claim'))
                     return self.result({'status':status},token=token)
+                if route==('POST','/api/v1/auth/native/java-observation'):
+                    # Not in JSON_ROUTES: neither hosted/browser callers nor the
+                    # native WebView can submit their own player name or UUID.
+                    return self.result(self.api.observe_local_java(request,body))
                 raise RegistryError('Unsupported native authorization route',404)
             if marker!='browser' or method!='GET':
                 raise RegistryError('Unsupported native authorization route',404)

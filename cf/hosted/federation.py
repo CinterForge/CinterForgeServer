@@ -658,9 +658,14 @@ class FederationCore:
                     # Replace the profile pair atomically; never combine different
                     # Xbox accounts or treat a game name as an identity credential.
                     old = db.execute('SELECT a.minecraft_profile FROM accounts a JOIN ucreg_account_links l ON l.account_id=a.id WHERE l.user_id=?', (user['id'],)).fetchone()
-                    if old and old[0] and not any(part['name'] for part in profile.values()):
-                        if any(part.get('name') for part in json.loads(old[0]).values()):
+                    previous=json.loads(old[0]) if old and old[0] else {}
+                    if previous and not any(part['name'] for part in profile.values()):
+                        if any(part.get('name') for part in previous.values()):
                             raise RegistryError('Minecraft profile not changed: '+profile['java']['status']+'; '+profile['bedrock']['status'],503)
+                    # Local Java observations are separate from the Xbox
+                    # authorization; changing Bedrock must not erase them.
+                    if previous.get('java',{}).get('source')=='local_server':
+                        profile['java']=previous['java']
                     db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=(SELECT account_id FROM ucreg_account_links WHERE user_id=?)',
                                (json.dumps(profile),user['id']))
                     if native:

@@ -185,6 +185,36 @@ class AccountAPI:
         self.transaction(lambda db: logout_session(db, request, request.headers.get('X-CSRF-Token', '')))
         return success()
 
+    def observe_local_java(self, request, body):
+        """Native-owner observation only: this is display metadata, not identity proof.
+
+        The private transport has already restricted the source to an authenticated
+        local Java join. Never grant a license or create a linked login identity.
+        """
+        if 'Authorization' in request.headers or set(body) != {'name','uuid','expected_profile'}:
+            raise RegistryError('Invalid local Java observation',403)
+        name, identifier = body['name'],body['uuid']
+        if (not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{1,16}',name)
+                or not isinstance(identifier,str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',identifier)):
+            raise RegistryError('Invalid observed Java profile')
+        def operation(db):
+            user=session(db,request,mutate=True)
+            account=account_snapshot(db,user['id'])['cinterforge_id']
+            row=db.execute('SELECT minecraft_profile FROM accounts WHERE id=?',(account,)).fetchone()
+            previous=json.loads(row[0]) if row[0] else None
+            if previous != body['expected_profile']:
+                raise RegistryError('Minecraft connection changed during observation',409)
+            profile=previous or {'java':{'name':'','status':''},'bedrock':{'name':'','status':''}}
+            old=profile.get('java',{})
+            # A separately authorized profile wins. Never replace a different
+            # previously selected local player automatically.
+            if old.get('name') and (old.get('source')!='local_server' or old.get('uuid')!=identifier):
+                return success(minecraft_profile=profile)
+            profile['java']={'name':name,'status':'','source':'local_server','uuid':identifier}
+            db.execute('UPDATE accounts SET minecraft_profile=? WHERE id=?',(json.dumps(profile),account))
+            return success(minecraft_profile=profile)
+        return self.transaction(operation)
+
     def unlink_identity(self, request, body=None):
         # A removal is scoped to the signed-in account, never an admin-wide
         # identity operation. Password sign-in remains available.
