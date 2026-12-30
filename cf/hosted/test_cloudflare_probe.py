@@ -769,6 +769,109 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                 self.assertEqual(legacy.read_bytes(),before)
                 self.assertFalse(runtime.owner_receipt(builds).exists())
 
+    def test_native_authorization_cancellation_is_session_bound_and_final(self):
+        # Exercise the real Worker request adapter and durable transaction policy
+        # with local SQLite and a controlled upstream provider exchange.
+        import asyncio
+        from urllib.parse import parse_qs, urlsplit, urlencode
+        from cf.hosted.cloudflare_account import AccountTransport, NATIVE_FLOW_COOKIE
+        from cf.hosted.federation import FederationCore, native_schema
+        from cf.hosted.ucreg import Registry
+        from cf.hosted.ucreg_core import COOKIE, digest
+        import time
+
+        with reference_folder() as folder:
+            registry = Registry.initialize(folder/'accounts.sqlite3', 'admin@example.test', 'fixture password')
+            registry.apply(native_schema)
+            origin = 'http://localhost:20380'
+            settings = {'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789',
+                        'CINTER_AUTH_GOOGLE_CLIENT_ID':'fixture-client',
+                        'CINTER_AUTH_GOOGLE_CLIENT_SECRET':'fixture-secret'}
+            async def exercise():
+                entered, release = asyncio.Event(), asyncio.Event()
+                async def provider_http(method, url, *, data=None, headers=None):
+                    if method == 'POST':
+                        if data['code'] == 'slow':
+                            entered.set()
+                            await release.wait()
+                        return 200, b'{"access_token":"fixture-token"}'
+                    return 200, b'{"id":"1234567890","sub":"google-fixture","name":"Fixture User"}'
+                transport = AccountTransport(registry.apply, federation=FederationCore(registry.apply, origin, settings, provider_http))
+                async def client(path, body, session='', csrf=''):
+                    return await transport.dispatch_federation('POST', path, {
+                        'X-Cinter-Native-Federation':'client', 'Content-Type':'application/json',
+                        'Cookie':f'{COOKIE}={session}' if session else '', 'X-CSRF-Token':csrf}, json.dumps(body))
+                async def start(provider='discord', mode='login', session='', csrf=''):
+                    result = await client('/api/v1/auth/start', {'provider':provider, 'mode':mode}, session, csrf)
+                    self.assertEqual(result['status'],200,result)
+                    return json.loads(result['body'])
+                async def browser(target, proof=''):
+                    return await transport.dispatch_federation('GET', target, {
+                        'X-Cinter-Native-Federation':'browser', 'Cookie':proof}, '')
+                async def launch(flow, provider='discord', code='ok'):
+                    url = urlsplit(flow['url'])
+                    result = await browser(url.path+'?'+url.query)
+                    self.assertEqual(result['status'],303,result)
+                    proof = result['headers']['Set-Cookie'].split(';',1)[0]
+                    self.assertTrue(proof.startswith(NATIVE_FLOW_COOKIE+'='))
+                    state = parse_qs(urlsplit(result['headers']['Location']).query)['state'][0]
+                    return '/api/v1/auth/callback/'+provider+'?'+urlencode({'state':state,'code':code}), proof
+                async def claim(flow, *, cancel=False, session=''):
+                    return await client('/api/v1/auth/native/claim', {'claim':flow['claim'], 'cancel':cancel}, session)
+                def counts(db):
+                    return tuple(db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0] for table in ('users','linked_identities','sessions'))
+                initial = registry.apply(counts)
+
+                # Closing before launch: no spent ticket, callback or claim can survive.
+                flow = await start()
+                self.assertEqual((await claim(flow,cancel='true'))['status'],400)
+                self.assertEqual((await claim(flow,cancel=True,session='a'*64))['status'],401)
+                self.assertEqual(json.loads((await claim(flow,cancel=True))['body']),{'status':'cancelled'})
+                url = urlsplit(flow['url'])
+                self.assertEqual((await browser(url.path+'?'+url.query))['status'],401)
+                self.assertEqual((await claim(flow))['status'],401)
+                # Closing the browser after launch must invalidate its callback.
+                flow = await start()
+                callback,proof = await launch(flow)
+                self.assertEqual(json.loads((await claim(flow))['body']),{'status':'pending'})
+                cancelled = await claim(flow,cancel=True)
+                self.assertEqual(json.loads(cancelled['body']),{'status':'cancelled'})
+                self.assertNotIn('Set-Cookie',cancelled['headers'])
+                self.assertEqual((await browser(callback,proof))['status'],401)
+                # A callback already exchanging its code cannot commit after cancellation.
+                flow = await start()
+                callback,proof = await launch(flow,code='slow')
+                exchange = asyncio.create_task(browser(callback,proof))
+                try:
+                    await asyncio.wait_for(entered.wait(),2)
+                    self.assertEqual(json.loads((await claim(flow,cancel=True))['body']),{'status':'cancelled'})
+                finally:
+                    release.set()
+                self.assertEqual((await exchange)['status'],401)
+                self.assertEqual(registry.apply(counts),initial)
+                # A different provider can immediately authorize; if completion
+                # won the race, cancellation must report/collect that result.
+                flow = await start('google')
+                callback,proof = await launch(flow,'google')
+                self.assertEqual((await browser(callback,proof))['status'],200)
+                completed = await claim(flow,cancel=True)
+                self.assertEqual(json.loads(completed['body']),{'status':'complete'})
+                self.assertIn('Set-Cookie',completed['headers'])
+                self.assertEqual((await claim(flow))['status'],401)
+                self.assertEqual(registry.apply(counts),tuple(n+1 for n in initial))
+                # Signed-in linking uses the original session, not simply a
+                # claim from another account, and cancellation preserves links.
+                session = completed['headers']['Set-Cookie'].split(';',1)[0].split('=',1)[1]
+                csrf = registry.apply(lambda db: db.execute('SELECT csrf FROM sessions WHERE digest=?',(digest(session),)).fetchone()[0])
+                registry.apply(lambda db: db.execute('UPDATE sessions SET federation_confirmed_at=? WHERE digest=?',(int(time.time()),digest(session))))
+                flow = await start(mode='link',session=session,csrf=csrf)
+                callback,proof = await launch(flow)
+                self.assertEqual((await claim(flow,cancel=True))['status'],401)
+                self.assertEqual(json.loads((await claim(flow,cancel=True,session=session))['body']),{'status':'cancelled'})
+                self.assertEqual((await browser(callback,proof))['status'],401)
+                self.assertEqual(registry.apply(counts),tuple(n+1 for n in initial))
+            asyncio.run(exercise())
+
     def test_application_http_contract_reference(self):
         from cf.hosted.cloudflare_account import AccountTransport
         import asyncio

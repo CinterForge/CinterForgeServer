@@ -138,6 +138,38 @@ def shared_discord_client(account_paths):
     return {}
 
 
+APPLE_TEAM = 'CINTER_AUTH_APPLE_TEAM_ID'
+APPLE_KEY_ID = 'CINTER_AUTH_APPLE_KEY_ID'
+APPLE_KEY = 'CINTER_AUTH_APPLE_PRIVATE_KEY'
+APPLE_KEY_PATH = 'CINTER_AUTH_APPLE_KEY_PATH'
+APPLE_ISSUER = 'https://appleid.apple.com'
+
+
+class AppleSigner:
+    """Use the registered P-256 key only in the account authority."""
+    def __init__(self, client, team, key_id, pem):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        if (not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,254}', client)
+                or not isinstance(team, str) or not re.fullmatch(r'[A-Z0-9]{10}', team)
+                or not isinstance(key_id, str) or not re.fullmatch(r'[A-Z0-9]{10}', key_id)
+                or not isinstance(pem, str) or not 1 <= len(pem) <= 16384):
+            raise ValueError('Invalid Apple signing configuration')
+        private_key = serialization.load_pem_private_key(pem.encode('ascii'), password=None)
+        if not isinstance(private_key, ec.EllipticCurvePrivateKey) or not isinstance(private_key.curve, ec.SECP256R1):
+            raise ValueError('Apple signing requires a P-256 private key')
+        self.client, self.team, self.key_id, self.key = client, team, key_id, private_key
+
+    def client_secret(self):
+        import jwt
+        now = int(time.time())
+        # Short-lived, freshly signed on the actual code exchange. No stored
+        # JWT, manual refresh, key disclosure, or change to identity verification.
+        return jwt.encode({'iss': self.team, 'sub': self.client, 'aud': APPLE_ISSUER,
+                           'iat': now, 'exp': now + 300}, self.key,
+                          algorithm='ES256', headers={'kid': self.key_id})
+
+
 def developer_credentials():
     """Read the existing private CinterForge provider config, never a new file.
 
@@ -173,6 +205,26 @@ def developer_credentials():
             if provider.get('enabled') is False:
                 return {}
             settings = dict(provider.get('env', {}))
+            # Only the local owner resolves a private filesystem path. The
+            # portable Worker receives the PEM through its existing secret binding.
+            if APPLE_KEY_PATH in settings:
+                key_path = settings.pop(APPLE_KEY_PATH)
+                try:
+                    if APPLE_KEY in settings or not isinstance(key_path, str) or not key_path.strip():
+                        raise ValueError('Ambiguous Apple private key')
+                    key_file = Path(key_path).expanduser()
+                    if not key_file.is_absolute():
+                        key_file = path.parent / key_file
+                    with key_file.open('rb') as stream:
+                        pem = stream.read(16385)
+                    if not 1 <= len(pem) <= 16384:
+                        raise ValueError('Invalid Apple private key size')
+                    settings[APPLE_KEY] = pem.decode('ascii')
+                except (OSError, ValueError, UnicodeError):
+                    # Disable only the misconfigured provider; never fall back
+                    # to a static JWT when an explicit key path failed.
+                    settings[APPLE_KEY] = ''
+                    logging.getLogger(__name__).warning('UCReg: unable to read configured Apple private key')
             break
         except (OSError, UnicodeError, ValueError):
             # Do not leak a malformed file's contents or abort ordinary Dev.
@@ -189,7 +241,8 @@ def provider_settings(settings):
     # Only federation configuration, never unrelated credentials in config.json.
     names = {f'CINTER_AUTH_{name.upper()}_{suffix}' for name in PROVIDERS if name != 'cloudflare'
              for suffix in ('CLIENT_ID', 'CLIENT_SECRET')}
-    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_CLIENT_ID', 'STEAM_API_KEY'))
+    names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_CLIENT_ID', 'STEAM_API_KEY',
+                  APPLE_TEAM, APPLE_KEY_ID, APPLE_KEY))
     return {key: value for key, value in settings.items() if key in names and isinstance(value, str)}
 
 
@@ -207,6 +260,7 @@ class FederationCore:
         self.request_http = request_http
         self.password_check = password_check or self.check_password
         self.config = {}
+        self.apple_signer = None
         self.provider_endpoints = dict(PROVIDERS)
         steam_key = settings.get('STEAM_API_KEY', '')
         self.steam_key = steam_key if isinstance(steam_key, str) and re.fullmatch(r'[0-9a-fA-F]{32}', steam_key) else ''
@@ -219,6 +273,21 @@ class FederationCore:
                 continue
             prefix = 'CINTER_AUTH_' + name.upper()
             client, secret = settings.get(prefix+'_CLIENT_ID'), settings.get(prefix+'_CLIENT_SECRET')
+            if name == 'apple' and any(field in settings for field in (APPLE_TEAM, APPLE_KEY_ID, APPLE_KEY, APPLE_KEY_PATH)):
+                try:
+                    if secret:
+                        raise ValueError('Ambiguous Apple signing configuration')
+                    self.apple_signer = AppleSigner(client, settings.get(APPLE_TEAM),
+                                                     settings.get(APPLE_KEY_ID), settings.get(APPLE_KEY))
+                except Exception:
+                    # Crypto exceptions may contain private PEM bytes or
+                    # backend diagnostics. Do not propagate or log them.
+                    if self.secure:
+                        raise RuntimeError('Invalid Apple signing configuration') from None
+                    logging.getLogger(__name__).warning('UCReg: invalid developer Apple signing configuration')
+                    continue
+                self.config[name] = (client, '')
+                continue
             if name == 'cloudflare':
                 # The registered self-managed client is public (none + S256),
                 # not an Access SaaS OIDC client or an operator API token.
@@ -384,13 +453,24 @@ class FederationCore:
             return row['authorization_url']
         return self.transaction(launch),proof
 
-    def claim_native(self, request, claim):
+    def claim_native(self, request, claim, *, cancel=False):
+        if not isinstance(cancel,bool):
+            raise RegistryError('Invalid authorization cancellation',400)
         if not isinstance(claim,str) or not re.fullmatch('[A-Za-z0-9_-]{64}',claim):
             raise RegistryError('Invalid authorization claim',401)
         def collect(db):
             row = db.execute('SELECT * FROM native_federation_handoffs WHERE claim=? AND expires>?',(digest(claim),int(time.time()))).fetchone()
             if row is None or row['original_session']!=session_reference(request):
                 raise RegistryError('Authorization expired or account changed',401)
+            # Cancel only the caller's own handoff. Deleting a verifying
+            # handoff also prevents its in-flight provider exchange from
+            # committing an identity: finish() requires that same row.
+            # If completion won the transaction race, collect its existing
+            # result normally instead of falsely reporting cancellation.
+            if cancel and row['status'] in ('ready','launched','verifying','failed'):
+                db.execute('DELETE FROM federation_flows WHERE state=?',(row['state'],))
+                db.execute('DELETE FROM native_federation_handoffs WHERE state=?',(row['state'],))
+                return 'cancelled',None,None
             if row['status'] in ('ready','launched','verifying'):
                 return 'pending',None,None
             if row['status']=='failed':
@@ -535,11 +615,13 @@ class FederationCore:
         client, secret = self.config[name]
         data = dict(client_id=client,grant_type='authorization_code',
                     code=code,redirect_uri=self.redirect_uri(name))
-        if secret:
-            data['client_secret'] = secret
         if pkce: data['code_verifier']=verifier
         # Fixed HTTPS destinations, no redirects, bounded response, no proof logs.
         try:
+            if name == 'apple' and self.apple_signer is not None:
+                secret = self.apple_signer.client_secret()
+            if secret:
+                data['client_secret'] = secret
             status, body = await self.request_http('POST', token_url, data=data)
             if status != 200: raise RegistryError('Provider code rejected',401)
             tokens = json.loads(body)

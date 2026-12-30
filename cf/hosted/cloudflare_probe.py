@@ -149,6 +149,22 @@ def check_crypto():
             not verify_password('wrong', legacy), 'bcrypt cost 12 and legacy byte truncation')
     require(not verify_password(password, 'bcrypt:invalid') and
             not verify_password(password, 'pbkdf2-sha256:1:00:00'), 'malformed password hashes')
+    # The very same signer must work in the target's pinned Python/WASM
+    # crypto closure, not only in CPython. The private key is disposable.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cf.hosted.federation import AppleSigner, APPLE_ISSUER
+    signing_key = ec.generate_private_key(ec.SECP256R1())
+    pem = signing_key.private_bytes(serialization.Encoding.PEM,
+                                    serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption()).decode('ascii')
+    signer = AppleSigner('io.example.fixture','TESTTEAM12','TESTKEY123',pem)
+    signed = signer.client_secret()
+    claims = jwt.decode(signed,signing_key.public_key(),algorithms=['ES256'],audience=APPLE_ISSUER,
+                        issuer='TESTTEAM12')
+    require(jwt.get_unverified_header(signed)['kid']=='TESTKEY123' and
+            claims['sub']=='io.example.fixture' and claims['exp']-claims['iat']==300,
+            'Apple ES256 client secret signing and key import')
     # Real RSA signature, JWK import and claims using the API used by Apple.
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = jwt.PyJWK.from_json(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())).key

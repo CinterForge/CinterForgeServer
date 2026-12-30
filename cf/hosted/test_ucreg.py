@@ -322,6 +322,123 @@ class UCRegHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any('incomplete developer provider configuration: discord' in line for line in messages.output))
         self.assertTrue(any('unable to read private developer provider configuration' in line for line in messages.output))
 
+    async def test_apple_key_file_and_verified_code_exchange(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, rsa
+        import jwt
+        from urllib.parse import parse_qs, urlsplit
+        from types import SimpleNamespace
+        from cf.hosted.federation import (FederationCore, developer_credentials, provider_settings,
+            APPLE_TEAM, APPLE_KEY_ID, APPLE_KEY, APPLE_KEY_PATH, APPLE_ISSUER, LOCAL_ORIGIN,
+            RELAY_ORIGIN, FLOW_COOKIE)
+        from cf.hosted.ucreg_core import RegistryError
+        root = Path(self.directory.name)
+        key = ec.generate_private_key(ec.SECP256R1())
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+        keyfile = root / 'AuthKey_TESTKEY123.p8'
+        keyfile.write_bytes(pem)
+        configfile = root / 'config.json'
+        settings = {'CINTER_AUTH_APPLE_CLIENT_ID':'io.example.fixture', APPLE_TEAM:'TESTTEAM12',
+                    APPLE_KEY_ID:'TESTKEY123', APPLE_KEY_PATH:keyfile.name,
+                    'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32}
+        def write_config():
+            configfile.write_text(json.dumps({'providers':{'ucreg_auth':{'env':settings}}}))
+        write_config()
+        with patch.dict(os.environ, {'CINTERFORGE_CONFIG_JSON':str(configfile)}, clear=True):
+            loaded = provider_settings(developer_credentials())
+            self.assertEqual(loaded[APPLE_KEY], pem.decode())
+            self.assertNotIn(APPLE_KEY_PATH, loaded)
+            settings[APPLE_KEY_PATH] = 'missing.p8'; write_config()
+            with self.assertLogs('cf.hosted.federation', level='WARNING') as logs:
+                bad = FederationCore(self.registry.apply,LOCAL_ORIGIN,provider_settings(developer_credentials()),None)
+            self.assertNotIn('apple',bad.config)
+            self.assertIn('cloudflare',bad.config)
+            self.assertNotIn(str(root),str(logs.output))
+        for invalid in ({**loaded, APPLE_KEY:'not a key'}, {**loaded, APPLE_KEY_ID:'bad'},
+                        {**loaded, 'CINTER_AUTH_APPLE_CLIENT_SECRET':'old secret'}):
+            with self.assertRaisesRegex(RuntimeError,'Invalid Apple signing configuration'):
+                FederationCore(self.registry.apply,'https://stage.example.test',invalid,None)
+        apple_key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(apple_key.public_key()))
+        jwk['kid'] = 'fixture-apple'
+        nonce = ''
+        subject = 'fixture-apple-user'
+        expected_redirect = RELAY_ORIGIN+'apple'
+        calls = []
+        async def provider_http(method,url,*,data=None,headers=None):
+            calls.append((method,url))
+            if method == 'POST':
+                self.assertEqual(url,APPLE_ISSUER+'/auth/token')
+                self.assertEqual(data['redirect_uri'],expected_redirect)
+                self.assertEqual(data['client_id'],settings['CINTER_AUTH_APPLE_CLIENT_ID'])
+                self.assertNotIn('code_verifier',data)
+                encoded = data['client_secret']
+                self.assertEqual(jwt.get_unverified_header(encoded)['kid'],settings[APPLE_KEY_ID])
+                claims = jwt.decode(encoded,key.public_key(),algorithms=['ES256'],audience=APPLE_ISSUER,
+                                    issuer=settings[APPLE_TEAM],subject=settings['CINTER_AUTH_APPLE_CLIENT_ID'])
+                self.assertEqual(claims['exp']-claims['iat'],300)
+                self.assertLessEqual(abs(time.time()-claims['iat']),10)
+                now = int(time.time())
+                token = jwt.encode({'sub':subject,'aud':settings['CINTER_AUTH_APPLE_CLIENT_ID'],
+                    'iss':APPLE_ISSUER,'iat':now,'exp':now+60,'nonce':nonce,'email':'relay@example.test'},
+                    apple_key,algorithm='RS256',headers={'kid':jwk['kid']})
+                return 200,json.dumps({'id_token':token}).encode()
+            self.assertEqual((method,url),('GET',APPLE_ISSUER+'/auth/keys'))
+            return 200,json.dumps({'keys':[jwk]}).encode()
+        local = FederationCore(self.registry.apply,LOCAL_ORIGIN,loaded,provider_http)
+        origin = LOCAL_ORIGIN
+        request = SimpleNamespace(host=urlsplit(origin).netloc,headers={'Origin':origin},cookies={})
+        async def authorize():
+            nonlocal nonce
+            url,browser = await local.begin(request,{'provider':'apple','mode':'login'})
+            params = parse_qs(urlsplit(url).query)
+            self.assertEqual(params['client_id'],[settings['CINTER_AUTH_APPLE_CLIENT_ID']])
+            self.assertEqual(params['response_mode'],['form_post'])
+            self.assertNotIn('client_secret',params)
+            nonce = params['nonce'][0]
+            callback = SimpleNamespace(host=request.host,headers=request.headers,cookies={FLOW_COOKIE:browser})
+            pairs = [('state',params['state'][0]),('code','fixture-code')]
+            token = await local.complete(callback,'apple',pairs)
+            with self.assertRaises(RegistryError):
+                await local.complete(callback,'apple',pairs)
+            return self.registry.apply(lambda db: tuple(db.execute(
+                'SELECT u.role,l.account_id,i.profile_email FROM sessions s JOIN users u ON u.id=s.user_id '
+                'JOIN ucreg_account_links l ON l.user_id=u.id JOIN linked_identities i ON i.account_id=l.account_id '
+                'WHERE s.digest=? AND i.provider=?',(digest(token),'apple')).fetchone()))
+        first = await authorize()
+        self.assertEqual(first[0],'member')
+        self.assertEqual(first[2],'relay@example.test')
+        self.assertEqual(await authorize(),first)
+        self.assertEqual(len(calls),4)
+        # Bind a different Apple identity to an authenticated existing account.
+        # Both identities report the same email; this must not merge accounts.
+        admin_token, admin_csrf, _ = self.registry.login('admin@example.test','local admin password',None)
+        admin_id = self.registry.apply(lambda db: db.execute(
+            'SELECT l.account_id FROM sessions s JOIN ucreg_account_links l ON l.user_id=s.user_id '
+            'WHERE s.digest=?',(digest(admin_token),)).fetchone()[0])
+        subject = 'fixture-second-apple-user'
+        linking = SimpleNamespace(host=request.host,headers={'Origin':origin,'X-CSRF-Token':admin_csrf},
+                                  cookies={COOKIE:admin_token})
+        url,browser = await local.begin(linking,{'provider':'apple','mode':'link'})
+        params = parse_qs(urlsplit(url).query)
+        nonce = params['nonce'][0]
+        linking.cookies[FLOW_COOKIE] = browser
+        self.assertIsNone(await local.complete(linking,'apple',[('state',params['state'][0]),('code','fixture-link')]))
+        linked = self.registry.apply(lambda db: db.execute(
+            'SELECT account_id FROM linked_identities WHERE provider=? AND subject=?',('apple',subject)).fetchone()[0])
+        self.assertEqual(linked,admin_id)
+        self.assertNotEqual(linked,first[1])
+        self.assertEqual(len(calls),6)
+        # The same signer and verifier are used by HTTPS deployments. No local
+        # relay address or filesystem path is used for the token exchange.
+        remote = FederationCore(self.registry.apply,'https://stage.example.test',loaded,provider_http)
+        expected_redirect = 'https://stage.example.test/api/v1/auth/callback/apple'
+        verified = await remote.verified_identity('apple','fixture-code',nonce)
+        self.assertEqual(verified,VerifiedIdentity(subject,'','relay@example.test'))
+        with self.assertRaisesRegex(RegistryError,'Provider nonce mismatch'):
+            await remote.verified_identity('apple','fixture-code','different-nonce')
+
     async def test_local_https_relay_registration_and_one_use_return(self):
         from cf.hosted.federation import FederationCore, FLOW_COOKIE, LOCAL_ORIGIN, RELAY_ORIGIN, provider_settings
         from cf.hosted.ucreg_core import RegistryError
@@ -2148,7 +2265,7 @@ const controls=[...section[2].matchAll(/<button type="button" class="ucreg-provi
  return {dataset:{ucregProvider:m[1],order:m[2],label:m[3]},disabled:true, label,badge,profile,after(list){this.list=list;},querySelector:s=>s==='[data-ucreg-provider-label]'?label:s==='[data-ucreg-provider-accounts]'?profile:badge};
 });
 assert.deepEqual(controls.map(b=>b.dataset.ucregProvider),['microsoft','steam','apple','discord','cloudflare']);
-const nodes=Object.fromEntries(['provider-heading','provider-status','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
+const nodes=Object.fromEntries(['provider-heading','provider-status','cancel-authorization','linked','link-password','account-status','provider-buttons','unavailable-buttons','unavailable'].map(k=>['[data-ucreg-'+k+']',{textContent:'',hidden:true}]));
 const input={value:''};nodes['[data-ucreg-link-password]'].querySelector=()=>input;
 const active=nodes['[data-ucreg-provider-buttons]'],other=nodes['[data-ucreg-unavailable-buttons]'];
 for(const container of [active,other])container.appendChild=button=>{button.parent=container;};
@@ -2218,7 +2335,52 @@ assert.equal(button('google'),undefined); // Deferred provider is absent even wh
  window.CINTERFORGE_DESKTOP_HOST=true;let polls=0,refreshed=0;const claim='C'.repeat(64);
  workspace.UCRegRequest=async (path,body)=>{if(path.endsWith('/providers'))return {providers:['steam']};if(path.endsWith('/start'))return {claim};assert.equal(path,'/api/v1/auth/native/claim');assert.deepEqual(body,{claim});return {status:++polls===1?'pending':'complete'};};
  workspace.RefreshUCRegAccount=async(r,fresh)=>{assert.equal(r,root);assert(fresh);refreshed++;};
- await render({status:'anonymous'});await button('steam').onclick();assert.equal(polls,2);assert.equal(refreshed,1);assert.equal(redirects.length,2);window.CINTERFORGE_DESKTOP_HOST=false;
+ await render({status:'anonymous'});await button('steam').onclick();assert.equal(polls,2);assert.equal(refreshed,1);assert.equal(redirects.length,2);
+ // Abandon an Apple browser authorization without returning to Terminal.
+ // The existing shared control must permit cancellation and another provider.
+ let cancelled=0, started=[];
+ workspace.UCRegRequest=async (path,body)=>{
+     if(path.endsWith('/providers'))return {providers:['apple','steam','microsoft','discord','cloudflare']};
+     if(path.endsWith('/start')){started.push(body.provider);return {claim};}
+     assert.equal(path,'/api/v1/auth/native/claim');
+     if(body.cancel){cancelled++;return {status:'cancelled'};}
+     return {status:'pending'};
+ };
+ await render({status:'anonymous'});const attempt=button('apple').onclick();
+ await Promise.resolve();allDisabled();
+ const cancel=nodes['[data-ucreg-cancel-authorization]'];
+ assert.equal(cancel.hidden,false,'pending browser authorization has no cancel control');
+ // Account refresh/reopening must neither lose the claim nor allow a competing flow.
+ await render({status:'anonymous'});allDisabled();assert.equal(cancel.hidden,false);
+ await button('steam').onclick();assert.deepEqual(started,['apple']);
+ cancel.onclick();await attempt;assert.equal(cancelled,1);assert(cancel.hidden);
+ for(const b of controls)assert(!b.disabled);
+ assert.match(nodes['[data-ucreg-provider-status]'].textContent,/cancelled/i);
+ // Provider failure must release all configured controls as well.
+ workspace.UCRegRequest=async (path,body)=>{
+     if(path.endsWith('/providers'))return {providers:['apple','steam','microsoft','discord','cloudflare']};
+     if(path.endsWith('/start')){started.push(body.provider);return {claim};}
+     const error=Error('Provider sign-in cancelled or invalid');error.status=401;throw error;
+ };
+ await button('steam').onclick();assert.deepEqual(started,['apple','steam']);assert(cancel.hidden);
+ for(const b of controls)assert(!b.disabled);
+ assert.match(nodes['[data-ucreg-provider-status]'].textContent,/cancelled or invalid/);
+ // Failure before the browser opens and expiry without a callback must also unlock.
+ workspace.UCRegRequest=async path=>{
+     if(path.endsWith('/providers'))return {providers:['apple','steam','microsoft','discord','cloudflare']};
+     throw Error('Could not open the external browser for sign-in');
+ };
+ await button('discord').onclick();assert(cancel.hidden);
+ for(const b of controls)assert(!b.disabled);
+ assert.match(nodes['[data-ucreg-provider-status]'].textContent,/Could not open/);
+ workspace.UCRegRequest=async path=>path.endsWith('/providers')?{providers:['apple','steam','microsoft','discord','cloudflare']}:path.endsWith('/start')?{claim}:{status:'pending'};
+ const realNow=Date.now;let now=0;Date.now=()=>now;
+ try {
+     const expired=button('cloudflare').onclick();await Promise.resolve();now=600001;await expired;
+ } finally {Date.now=realNow;}
+ assert(cancel.hidden);for(const b of controls)assert(!b.disabled);
+ assert.match(nodes['[data-ucreg-provider-status]'].textContent,/expired/);
+ window.CINTERFORGE_DESKTOP_HOST=false;
  workspace.UCRegRequest=async()=>{throw Error('offline')};await render({status:'anonymous'});assert(!panel.hidden);allDisabled();assert(nodes['[data-ucreg-provider-status]'].textContent.includes('could not be checked'));
  let resolve;workspace.UCRegRequest=()=>new Promise(r=>resolve=r);const pending=render({status:'authenticated',account});await render({status:'offline'});resolve({providers:['steam']});await pending;assert(!panel.hidden);allDisabled();assert(controls.every(b=>b.onclick===null));assert(!nodes['[data-ucreg-linked]'].textContent.includes('Google'));
  // A second render of the same snapshot also supersedes older discovery.
@@ -2260,6 +2422,9 @@ assert.equal(button('google'),undefined); // Deferred provider is absent even wh
                             window.fixtureUser=null;
                             window.fixtureRole='admin';
                             window.adminReads=0;
+                            window.fixtureStarts=[];
+                            window.fixtureCancels=0;
+                            window.fixtureAuthorizationComplete=false;
                             const reply=(status,data)=>({status,ok:status===200,json:async()=>structuredClone(data)});
                             window.fetch=async(path,options)=>{
                                 if(path==='/api/v1/accounts/me')return fixtureUser?reply(200,fixtureUser):reply(401,{});
@@ -2269,9 +2434,19 @@ assert.equal(button('google'),undefined); // Deferred provider is absent even wh
                                         connected_identities:[{provider:'steam',reference:'76561198000000000',name:'Fixture Persona',email:'',name_source:'local_steam_client'},{provider:'steam',reference:'76561198000000001',name:'Other Persona',email:''}]};
                                     return reply(200,{});
                                 }
-                                if(path==='/api/v1/auth/logout'){fixtureUser=null;return reply(200,{});}
+                                if(path==='/api/v1/auth/logout'){window.fixturePreviousUser=fixtureUser;fixtureUser=null;return reply(200,{});}
                                 if(path==='/api/v1/accounts/identities/unlink'){const body=JSON.parse(options.body);fixtureUser.connected_identities=fixtureUser.connected_identities.filter(i=>i.provider!==body.provider||i.reference!==body.reference);return reply(200,{success:true});}
-                                if(path==='/api/v1/auth/providers')return reply(200,{providers:['steam','google']});
+                                if(path==='/api/v1/auth/providers')return reply(200,{providers:['steam','google','apple','microsoft','discord','cloudflare'],link_confirmation_required:false});
+                                if(path==='/api/v1/auth/start'){
+                                    fixtureStarts.push(JSON.parse(options.body).provider);
+                                    return reply(200,{claim:'C'.repeat(64)});
+                                }
+                                if(path==='/api/v1/auth/native/claim'){
+                                    const body=JSON.parse(options.body);
+                                    if(body.cancel){fixtureCancels++;return reply(200,{status:'cancelled'});}
+                                    if(fixtureAuthorizationComplete){fixtureUser=fixturePreviousUser;return reply(200,{status:'complete'});}
+                                    return reply(200,{status:'pending'});
+                                }
                                 if(path==='/api/v1/admin/users'){
                                     if(fixtureUser?.role!=='admin')return reply(403,{});
                                     adminReads++;return reply(200,{data:[{id:1,cinterforge_id:'ABC123',email:'fixture@example.test',role:'admin',is_active:1}]});
@@ -2303,7 +2478,8 @@ assert.equal(button('google'),undefined); // Deferred provider is absent even wh
                         self.assertFalse(federation.is_visible())
                         nav('federation').dispatch_event('click')
                         federation.wait_for(state='visible')
-                        self.assertEqual(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').count(),6)
+                        self.assertEqual(set(root.locator('[data-ucreg-provider-buttons] [data-ucreg-provider]').evaluate_all('(buttons)=>buttons.map(b=>b.dataset.ucregProvider)')),
+                                         {'microsoft','steam','apple','discord','cloudflare'})
                         self.assertEqual(root.locator('[data-ucreg-provider="google"]').count(),0)
                         steam = root.locator('[data-ucreg-provider="steam"]')
                         self.assertIn('Connect / add account',steam.locator('[data-ucreg-provider-badge]').inner_text())
@@ -2352,6 +2528,29 @@ assert.equal(button('google'),undefined); // Deferred provider is absent even wh
                         root.locator('[data-ucreg-logout]').click()
                         login.wait_for(state='visible')
                         self.assertEqual(root.locator('[data-ucreg-user-rows] tr').count(),0)
+                        if desktop:
+                            # Exercise the real overlay's DOM, close/reopen and
+                            # account refresh with the same shared controller.
+                            apple = root.locator('[data-ucreg-provider="apple"]')
+                            cancel = root.locator('[data-ucreg-cancel-authorization]')
+                            apple.click()
+                            cancel.wait_for(state='visible')
+                            self.assertFalse(steam.is_enabled())
+                            page.evaluate('CinterSettingsPanel.close()')
+                            page.locator('[data-action="open-account"]').click()
+                            cancel.wait_for(state='visible')
+                            self.assertFalse(steam.is_enabled())
+                            cancel.click()
+                            cancel.wait_for(state='hidden')
+                            steam.click()
+                            self.assertEqual(page.evaluate('fixtureStarts'),['apple','steam'])
+                            self.assertEqual(page.evaluate('fixtureCancels'),1)
+                            page.evaluate('fixtureAuthorizationComplete=true')
+                            page.wait_for_function("Cinter.Accounts.state.account?.cinterforge_id==='ABC123'")
+                            cancel.wait_for(state='hidden')
+                            self.assertTrue(apple.is_enabled())
+                            root.locator('[data-ucreg-logout]').click()
+                            login.wait_for(state='visible')
                         page.evaluate("fixtureRole='member'")
                         nav('users').dispatch_event('click')
                         login.locator('[name=email]').fill('fixture@example.test')

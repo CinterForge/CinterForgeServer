@@ -146,7 +146,7 @@ class AccountTransport:
                     self.rate('native-federation-start',30,300)
                     return self.result(await self.federation.begin_native(request,body))
                 if route==('POST','/api/v1/auth/native/claim'):
-                    status,token = self.federation.claim_native(request,body.get('claim'))
+                    status,token = self.federation.claim_native(request,body.get('claim'),cancel=body.get('cancel',False))
                     return self.result({'status':status},token=token)
                 if route==('POST','/api/v1/auth/native/java-observation'):
                     # Not in JSON_ROUTES: neither hosted/browser callers nor the
