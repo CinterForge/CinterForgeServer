@@ -53,7 +53,7 @@ PURE_WHEELS = {
 SOURCE_FILES = ('cf/__init__.py', 'cf/hosted/accounts.py',
                 'cf/hosted/ucreg_core.py', 'cf/hosted/account_api.py',
                 'cf/hosted/cloudflare_account.py', 'cf/hosted/cloudflare_probe.py', 'cf/hosted/federation.py',
-                'cf/hosted/public_registry.py')
+                'cf/hosted/public_registry.py', 'cf/hosted/commerce.py')
 ARCHIVE = 'Compatibility.zip'
 RECEIPT = 'Candidate.json'
 

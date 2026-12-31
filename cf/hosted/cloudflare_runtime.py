@@ -170,6 +170,8 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
             # without exchanging any provider credentials or opening the network.
             '(name = "FEDERATION_SETTINGS", text = '+json.dumps(json.dumps({
                 'CINTER_AUTH_STEAM_ENABLED':'1','CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'}))+')'])
+        if not production:
+            binding_rows.append('(name = "STRIPE_SANDBOX_SETTINGS", text = "{}")')
     else:
         binding_rows.append(f'(name = "PROBE_TOKEN", text = {json.dumps(token)})')
         # The isolated fixture exercises the same browser routes without provider
@@ -436,6 +438,15 @@ def test_staging(worker_runtime, files, work, site, *, build_sha256, production=
             account, cookie = json_account('POST','/api/v1/auth/login',token,admin,origin)
             admin_headers = dict(origin,Cookie=cookie.split(';')[0],**{'X-CSRF-Token':account['csrf_token']})
             if '; Secure' not in cookie: raise RuntimeError('Staging cookie not Secure')
+            # Actual workerd ingress must fail closed without sandbox settings;
+            # production must never expose the sandbox endpoints.
+            from cf.hosted.commerce import CHECKOUT, CANCEL, WEBHOOK
+            for route, body in ((CHECKOUT,{'sku':'designer'}),(CANCEL,{'order_id':'0'*32})):
+                json_account('POST',route,token,body,admin_headers,status=404 if production else 503)
+            json_account('POST',WEBHOOK,token,{},origin,status=404 if production else 400)
+            profile = json.loads(check('/api/v1/accounts/me',200,admin_headers))
+            if profile.get('stripe_sandbox_checkout'):
+                raise RuntimeError('Unconfigured checkout unexpectedly enabled')
             # Exercise authenticated link (not just anonymous login) through
             # actual hosted ingress. Link start must reissue the session AND
             # flow cookie independently, with no provider network access.

@@ -19,6 +19,7 @@ from cf.hosted.accounts import AccountError, Accounts
 from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login, enroll_with_password
 from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode, production_mode, digest
 from cf.hosted.federation import FLOW_COOKIE, AGE, native_schema
+from cf.hosted.commerce import CHECKOUT, WEBHOOK, CANCEL
 
 MAX_BODY = 1024 * 1024
 MAX_ASSET_BYTES = 25 * 1024 * 1024
@@ -34,7 +35,7 @@ def body_limit(path):
         # expand up to sixfold. The shared CSV operation checks decoded bytes.
         return 6 * MAX_BODY + 4096
     return MAX_BODY
-HEADER_NAMES = ('Authorization', 'Cookie', 'Content-Type', 'X-CSRF-Token', 'Origin', 'X-Cinter-Browser-Origin', 'X-Cinter-Native-Federation')
+HEADER_NAMES = ('Authorization', 'Cookie', 'Content-Type', 'X-CSRF-Token', 'Origin', 'X-Cinter-Browser-Origin', 'X-Cinter-Native-Federation', 'Stripe-Signature')
 STAGING_ORIGIN = "https://staging.ucreg.io"
 PRODUCTION_ORIGIN = "https://ucreg.io"
 NATIVE_FLOW_COOKIE = 'cinterforge_native_auth_flow'
@@ -303,10 +304,19 @@ def staging_request(method, url, headers, *, origin=STAGING_ORIGIN):
             or parts.fragment or len(parts.query) > 16384):
         raise RegistryError('Not found', 404)
     path = parts.path
+    if path == WEBHOOK and method == 'POST' and origin == STAGING_ORIGIN and not parts.query:
+        # Only the signed provider payload can authorize this endpoint. Do not
+        # copy browser cookies, CSRF or native ingress markers to it.
+        if headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            raise RegistryError('JSON request required', 415)
+        if not headers.get('Stripe-Signature'):
+            raise RegistryError('Missing webhook signature', 400)
+        return path, {'Stripe-Signature': headers['Stripe-Signature']}
+    checkout = method == 'POST' and origin == STAGING_ORIGIN and path in (CHECKOUT, CANCEL)
     callback = (method == 'GET' and path.startswith('/api/v1/auth/callback/')
                 and path.rsplit('/', 1)[-1] in ('apple', 'cloudflare', 'discord', 'microsoft', 'steam', 'google')
                 and path.count('/') == 5)
-    if (method, path) not in STAGING_ROUTES and not callback:
+    if (method, path) not in STAGING_ROUTES and not callback and not checkout:
         raise RegistryError('Not found', 404)
     if method == 'POST' and (headers.get('Origin') != origin or parts.query):
         raise RegistryError('Same-origin JSON request required', 403)
@@ -432,10 +442,13 @@ def staging_byte_range(value, length):
 class StagingTransport(AccountTransport):
     """Hosted ingress for the existing account API; never a second ledger."""
 
-    def __init__(self, transaction, *, federation):
+    def __init__(self, transaction, *, federation, commerce=None):
         if federation is None or federation.origin not in (STAGING_ORIGIN, PRODUCTION_ORIGIN):
             raise RuntimeError('Staging requires its fixed HTTPS federation origin')
         super().__init__(transaction, federation=federation)
+        if commerce is not None and federation.origin != STAGING_ORIGIN:
+            raise RuntimeError("Sandbox commerce cannot be enabled in production")
+        self.commerce = commerce
         if not transaction(staging_mode) or transaction(production_mode) != (federation.origin == PRODUCTION_ORIGIN):
             raise RuntimeError('Hosted account origin does not match its initialized ledger')
         transaction(migrate)
@@ -453,6 +466,8 @@ class StagingTransport(AccountTransport):
         # limit survive isolate eviction. Bound both the window and row count.
         limits = {('POST', '/api/v1/auth/login'): ('login', 10),
                   ('POST', '/api/v1/auth/signup'): ('signup', 10),
+                  ('POST', CHECKOUT): ('checkout', 20),
+                  ('POST', CANCEL): ('checkout', 20),
                   ('POST', '/api/v1/auth/start'): ('start', 30),
                   ('POST', '/api/v1/auth/native/start'): ('start', 30),
                   ('POST', '/api/v1/auth/native/discord/session'): ('discord-session', 120),
@@ -517,7 +532,24 @@ class StagingTransport(AccountTransport):
             target, clean = staging_request(method, url, headers, origin=self.federation.origin)
             path = urlsplit(target).path
             self.rate_client(method, path, client_ip)
-            if (method, path) in STAGING_NATIVE or (path.startswith('/api/v1/auth/callback/') and self.native_return(target, clean)):
+            if path in (CHECKOUT, WEBHOOK, CANCEL):
+                if self.commerce is None:
+                    raise RegistryError('Stripe sandbox checkout is not configured',503)
+                if path == WEBHOOK:
+                    result = self.result(await self.commerce.hosted_receive(payload.encode('utf-8'), clean['Stripe-Signature']))
+                else:
+                    try:
+                        body = json.loads(payload)
+                        cookies = SimpleCookie()
+                        cookies.load(clean.get('Cookie',''))
+                    except (ValueError, CookieError):
+                        raise RegistryError('Invalid checkout request',400) from None
+                    field = 'sku' if path == CHECKOUT else 'order_id'
+                    if not isinstance(body,dict) or set(body) != {field}:
+                        raise RegistryError('Checkout requires one product SKU' if path == CHECKOUT else 'Cancellation requires an order ID',400)
+                    request = SimpleNamespace(cookies={key:m.value for key,m in cookies.items()}, headers=clean)
+                    result = self.result(await (self.commerce.hosted_checkout(request,body[field]) if path == CHECKOUT else self.commerce.hosted_cancel(request,body[field])))
+            elif (method, path) in STAGING_NATIVE or (path.startswith('/api/v1/auth/callback/') and self.native_return(target, clean)):
                 # Derive the transport marker only after public ingress validation.
                 clean['X-Cinter-Native-Federation'] = 'client' if method == 'POST' else 'browser'
                 result = await self.dispatch_native_federation(method, target, clean, payload, hosted=True)
@@ -538,6 +570,13 @@ class StagingTransport(AccountTransport):
                 if json.loads(check['body']).get('staging_access') is not True:
                     raise RegistryError('Staging access has not been granted',403)
                 result = self.dispatch(method, target, clean, payload)
+            if path == '/api/v1/accounts/me' and result['status'] == 200 and self.commerce is not None:
+                snapshot = json.loads(result['body'])
+                snapshot['stripe_sandbox_checkout'] = snapshot.get('staging_access') is True
+                if snapshot['stripe_sandbox_checkout']:
+                    row = self.transaction(lambda db: db.execute("SELECT id,sku,session_id FROM orders WHERE account_id=? AND kind='license' AND status='pending' ORDER BY created,id LIMIT 1", (snapshot['cinterforge_id'],)).fetchone())
+                    snapshot['stripe_sandbox_pending'] = {'id':row['id'],'sku':row['sku'],'can_cancel':bool(row['session_id'])} if row else None
+                result['body'] = json.dumps(snapshot)
             return self.secure_result(result)
         except (RegistryError, AccountError) as exc:
             return self.secure_result(self.result({'error': str(exc)}, exc.status))

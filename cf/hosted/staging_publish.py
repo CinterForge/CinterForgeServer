@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import mimetypes
 from pathlib import Path
 import re
 import secrets
 import socket
+import stat
 import ssl
 import time
 import uuid
@@ -27,6 +29,7 @@ from cf.hosted.cloudflare_target import Target, SERVER
 from cf.hosted import cloudflare_runtime as runtime, federation_publish as cloud
 from cf.hosted.federation import developer_credentials, provider_settings, FederationCore
 from cf.hosted.ucreg_core import email_field, password_hash, RegistryError
+from cf.hosted.commerce import SANDBOX_KEY, WEBHOOK_KEY, WEBHOOK, hosted_commerce
 from ServerSDK.Common.Hosting.filesystem import generated_scratch
 
 HOST = 'staging.ucreg.io'
@@ -39,6 +42,7 @@ PRODUCTION_SCRIPT = 'cinterforge-ucreg-production'
 PRODUCTION_MIGRATION = 'ucreg-production-v1'
 PRODUCTION_EMAIL = 'CINTER_AUTH_PRODUCTION_ADMIN_EMAIL'
 PRODUCTION_PASSWORD = 'CINTER_AUTH_PRODUCTION_ADMIN_PASSWORD'
+STORE_SCRIPT = '/Code/Components/StorePanel.js'
 MAX_ASSETS = 20000  # safe on either Workers plan
 # DNS negative caches can outlive a newly attached Cloudflare custom domain.
 # Give normal activation five minutes without tearing down its managed DNS.
@@ -60,7 +64,10 @@ def digest(data):
 def source_inventory():
     """Fingerprint authored inputs; generated output is inventoried separately."""
     web = SERVER.parent / 'CinterForgeWebApp'
-    result = {}
+    from cf.hosted.store_catalog import catalog_path, load_catalog
+    path = catalog_path()
+    load_catalog(path)
+    result = {'cfdev/store.json': runtime._hash(path)}
     for name in ('Cinter','layouts','static','Assets','config','data','content','runtime','tools'):
         root = web / name
         paths = (root,) if root.is_file() else root.rglob('*')
@@ -85,7 +92,7 @@ def source_inventory():
     # A producer recipe change must also invalidate an existing staging receipt.
     code_producer = terminal.parent / 'host/codeoss/producer.py'
     result['Terminal/host/codeoss/producer.py'] = runtime._hash(code_producer)
-    for name in ('staging_publish.py','cloudflare_target.py','cloudflare_runtime.py','federation_publish.py','stripe_catalog.py'):
+    for name in ('staging_publish.py','cloudflare_target.py','cloudflare_runtime.py','federation_publish.py','stripe_catalog.py','store_catalog.py'):
         result['Server/'+name]=runtime._hash(Path(__file__).with_name(name))
     return digest(canonical(result))
 
@@ -105,6 +112,18 @@ def site_inventory(site, *, production=False):
     oversized = []
     for path in sorted(site.rglob('*')):
         rel = path.relative_to(site)
+        # Finder can recreate these regular metadata files after the browser
+        # producer has pruned its candidate, including during the workerd Test.
+        # They are never part of the asset closure or the upload manifest. Only
+        # these known file basenames are exempt; links, directories, other
+        # hidden files and private assets still fail the boundary check.
+        if path.name == '.DS_Store' or path.name.startswith('._'):
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                continue  # transient host metadata disappeared during inventory
+            if stat.S_ISREG(mode):
+                continue
         if path.is_symlink():
             raise RuntimeError('Unexpected symlink in staging site: ' + str(rel))
         if staging_asset_excluded(rel.parts, directory=path.is_dir()):
@@ -217,7 +236,7 @@ def private_settings(*, production=False, values=None):
     return email,password,settings
 
 
-def metadata(files, completion, email, password, settings, *, fresh, build_sha256, production=False):
+def metadata(files, completion, email, password, settings, *, fresh, build_sha256, production=False, commerce=None):
     if not re.fullmatch(r"[0-9a-f]{64}", build_sha256):
         raise RuntimeError("Invalid staging build fingerprint")
     cfg = json.loads(files['wrangler.jsonc'])
@@ -234,6 +253,11 @@ def metadata(files, completion, email, password, settings, *, fresh, build_sha25
               'assets':{'jwt':completion,'config':{'run_worker_first':True,'html_handling':'none','not_found_handling':'none'}},
               'observability':{'enabled':False},'logpush':False,'tail_consumers':[],
               'tags':['cinterforge-production' if production else 'cinterforge-private-staging']}
+    if production and commerce:
+        raise RuntimeError('Sandbox commerce is forbidden in production')
+    # Explicit empty binding disables checkout after configuration is removed.
+    if not production:
+        result['bindings'].append({'name':'STRIPE_SANDBOX_SETTINGS','type':'secret_text','text':json.dumps(commerce or {})})
     if fresh:
         result['migrations'] = {'new_tag':PRODUCTION_MIGRATION if production else MIGRATION,'new_sqlite_classes':['AccountObject']}
     return result
@@ -451,6 +475,39 @@ def verify_initial_production_admin(email,password,build_sha256):
     print('[Production] Initial administrator and single-account ledger verified',flush=True)
 
 
+def verify_store_candidate(site, hashes):
+    """Require the exact Store script version that the staging browser loads."""
+    script_hash = hashes.get(STORE_SCRIPT, '')
+    if not re.fullmatch(r'[0-9a-f]{64}', script_hash):
+        raise RuntimeError('Stripe Store script missing from tested site')
+    shell = (site / 'index.html').read_text(encoding='utf-8')
+    if f'./{STORE_SCRIPT.lstrip("/")}?v={script_hash}' not in shell:
+        raise RuntimeError('Stripe Store script version does not match tested site asset')
+
+
+def verify_live_stripe_binding(secret, build_sha256):
+    """Prove live staging is using the configured secret without creating an event or order.
+
+    The intentionally incomplete JSON is signed correctly but fails event validation
+    before any ledger or Stripe operation. A missing or incorrect secret fails at
+    a different point. Never log the signature, secret or returned body.
+    """
+    raw = b'{}'
+    stamp = str(int(time.time()))
+    signature = hmac.new(secret.encode(), stamp.encode() + b'.' + raw, hashlib.sha256).hexdigest()
+    try:
+        status, headers, payload = cloud.request(STAGING_ORIGIN + WEBHOOK, method='POST', data=raw,
+            headers={'Content-Type':'application/json', 'Cache-Control':'no-cache',
+                     'Stripe-Signature':f't={stamp},v1={signature}'})
+        response = json.loads(payload)
+    except (OSError, ValueError, UnicodeError):
+        raise RuntimeError('Stripe sandbox webhook binding verification failed; no payment or order submitted') from None
+    if (status != 400 or headers.get('X-CinterForge-Staging-Build') != build_sha256
+            or not isinstance(response,dict) or response.get('error') != 'Invalid test webhook event.'):
+        raise RuntimeError(f'Stripe sandbox webhook binding verification failed (HTTP {status}); check staging Worker signing secret and build')
+    print('[Stripe] Live staging Store assets and webhook signing binding verified; real Stripe checkout acceptance outstanding',flush=True)
+
+
 def verify_live(manifest, hashes, *, build_sha256, production=False):
     """Verify anonymous HTTPS boundary; never log returned bodies or headers."""
     if not re.fullmatch(r"[0-9a-f]{64}", build_sha256):
@@ -469,6 +526,11 @@ def verify_live(manifest, hashes, *, build_sha256, production=False):
                   ('/Code/Workspaces/Universe/Universe.html',200),
                   *((path,200) for path in PUBLIC_CARD_ASSETS),('/api/universe/public-registry?url=bad',400),
                   ('/api/universe/public-image?url=https%3A%2F%2Fevil.example%2Fimage.jpg',400))
+    # The browser loads the versioned script URL, not just the verified HTML.
+    # The exact asset closure includes this boot script in real publications.
+    store_path = STORE_SCRIPT + '?v=' + hashes[STORE_SCRIPT] if STORE_SCRIPT in hashes else None
+    if store_path:
+        checks += ((store_path,200),)
     dns_only = True
     for attempt in range(len(DNS_ACTIVATION_DELAYS)+1):
         retry = None
@@ -524,8 +586,9 @@ def verify_live(manifest, hashes, *, build_sha256, production=False):
                 if path == '/':
                     detail += f'; expected shell SHA-256 {hashes["/index.html"]}, received {digest(body)}'
                 deployment_pending = deployment_pending or detail
-            if current_build and (path == LINK_PREVIEW_ASSET or (production and path in PUBLIC_CARD_ASSETS)):
-                if digest(body) != hashes[path]:
+            if current_build and (path == LINK_PREVIEW_ASSET or (production and path in PUBLIC_CARD_ASSETS) or path == store_path):
+                asset_path = STORE_SCRIPT if path == store_path else path
+                if digest(body) != hashes[asset_path]:
                     raise RuntimeError(f'Staging verification: {path} differs from tested asset')
             if path=='/':
                 encoding = headers.get('Content-Encoding','identity').lower()
@@ -656,17 +719,27 @@ class StagingTarget:
                 raise RuntimeError('Verified staging publication exists but Worker is missing; preserving data and DNS')
         # The sandbox catalog is an optional, explicitly configured provider
         # prerequisite. Production and dryrun never contact Stripe here.
+        commerce = None
         if not self.production:
             from cf.hosted.stripe_catalog import provision_sandbox
+            secret = values.get(WEBHOOK_KEY)
+            if secret is not None and (SANDBOX_KEY not in values or not isinstance(secret, str) or not re.fullmatch(r'whsec_[A-Za-z0-9_]+', secret)):
+                raise RuntimeError('Configure a valid sandbox Stripe key and webhook signing secret together')
             catalog = provision_sandbox(values)
             if catalog is not None:
-                print(f'[Stripe] Verified {len(catalog)} sandbox license products and one-time prices; checkout disabled', flush=True)
+                if secret is not None:
+                    commerce = {'key': values[SANDBOX_KEY], 'secret': secret, 'catalog': catalog}
+                    hosted_commerce(None, commerce, None)  # validate exact Worker binding before upload
+                    verify_store_candidate(self.site, current['sha256'])
+                print(f'[Stripe] Verified {len(catalog)} sandbox license products and one-time prices; checkout {"configured" if commerce else "disabled (webhook signing secret not configured)"}', flush=True)
+            else:
+                print('[Stripe] Sandbox checkout disabled (sandbox API key not configured)', flush=True)
         completion=upload_assets(token,account,self.site,current['assets'],current['sha256'], **self.options)
         if self.accepted_stage()[0]!=current: raise RuntimeError('Staging candidate changed during upload')
         if not fresh and active_deployment(token,script_path)!=previous:
             raise RuntimeError('Active staging deployment changed during upload; refusing to overwrite it')
         build_sha256=digest(canonical(current))
-        meta=metadata(files,completion,email,password,settings,fresh=fresh,build_sha256=build_sha256, **self.options)
+        meta=metadata(files,completion,email,password,settings,fresh=fresh,build_sha256=build_sha256, commerce=commerce, **self.options)
         _,parts=module_parts(files)
         body,mime=multipart([('metadata','application/json',canonical(meta))]+parts)
         domain_path=f'/accounts/{account}/workers/domains'
@@ -688,6 +761,8 @@ class StagingTarget:
                 cloud.cf_request(token,'PUT',domain_path,domain)
                 print('[Staging] Custom domain attached; checking live HTTPS boundary',flush=True)
             verify_live(current['assets'],current['sha256'],build_sha256=build_sha256, **self.options)
+            if commerce is not None:
+                verify_live_stripe_binding(commerce['secret'], build_sha256)
             if self.production:
                 verify_production_routes(token,zone)
                 status,headers,_=cloud.request(PRODUCTION_ORIGIN+'/api/universe/public-registry',method='HEAD',headers={'Cache-Control':'no-cache','Accept-Encoding':'identity'},timeout=100)

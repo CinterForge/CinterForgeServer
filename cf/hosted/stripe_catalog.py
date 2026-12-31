@@ -7,22 +7,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 import re
 from urllib.parse import urlencode
 
 from cf.hosted.accounts import LICENSE_PRODUCTS
 from cf.hosted.federation_publish import request
 
-KEY = 'CINTER_STRIPE_SANDBOX_SECRET_KEY'
+from cf.hosted.commerce import API_VERSION, SANDBOX_KEY as KEY
+
 API = 'https://api.stripe.com/v1/'
-API_VERSION = '2026-12-16.endive'
-STORE = Path(__file__).resolve().parents[3] / 'CinterForgeWebApp/data/store.json'
+from cf.hosted.store_catalog import load_catalog
 
 
-def store_products(path=STORE):
+def store_products(path=None):
     """One price source: the existing Store, restricted to actual license SKUs."""
-    data = json.loads(path.read_text(encoding='utf-8'))
+    data = load_catalog(path)
     if data.get('currency') != 'USD':
         raise RuntimeError('Stripe catalog requires the authored USD Store')
     products = data['products']

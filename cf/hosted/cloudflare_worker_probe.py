@@ -10,6 +10,7 @@ from cf.hosted.cloudflare_account import (AccountTransport, StagingTransport, ST
                                            staging_request, staging_asset_route, staging_byte_range,
                                            HEADER_NAMES, MAX_ASSET_BYTES, body_limit)
 from cf.hosted.account_api import bootstrap_staging
+from cf.hosted.commerce import hosted_commerce
 
 from cf.hosted.cloudflare_probe import check_crypto, check_persisted, initialize
 from cf.hosted.federation import FederationCore
@@ -198,7 +199,10 @@ class AccountObject(SQLObject):
             # No HTTP request, identity assertion or legacy snapshot is used.
             bootstrap_staging(self._transaction, getattr(self.env, 'STAGING_ADMIN_EMAIL', None),
                               getattr(self.env, 'STAGING_ADMIN_PASSWORD', None), **({'production': True} if mode == 'production' else {}))
-            self.staging_transport = StagingTransport(self._transaction, federation=federation)
+            commerce = None
+            if mode == 'staging':
+                commerce = hosted_commerce(self._transaction, json.loads(getattr(self.env, 'STRIPE_SANDBOX_SETTINGS', '{}') or '{}'), provider_http)
+            self.staging_transport = StagingTransport(self._transaction, federation=federation, commerce=commerce)
         return json.dumps(await self.staging_transport.hosted(*json.loads(message)))
 
     async def dispatch(self, message):

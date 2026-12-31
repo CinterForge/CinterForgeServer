@@ -1654,8 +1654,19 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         metadata=stage.metadata(files,'synthetic-completion','admin@example.test','synthetic password',{'CINTER_AUTH_APPLE_CLIENT_ID':'test'},fresh=True,build_sha256='a'*64)
         self.assertEqual(metadata['main_module'],'main.py')
         self.assertEqual(metadata['migrations'],{'new_tag':stage.MIGRATION,'new_sqlite_classes':['AccountObject']})
-        self.assertEqual({b['name'] for b in metadata['bindings']},{'APPLICATION_MODE','STAGING_BUILD_SHA256','ACCOUNTS','ASSETS','STAGING_ADMIN_EMAIL','STAGING_ADMIN_PASSWORD','FEDERATION_SETTINGS'})
+        self.assertEqual({b['name'] for b in metadata['bindings']},{'APPLICATION_MODE','STAGING_BUILD_SHA256','ACCOUNTS','ASSETS','STAGING_ADMIN_EMAIL','STAGING_ADMIN_PASSWORD','FEDERATION_SETTINGS','STRIPE_SANDBOX_SETTINGS'})
         self.assertIn({'name':'STAGING_BUILD_SHA256','type':'plain_text','text':'a'*64},metadata['bindings'])
+        self.assertIn({'name':'STRIPE_SANDBOX_SETTINGS','type':'secret_text','text':'{}'},metadata['bindings'])
+        from cf.hosted.test_hosted import sandbox_settings
+        commerce = sandbox_settings()
+        configured = stage.metadata(files,'synthetic','a','b',{},fresh=False,build_sha256='a'*64,commerce=commerce)
+        secret = next(b for b in configured['bindings'] if b['name']=='STRIPE_SANDBOX_SETTINGS')
+        self.assertEqual(secret['type'],'secret_text')
+        self.assertEqual(json.loads(secret['text']),commerce)
+        production = stage.metadata(files,'synthetic','a','b',{},fresh=False,build_sha256='a'*64,production=True)
+        self.assertNotIn('STRIPE_SANDBOX_SETTINGS',{b['name'] for b in production['bindings']})
+        with self.assertRaises(RuntimeError):
+            stage.metadata(files,'synthetic','a','b',{},fresh=False,build_sha256='a'*64,production=True,commerce=commerce)
         self.assertTrue(metadata['assets']['config']['run_worker_first'])
         self.assertFalse(metadata['observability']['enabled'])
         self.assertNotIn('migrations',stage.metadata(files,'synthetic','a','b',{},fresh=False,build_sha256='a'*64))
@@ -1849,6 +1860,78 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
             (site/'AuthKey.p8').unlink()
             (site/'PrivateLink').symlink_to(site/'index.html')
             with self.assertRaisesRegex(RuntimeError,'symlink'): stage.site_inventory(site)
+
+    def test_hosted_lifecycle_ignores_late_finder_metadata_only(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.cloudflare_account import staging_asset_route, STAGING_ORIGIN, PRODUCTION_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        builds = Path(__file__).resolve().parents[3] / 'Builds'
+        scratch = builds / 'Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with generated_scratch(dir=scratch, prefix='HostedFinderMetadata-') as folder:
+            for production in (False, True):
+                with self.subTest(production=production):
+                    target = stage.StagingTarget(Path(folder), production=production)
+                    site = target.site
+                    shell = ('CINTERFORGE_PUBLIC_PRODUCTION = true; data-production-anonymous'
+                             if production else 'CINTERFORGE_PRIVATE_STAGING = true; data-staging-public')
+                    for name in ('index.html', 'Code/CinterForge.js', 'Code/Components/SettingsPanel.js',
+                                 'HostedRuntime/initialize.json', 'HostedRuntime/public-initialize.json',
+                                 'terminal-games/index.html'):
+                        file = site / name
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_text(shell if name == 'index.html' else name)
+                    original = stage.site_inventory(site, production=production)
+                    worker = target.compatibility.built
+                    worker.parent.mkdir(parents=True, exist_ok=True)
+                    worker.write_bytes(b'fixture worker')
+                    def stage_worker():
+                        target.compatibility.staged.parent.mkdir(parents=True, exist_ok=True)
+                        target.compatibility.staged.write_bytes(worker.read_bytes())
+                    def inject_during_test(*args, **kwargs):
+                        (site / '.DS_Store').write_bytes(b'Finder changed during workerd')
+                        (site / 'Code/._CinterForge.js').write_bytes(b'AppleDouble')
+                    with patch.object(stage, 'source_inventory', return_value='fixture source'), \
+                            patch.object(target.compatibility, 'verify', return_value={}), \
+                            patch.object(target.compatibility, 'stage', side_effect=stage_worker), \
+                            patch.object(target.compatibility, 'test'), \
+                            patch.object(stage.runtime, 'test_staging', side_effect=inject_during_test) as test, \
+                            patch.object(stage.runtime, 'Runtime'), \
+                            patch.object(stage.cloud, 'credentials') as credentials:
+                        target.record_build()
+                        (site / 'Code/.DS_Store').write_bytes(b'Finder after Build')
+                        target.stage()
+                        target.test()
+                        test.assert_called_once()
+                        (site / '.DS_Store').write_bytes(b'Finder after Test')
+                        target.publish('dryrun')
+                        credentials.assert_not_called()
+                        self.assertEqual(stage.site_inventory(site, production=production), original)
+                        origin = PRODUCTION_ORIGIN if production else STAGING_ORIGIN
+                        for name in ('/.DS_Store', '/Code/.DS_Store', '/Code/._CinterForge.js'):
+                            with self.assertRaises(RegistryError):
+                                staging_asset_route('GET', origin + name, origin=origin)
+                        # Excluded-looking links and directories are not accepted.
+                        for name in ('.env', 'private.p8'):
+                            private = site / name
+                            private.write_bytes(b'private')
+                            with self.assertRaisesRegex(RuntimeError, 'Forbidden staging asset'):
+                                target.current()
+                            private.unlink()
+                        metadata = site / '.DS_Store'
+                        metadata.unlink()
+                        metadata.symlink_to(site / 'index.html')
+                        with self.assertRaisesRegex(RuntimeError, 'symlink'):
+                            target.current()
+                        metadata.unlink()
+                        metadata.mkdir()
+                        with self.assertRaisesRegex(RuntimeError, 'Forbidden staging asset'):
+                            target.current()
+                        metadata.rmdir()
+                        (site / 'Code/CinterForge.js').write_bytes(b'changed real asset')
+                        with self.assertRaisesRegex(RuntimeError, 'Build is stale'):
+                            target.current()
 
     def test_private_browser_assembly_excludes_nested_development_assets(self):
         from cf.hosted import staging_publish as stage
@@ -2046,6 +2129,52 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
             with self.assertRaisesRegex(RuntimeError,'accounts/me: HTTP 200'):
                 stage.verify_live({},hashes,build_sha256=fingerprint)
             sleep.assert_not_called()
+
+    def test_live_store_script_and_stripe_binding(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.commerce import verify_event
+        script = b'current Store controller'
+        version = stage.digest(script)
+        shell = f'<script src="./{stage.STORE_SCRIPT.lstrip("/")}?v={version}"></script>'.encode()
+        hashes = {'/index.html':stage.digest(shell), '/cinterforge-link-preview.png':stage.digest(b'preview'), stage.STORE_SCRIPT:version}
+        fingerprint = 'a'*64
+        headers = {'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':fingerprint}
+        statuses = (200,200,401,401,404,404,401,200,401,401,401,200)
+        bodies = (shell,b'providers',b'',b'',b'',b'',b'',b'preview',b'',b'',b'',script)
+        responses = [(status,headers,body) for status,body in zip(statuses,bodies)]
+        # Candidate check uses the actual shell's versioned script reference.
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        scratch = Path(__file__).resolve().parents[3]/'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True,exist_ok=True)
+        with generated_scratch(dir=scratch,prefix='StripeStore-') as folder:
+            site = Path(folder)
+            (site/'index.html').write_bytes(shell)
+            stage.verify_store_candidate(site,hashes)
+            (site/'index.html').write_bytes(shell.replace(version.encode(),b'0'*64))
+            with self.assertRaisesRegex(RuntimeError,'version does not match'):
+                stage.verify_store_candidate(site,hashes)
+        with patch.object(stage.cloud,'request',side_effect=responses) as api:
+            stage.verify_live({},hashes,build_sha256=fingerprint)
+            self.assertEqual(api.call_args_list[-1].args[0], stage.STAGING_ORIGIN+stage.STORE_SCRIPT+'?v='+version)
+        with patch.object(stage.cloud,'request',side_effect=responses[:-1]+[(200,headers,b'old demo script')]):
+            with self.assertRaisesRegex(RuntimeError,'differs from tested asset'):
+                stage.verify_live({},hashes,build_sha256=fingerprint)
+        secret = 'whsec_test_fixture'
+        def signed_probe(url, *, method, data, headers):
+            self.assertEqual(url,stage.STAGING_ORIGIN+stage.WEBHOOK)
+            self.assertEqual(method,'POST')
+            self.assertEqual(data,b'{}')
+            with self.assertRaisesRegex(AccountError,'Invalid test webhook event'):
+                verify_event(data,headers['Stripe-Signature'],secret)
+            return 400,{'X-CinterForge-Staging-Build':fingerprint},b'{"error":"Invalid test webhook event."}'
+        with patch.object(stage.cloud,'request',side_effect=signed_probe):
+            stage.verify_live_stripe_binding(secret,fingerprint)
+        for response in ((503,headers,b'{"error":"Stripe sandbox checkout is not configured"}'),
+                         (400,headers,b'{"error":"Invalid webhook signature."}'),
+                         (400,{'X-CinterForge-Staging-Build':'b'*64},b'{"error":"Invalid test webhook event."}')):
+            with patch.object(stage.cloud,'request',return_value=response):
+                with self.assertRaisesRegex(RuntimeError,'webhook binding verification failed'):
+                    stage.verify_live_stripe_binding(secret,fingerprint)
 
     def test_publish_version_rollback_never_deletes_dns_or_data(self):
         from cf.hosted import staging_publish as stage
@@ -2458,6 +2587,61 @@ class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
             'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'},provider_http)
         token,csrf,_ = login(transaction,'owner@example.test','private stage password',None)
         self.admin = SimpleNamespace(host='staging.ucreg.io',cookies={COOKIE:token},headers={'Origin':self.origin,'X-CSRF-Token':csrf})
+
+    async def test_stripe_sandbox_hosted_session_and_signed_webhook(self):
+        from cf.hosted.cloudflare_account import StagingTransport, staging_request, PRODUCTION_ORIGIN
+        from cf.hosted.commerce import hosted_commerce, CHECKOUT, CANCEL, WEBHOOK
+        from cf.hosted.test_hosted import SimulatedSandboxHTTP, sandbox_settings
+        from cf.hosted.ucreg_core import RegistryError
+        http = SimulatedSandboxHTTP()
+        commerce = hosted_commerce(self.transaction,sandbox_settings(),http)
+        transport = StagingTransport(self.transaction,federation=self.federation,commerce=commerce)
+        headers = dict(self.admin.headers,Cookie=COOKIE+'='+self.admin.cookies[COOKIE],**{'Content-Type':'application/json'})
+        async def post(path,body,fields=headers):
+            payload = body if isinstance(body,str) else json.dumps(body)
+            return await transport.hosted('POST',self.origin+path,fields,payload,'192.0.2.30')
+        for path in (CHECKOUT,CANCEL,WEBHOOK):
+            with self.assertRaises(RegistryError) as error:
+                staging_request('POST',PRODUCTION_ORIGIN+path,headers,origin=PRODUCTION_ORIGIN)
+            self.assertEqual(error.exception.status,404)
+        self.assertEqual((await post(CHECKOUT,{'sku':'designer'},dict(headers,Origin='https://evil.example')))['status'],403)
+        self.assertEqual((await post(CHECKOUT,{'sku':'designer'},dict(headers,**{'X-CSRF-Token':'0'*64})))['status'],403)
+        self.assertEqual((await post(CHECKOUT,{'sku':'designer'},dict(headers,Cookie='')))['status'],401)
+        self.assertEqual((await post(CHECKOUT,{'sku':'designer','price_id':'price_forged'}))['status'],400)
+        self.assertEqual((await post(CHECKOUT,{'sku':'companion'}))['status'],400)
+        self.assertEqual(http.calls,[])
+        # Publication probes the actual signature verifier with an invalid event,
+        # not a fake payment or order. The probe must be completely read-only.
+        import hmac
+        stamp = str(int(time.time()))
+        signature = hmac.new(commerce.webhook_secret.encode(),stamp.encode()+b'.{}',hashlib.sha256).hexdigest()
+        probe = await post(WEBHOOK,'{}',{'Content-Type':'application/json','Stripe-Signature':f't={stamp},v1={signature}'})
+        self.assertEqual(probe['status'],400)
+        self.assertEqual(json.loads(probe['body']),{'error':'Invalid test webhook event.'})
+        self.assertEqual(self.transaction(lambda db: db.execute('SELECT COUNT(*) FROM stripe_events').fetchone()[0]),0)
+        self.assertEqual(self.transaction(lambda db: db.execute('SELECT COUNT(*) FROM orders').fetchone()[0]),0)
+        self.assertEqual(http.calls,[])
+        response = await post(CHECKOUT,{'sku':'designer'})
+        self.assertEqual(response['status'],200,response)
+        order = json.loads(response['body'])
+        async def me():
+            response = await transport.hosted('GET',self.origin+'/api/v1/accounts/me',headers,'','192.0.2.30')
+            return json.loads(response['body'])
+        before = await me()
+        self.assertTrue(before['stripe_sandbox_checkout'])
+        self.assertEqual(before['stripe_sandbox_pending']['id'],order['order_id'])
+        self.assertEqual(before['entitlements'],[])
+        self.assertEqual((await post(WEBHOOK,{} ,{'Content-Type':'application/json'}))['status'],400)
+        session = http.paid(next(iter(http.sessions)))
+        raw,signature = http.event('evt_hosted','checkout.session.completed',session)
+        signed = {'Content-Type':'application/json','Stripe-Signature':signature}
+        self.assertEqual((await post(WEBHOOK,raw.decode()+' ',signed))['status'],400)
+        self.assertEqual((await me())['entitlements'],[])
+        self.assertEqual((await post(WEBHOOK,raw.decode(),signed))['status'],200)
+        self.assertEqual((await post(WEBHOOK,raw.decode(),signed))['status'],200)
+        after = await me()
+        self.assertIsNone(after['stripe_sandbox_pending'])
+        self.assertEqual(after['entitlements'],['media','voxel'])
 
     def invitation(self):
         return self.api.users(self.admin,{'action':'staging_invite','label':'Named tester'})['code']
@@ -3317,7 +3501,8 @@ class UCRegStorageTests(unittest.TestCase):
     def test_product_mapping_matches_store_and_native_test_grants(self):
         from cf.hosted.accounts import LICENSE_PRODUCTS
         root = Path(__file__).resolve().parents[3]
-        store = json.loads((root/'CinterForgeWebApp/data/store.json').read_text())['products']
+        from cf.hosted.store_catalog import load_catalog
+        store = load_catalog()['products']
         # Kevin's standalone WebApp test does not require Terminal source.
         from cf.hosted.accounts import CAPABILITIES
         native_source = root/'CinterForgeTerminal/webapp/runtime/CinterForgeCapabilities.py'
@@ -3779,7 +3964,7 @@ const {Cinter}=context;
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const window=new EventTarget();window.innerWidth=1200;window.innerHeight=900;
 const account={status:'authenticated',account:{owned_skus:[]}};window.Cinter={Accounts:{state:account,refresh:async()=>account}};
-const catalog=JSON.parse(fs.readFileSync('data/store.json','utf8'));
+const catalog=JSON.parse(process.argv[1]);
 const node=()=>({hidden:false,textContent:'',innerHTML:'',focus(){},offsetWidth:500,offsetHeight:400});
 const elements=new Map(), buttons=['studio','developer','code','publisher','companion'].map(sku=>({dataset:{storeProduct:sku},indicator:{hidden:true},unowned:{hidden:false},querySelector(s){return s==='[data-store-ownership]'?this.indicator:this.unowned;}}));
 const panel=new EventTarget();Object.assign(panel,{dataset:{storeCatalog:JSON.stringify(catalog)},open:false,style:{getPropertyValue:()=>'',setProperty(){}},showModal(){this.open=true;},close(){this.open=false;},contains:()=>true,querySelectorAll:s=>s==='[data-store-home] [data-store-product]'?buttons:[],querySelector(s){if(!elements.has(s))elements.set(s,node());return elements.get(s);}});
@@ -3798,7 +3983,8 @@ account.account.owned_skus=[];grant();assert.equal(buttons[2].indicator.hidden,t
 account.account.owned_skus=['code'];account.status='offline';grant();assert.equal(panel.querySelector('[data-store-add]').disabled,false);
 account.status='authenticated';window.CINTERFORGE_DESKTOP_HOST=true;window.Cinter.gDesktopEntitlementTest=true;window.CinterStorePanel.refreshTestMode();assert.equal(buttons[2].indicator.hidden,true);
 """
-        result=subprocess.run([node,'-e',script],cwd=webapp,capture_output=True,text=True,timeout=20)
+        from cf.hosted.store_catalog import public_catalog_json
+        result=subprocess.run([node,'-e',script,public_catalog_json()],cwd=webapp,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_browser_uses_authored_workspace_dispatch(self):

@@ -256,7 +256,9 @@ cinter_build_web() {
   local web_runtime="$CINTER_WEBAPP_ROOT/runtime/package.py"
   [[ -f "$web_runtime" ]] || { echo 'ERROR: WebApp runtime packager missing.' >&2; return 1; }
   echo '[Cinter build web] Building CinterForge WebApp with Hugo...'
-  "$hugo_bin" --source "$CINTER_WEBAPP_ROOT" --environment production \
+  local store_catalog
+  store_catalog="$(cd "$CINTER_WEBAPP_ROOT/../CinterForgeServer" && python3 -B -m cf.hosted.store_catalog)" || return 1
+  HUGO_PARAMS_STORECATALOG="$store_catalog" "$hugo_bin" --source "$CINTER_WEBAPP_ROOT" --environment production \
     --destination "$CINTER_BUILDS_ROOT/websites/dev"
   [[ -s "$CINTER_BUILDS_ROOT/websites/dev/index.html" ]] || {
     echo 'ERROR: WebApp Hugo build did not produce Builds/websites/dev/index.html' >&2; return 1;
