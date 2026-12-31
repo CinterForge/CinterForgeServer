@@ -41,16 +41,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(url, *, method='GET', data=None, headers=None):
+def request(url, *, method='GET', data=None, headers=None, timeout=12, max_bytes=2 * 1024 * 1024):
     # Never forward an API bearer token or follow a callback into localhost.
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     opener = urllib.request.build_opener(NoRedirect())
     try:
-        with opener.open(req, timeout=12) as res:
-            return res.status, res.headers, res.read(2 * 1024 * 1024 + 1)
+        with opener.open(req, timeout=timeout) as res:
+            return res.status, res.headers, res.read(max_bytes + 1)
     except urllib.error.HTTPError as exc:
         with exc:
-            return exc.code, exc.headers, exc.read(2 * 1024 * 1024 + 1)
+            return exc.code, exc.headers, exc.read(max_bytes + 1)
 
 
 def healthy(report=None):
@@ -169,23 +169,49 @@ def validate_credentials(token, zone, account):
     return token, zone, account
 
 
-def cf_request(token, method, path, payload=None, *, content_type='application/json'):
+def cf_request(token, method, path, payload=None, *, content_type='application/json', timeout=12):
     data = payload if isinstance(payload, bytes) else (json.dumps(payload).encode() if payload is not None else None)
     status, _, body = request(API + path, method=method, data=data, headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': content_type, 'Accept': 'application/json'})
+        'Authorization': 'Bearer ' + token, 'Content-Type': content_type, 'Accept': 'application/json'}, **({'timeout': timeout} if timeout != 12 else {}))
+    # The domain-detachment endpoint returns HTTP 204 with no JSON envelope.
+    # Only an empty, successful DELETE may use this response contract. The
+    # caller must still verify that the owned domain is absent afterwards.
+    if method == 'DELETE' and status == 204 and not body:
+        return None
     try:
         result = json.loads(body)
     except (UnicodeError, ValueError):
         result = {}
     if not isinstance(result, dict) or not 200 <= status < 300 or result.get('success') is not True:
-        # Never include request URLs with callback codes, secrets or provider bodies.
-        raise RuntimeError(f'Cloudflare Workers API {method} failed (HTTP {status}); verify account, zone and token permissions')
+        # Use fixed endpoint templates, never arbitrary URL segments, queries,
+        # response messages, multipart bodies, headers or bearer credentials.
+        endpoint = urllib.parse.urlsplit(path).path
+        templates = (
+            (r'/zones', '/zones'),
+            (r'/zones/[^/]+', '/zones/{zone}'),
+            (r'/zones/[^/]+/dns_records', '/zones/{zone}/dns_records'),
+            (r'/zones/[^/]+/workers/routes', '/zones/{zone}/workers/routes'),
+            (r'/accounts/[^/]+/workers/scripts', '/accounts/{account}/workers/scripts'),
+            (r'/accounts/[^/]+/workers/scripts/[^/]+', '/accounts/{account}/workers/scripts/{worker}'),
+            (r'/accounts/[^/]+/workers/scripts/[^/]+/deployments', '/accounts/{account}/workers/scripts/{worker}/deployments'),
+            (r'/accounts/[^/]+/workers/scripts/[^/]+/subdomain', '/accounts/{account}/workers/scripts/{worker}/subdomain'),
+            (r'/accounts/[^/]+/workers/scripts/[^/]+/assets-upload-session', '/accounts/{account}/workers/scripts/{worker}/assets-upload-session'),
+            (r'/accounts/[^/]+/workers/assets/upload', '/accounts/{account}/workers/assets/upload'),
+            (r'/accounts/[^/]+/workers/domains', '/accounts/{account}/workers/domains'),
+            (r'/accounts/[^/]+/workers/domains/[^/]+', '/accounts/{account}/workers/domains/{domain}'),
+        )
+        label = next((template for pattern, template in templates if re.fullmatch(pattern, endpoint)), 'unrecognized endpoint')
+        errors = result.get('errors') if isinstance(result, dict) else None
+        codes = sorted({row['code'] for row in errors if isinstance(row, dict)
+                        and type(row.get('code')) is int and 0 <= row['code'] <= 99999999}) if isinstance(errors, list) else []
+        detail = ', '.join(map(str, codes[:20])) if codes else 'not returned'
+        hint = ('; verify account, zone, token scope and provider permissions' if status in (401, 403) else '')
+        raise RuntimeError(f'Cloudflare Workers API {method} {label} failed (HTTP {status}); Cloudflare error codes: {detail}{hint}')
     return result.get('result')
 
 
-def install(source):
-    """Deploy the exact tested module supplied by the owner lifecycle."""
-    token, zone, account = credentials()
+def resolve_zone(token, zone, account):
+    """Resolve the existing active UCReg zone without mutating Cloudflare."""
     if zone:
         target = cf_request(token, 'GET', '/zones/' + zone)
     else:
@@ -199,6 +225,13 @@ def install(source):
     resolved = (target.get('account') or {}).get('id', '')
     if not isinstance(zone, str) or not ID.fullmatch(zone) or not isinstance(resolved, str) or not ID.fullmatch(resolved) or (account and account != resolved):
         raise RuntimeError('Cloudflare zone/account identity mismatch; no deployment attempted')
+    return zone, resolved
+
+
+def install(source):
+    """Deploy the exact tested module supplied by the owner lifecycle."""
+    token, zone, account = credentials()
+    zone, resolved = resolve_zone(token, zone, account)
     routes_path = '/zones/' + zone + '/workers/routes'
     routes = cf_request(token, 'GET', routes_path)
     if not isinstance(routes, list):

@@ -1,27 +1,32 @@
-"""Local Workers request/response adapter for the shared UCReg account API.
+"""Workers request/response adapters for the shared UCReg account API.
 
-Only the host-owned loopback ingress calls this adapter. Provider secrets stay
-in the Worker; verified provider enrollment uses the same account ledger.
+Local ingress requires its host-owned token; hosted staging validates its
+fixed HTTPS origin and session policy. Provider secrets stay in the Worker.
 No native database access is involved.
 """
 from collections import defaultdict, deque
 from http.cookies import CookieError, SimpleCookie
 import json
+import hashlib
+import ipaddress
 import re
 import sqlite3
 import time
 from types import SimpleNamespace
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlsplit, unquote
 
 from cf.hosted.accounts import AccountError, Accounts
-from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login
-from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate
+from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login, enroll_with_password
+from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode
 from cf.hosted.federation import FLOW_COOKIE, AGE, native_schema
 
 MAX_BODY = 1024 * 1024
+MAX_ASSET_BYTES = 25 * 1024 * 1024
 
 
 def body_limit(path):
+    if path == '/api/v1/auth/signup':
+        return 16384
     if path == '/bootstrap':
         return MIGRATION_LIMIT
     if path == '/api/v1/registry/bulk':
@@ -30,6 +35,7 @@ def body_limit(path):
         return 6 * MAX_BODY + 4096
     return MAX_BODY
 HEADER_NAMES = ('Authorization', 'Cookie', 'Content-Type', 'X-CSRF-Token', 'Origin', 'X-Cinter-Browser-Origin', 'X-Cinter-Native-Federation')
+STAGING_ORIGIN = "https://staging.ucreg.io"
 NATIVE_FLOW_COOKIE = 'cinterforge_native_auth_flow'
 
 
@@ -180,7 +186,7 @@ class AccountTransport:
         except sqlite3.IntegrityError:
             return self.result({'error':'Conflicting or invalid record'},409)
 
-    def dispatch(self, method, target, headers, payload):
+    def dispatch(self, method, target, headers, payload, *, hosted_enrollment=False):
         try:
             if len(payload.encode('utf-8')) > body_limit(urlsplit(target).path):
                 raise RegistryError('Request too large', 413)
@@ -198,7 +204,8 @@ class AccountTransport:
                 return self.result({'providers': []})
             if path.startswith(('/api/v1/auth/start', '/api/v1/auth/callback/')):
                 raise RegistryError('Federated sign-in requires the configured browser origin', 503)
-            if route not in JSON_ROUTES and route not in (('POST','/bootstrap'), ('POST','/api/v1/registry/bulk')):
+            enrollment = hosted_enrollment and route == ('POST','/api/v1/auth/signup')
+            if not enrollment and route not in JSON_ROUTES and route not in (('POST','/bootstrap'), ('POST','/api/v1/registry/bulk')):
                 raise RegistryError('Unsupported UCReg API path or method', 404)
             body = None
             if method == 'POST':
@@ -219,6 +226,9 @@ class AccountTransport:
                     native_schema(db)
                 self.transaction(upgrade)
                 return self.result({'created': created})
+            if enrollment:
+                token, csrf, role = enroll_with_password(self.transaction, request, body)
+                return self.result({'success': True, 'role': role, 'csrf_token': csrf}, token=token)
             if path == '/api/v1/auth/login':
                 self.rate('login', 10, 300)
                 email = text_field(body, 'email', required=True, maximum=254).lower()
@@ -242,3 +252,226 @@ class AccountTransport:
             return self.result({'error': str(exc)}, exc.status)
         except sqlite3.IntegrityError:
             return self.result({'error': 'Conflicting or invalid record'}, 409)
+
+
+# These are the only unauthenticated account routes. In particular the local
+# bootstrap, native Java observation and transport handoff are not public APIs.
+STAGING_PUBLIC = frozenset({('GET', '/api/v1/auth/providers'),
+                            ('POST', '/api/v1/auth/login'),
+                            ('POST', '/api/v1/auth/signup'),
+                            ('POST', '/api/v1/auth/start')})
+STAGING_ROUTES = frozenset(JSON_ROUTES) | STAGING_PUBLIC | {('POST', '/api/v1/registry/bulk')}
+
+
+def staging_request(method, url, headers):
+    """Validate the actual HTTPS request, not client-supplied ingress markers.
+
+    Return the canonical target and only the public HTTP header allowlist.
+    Cloudflare's outer Worker is the sole caller of the staging DO.
+    """
+    parts = urlsplit(url)
+    if (parts.scheme != 'https' or parts.netloc != urlsplit(STAGING_ORIGIN).netloc
+            or parts.fragment or len(parts.query) > 16384):
+        raise RegistryError('Not found', 404)
+    path = parts.path
+    callback = (method == 'GET' and path.startswith('/api/v1/auth/callback/')
+                and path.rsplit('/', 1)[-1] in ('apple', 'cloudflare', 'discord', 'microsoft', 'steam', 'google')
+                and path.count('/') == 5)
+    if (method, path) not in STAGING_ROUTES and not callback:
+        raise RegistryError('Not found', 404)
+    if method == 'POST' and (headers.get('Origin') != STAGING_ORIGIN or parts.query):
+        raise RegistryError('Same-origin JSON request required', 403)
+    if method == 'POST' and headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+        raise RegistryError('JSON request required', 415)
+    # Ignore externally supplied X-Cinter-* headers and reject bearer tokens.
+    # The account session cookie is the hosted browser credential.
+    if headers.get('Authorization') is not None:
+        raise RegistryError('Staging requires an approved tester session', 403)
+    clean = {name: headers[name] for name in ('Cookie', 'Content-Type', 'Origin', 'X-CSRF-Token')
+             if headers.get(name) is not None}
+    clean['X-Cinter-Browser-Origin'] = STAGING_ORIGIN
+    return path + ('?' + parts.query if parts.query else ''), clean
+
+
+# Only the login shell and reviewed boot assets are public. All staging
+# workspaces and Registry data require an approved session. Unknown API paths
+# never fall through to the asset service.
+_BOOT_SUFFIXES = frozenset(('js','mjs','css','png','jpg','jpeg','webp','gif','svg','ico','woff','woff2','ttf'))
+_DENIED_SUFFIXES = frozenset(('py','php','sqlite','sqlite3','db','pem','key','p8','sh','ps1','gguf','zip','env','map'))
+_RUNTIME_ASSETS = {
+    '/api/initialize': '/HostedRuntime/initialize.json',
+    '/api/capabilities': '/HostedRuntime/capabilities.json',
+    '/api/health': '/HostedRuntime/health.json',
+    '/api/packs': '/HostedRuntime/packs.json',
+    '/api/cards': '/HostedRuntime/cards.json',
+    '/api/templates': '/HostedRuntime/templates.json',
+    '/api/minecraft': '/HostedRuntime/minecraft.json',
+    '/api/gallery': '/HostedRuntime/gallery.json',
+}
+
+
+def staging_asset_excluded(parts, *, directory=False):
+    """One path policy for browser assembly, inventory and hosted ingress."""
+    if any(part.startswith('.') or part.casefold() in
+           ('__pycache__', '__macosx', '_headers', '_redirects') for part in parts):
+        return True
+    return bool(parts and not directory and parts[-1].rsplit('.', 1)[-1].lower() in _DENIED_SUFFIXES)
+
+
+def staging_asset_route(method, url):
+    """Return exact asset path, public boot status and required entitlement.
+
+    Only this mapping can address HostedRuntime. Reject ambiguous encodings
+    before handing a path to the asset binding; no asset-first fallback.
+    """
+    parts = urlsplit(url)
+    if (method not in ('GET','HEAD') or parts.scheme != 'https' or
+            parts.netloc != urlsplit(STAGING_ORIGIN).netloc or parts.fragment or
+            len(parts.query) > 16384):
+        raise RegistryError('Not found', 404)
+    try:
+        path = unquote(parts.path, errors='strict') or '/'
+    except UnicodeError:
+        raise RegistryError('Not found',404) from None
+    if (not path.startswith('/') or '//' in path or '\\' in path or '%' in path or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in path) or
+            staging_asset_excluded(tuple(part for part in path.split('/') if part), directory=path.endswith('/'))):
+        raise RegistryError('Not found', 404)
+    low = path.lower()
+    if path == '/api/universe/initialize':
+        if parts.query:
+            raise RegistryError('Not found',404)
+        return '/HostedRuntime/public-initialize.json', False, None
+    if path in _RUNTIME_ASSETS:
+        if parts.query:
+            raise RegistryError('Not found',404)
+        return _RUNTIME_ASSETS[path], False, None
+    if (low in ('/bootstrap','/seed','/verify','/ready','/api','/host','/hostedruntime','/_headers','/_redirects') or
+            low.startswith(('/api/','/host/','/hostedruntime/','/_builds-assets/','/assets-library/','/terminal-games/projects/','/code/command','/code/preview/','/livereload'))):
+        raise RegistryError('Not found',404)
+    if low.startswith('/creative-suite/media-encoder/api/'):
+        raise RegistryError('Not found',404)
+    suffix = low.rsplit('/',1)[-1].rsplit('.',1)[-1]
+    if path in ('/','/index.html'):
+        return '/index.html', True, None
+    public = ((path.startswith(('/Code/','/css/','/js/','/Assets/Fonts/')) and suffix in _BOOT_SUFFIXES)
+              or path in ('/favicon.ico','/favicon-16x16.png','/favicon-32x32.png','/apple-touch-icon.png','/android-chrome-512x512.png','/inverted-192x192.png','/site.webmanifest'))
+    # Login shell assets remain public; Registry metadata and content do not.
+    public = public or path in ('/Code/Libs/FileTree/tree.html', '/Assets/Audio/soundMap.json')
+    public = public or (path.startswith('/Assets/Images/Store/') and suffix in _BOOT_SUFFIXES)
+    public = public or (path.startswith('/Assets/Audio/') and suffix in ('mp3','ogg','wav'))
+    paid = None
+    for prefixes, right in ((('/codeoss',),'code'), (('/blockbench','/terrain-atelier','/blockify'),'voxel'),
+                             (('/creative-suite/media-encoder','/formats.html'),'media'), (('/identifire',),'identifire')):
+        if any(low == prefix or low.startswith(prefix+'/') for prefix in prefixes):
+            paid = right
+            break
+    if low.startswith('/codeoss/if/'):
+        paid = None
+    if path.endswith('/'):
+        path += 'index.html'
+    return path, public and paid is None, paid
+
+
+def staging_byte_range(value, length):
+    """Single bounded byte range for Workers assets (which return full files)."""
+    match = re.fullmatch(r'bytes=(\d{0,20})-(\d{0,20})', value or '')
+    if not match or not length or not any(match.groups()):
+        return None
+    first,last = match.groups()
+    if not first:
+        count = int(last)
+        return (max(0,length-count),length-1) if count else None
+    start = int(first)
+    end = min(int(last),length-1) if last else length-1
+    return (start,end) if start <= end else None
+
+
+class StagingTransport(AccountTransport):
+    """Hosted ingress for the existing account API; never a second ledger."""
+
+    def __init__(self, transaction, *, federation):
+        if federation is None or federation.origin != STAGING_ORIGIN:
+            raise RuntimeError('Staging requires its fixed HTTPS federation origin')
+        super().__init__(transaction, federation=federation)
+        if not transaction(staging_mode):
+            raise RuntimeError('Staging requires an initialized staging ledger')
+
+    def rate(self, endpoint, maximum, seconds):
+        # These expensive endpoints are bounded by the durable edge-IP policy.
+        if endpoint not in ('login', 'federation-start', 'federation-callback', 'change_password', 'recover_account'):
+            super().rate(endpoint, maximum, seconds)
+
+    def rate_client(self, method, path, client_ip):
+        # The edge supplies CF-Connecting-IP; no client X-Forwarded-For or
+        # client-supplied proxy token participates. Durable SQL makes the
+        # limit survive isolate eviction. Bound both the window and row count.
+        limits = {('POST', '/api/v1/auth/login'): ('login', 10),
+                  ('POST', '/api/v1/auth/signup'): ('signup', 10),
+                  ('POST', '/api/v1/auth/start'): ('start', 30),
+                  ('POST', '/api/v1/auth/password'): ('password', 10),
+                  ('POST', '/api/v1/admin/recovery'): ('recovery', 10)}
+        limit = limits.get((method, path))
+        if method == 'GET' and path.startswith('/api/v1/auth/callback/'):
+            limit = ('callback', 60)
+        if limit is None:
+            return
+        try:
+            address = ipaddress.ip_address(client_ip)
+        except (ValueError, TypeError):
+            raise RegistryError('Missing verified edge client address', 403) from None
+        # Group IPv6 by /64 to avoid trivial rotation. Persist a digest rather
+        # than a raw address. This is a rate key, not an identity proof.
+        network = str(ipaddress.ip_network(f'{address}/64', strict=False)) if address.version == 6 else str(address)
+        key = hashlib.sha256(network.encode('ascii')).hexdigest()
+        now = int(time.time())
+        endpoint, maximum = limit
+        def count(db):
+            db.execute('CREATE TABLE IF NOT EXISTS staging_rate_limits (client TEXT NOT NULL, endpoint TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL, PRIMARY KEY(client,endpoint))')
+            db.execute('DELETE FROM staging_rate_limits WHERE expires<=?', (now,))
+            row = db.execute('SELECT attempts FROM staging_rate_limits WHERE client=? AND endpoint=?', (key, endpoint)).fetchone()
+            if row is not None:
+                if row[0] >= maximum:
+                    return False
+                db.execute('UPDATE staging_rate_limits SET attempts=attempts+1 WHERE client=? AND endpoint=?', (key, endpoint))
+            else:
+                if db.execute('SELECT COUNT(*) FROM staging_rate_limits').fetchone()[0] >= 10000:
+                    return False
+                db.execute('INSERT INTO staging_rate_limits VALUES (?,?,?,1)', (key, endpoint, now+300))
+            return True
+        if not self.transaction(count):
+            raise RegistryError('Too many requests; try again later', 429)
+
+    async def hosted(self, method, url, headers, payload, client_ip):
+        try:
+            target, clean = staging_request(method, url, headers)
+            path = urlsplit(target).path
+            self.rate_client(method, path, client_ip)
+            if (method, path) in STAGING_PUBLIC or path.startswith('/api/v1/auth/callback/'):
+                if path in ('/api/v1/auth/login','/api/v1/auth/signup'):
+                    result = self.dispatch(method, target, clean, payload, hosted_enrollment=True)
+                else:
+                    result = await self.dispatch_federation(method, target, clean, payload)
+            elif (method, path) in (('GET','/api/v1/accounts/me'), ('POST','/api/v1/auth/logout')):
+                # A pending account may inspect its own limited session and sign out.
+                result = self.dispatch(method, target, clean, payload)
+            else:
+                # Gate every non-public route, including ordinarily public
+                # Registry reads, before the shared API executes its own checks.
+                check = self.dispatch('GET', '/api/v1/accounts/me', clean, '')
+                if check['status'] != 200:
+                    return self.secure_result(check)
+                if json.loads(check['body']).get('staging_access') is not True:
+                    raise RegistryError('Staging access has not been granted',403)
+                result = self.dispatch(method, target, clean, payload)
+            return self.secure_result(result)
+        except (RegistryError, AccountError) as exc:
+            return self.secure_result(self.result({'error': str(exc)}, exc.status))
+
+    @staticmethod
+    def secure_result(result):
+        for field, owner in (('Set-Cookie', result['headers']), ('flow_cookie', result)):
+            if field in owner and '; secure' not in owner[field].lower():
+                owner[field] += '; Secure'
+        result['headers']['Strict-Transport-Security'] = 'max-age=31536000'
+        return result

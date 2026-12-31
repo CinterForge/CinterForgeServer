@@ -1239,6 +1239,1273 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(recovered['connected_providers'],[])
 
 
+class UCRegStagingDeliveryTests(unittest.TestCase):
+    """Reference tests of the actual staging route and deployment producers."""
+    def test_webapp_lifecycle_imports_shared_owner_on_first_invocation(self):
+        import subprocess, sys
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root = Path(__file__).resolve().parents[3]
+        scratch = root / 'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        # Isolated interpreter: importing this Server test module must not
+        # accidentally make ServerSDK available to the WebApp entrypoint.
+        # Substitute only external producers; run the real dispatcher, browser
+        # build, scratch ownership and output replacement in a fresh process.
+        harness = r"""
+import runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+launcher, builds, verb, target = sys.argv[1:]
+main = runpy.run_path(launcher)['main']
+builds = Path(builds)
+restricted = builds / 'Restricted'
+site = (builds / 'Applications/UCReg/Staging' if target == 'staging' else restricted) / 'Site'
+site.mkdir(parents=True)
+(site / 'old.html').write_text('previous')
+phases = []
+def hugo(*args, **kwargs):
+    assert '--baseURL' in args
+    assert args[args.index('--baseURL') + 1] == ('https://staging.ucreg.io/' if target == 'staging' else 'http://localhost:20380/')
+    candidate = Path(args[args.index('--destination') + 1])
+    candidate.mkdir()
+    (candidate / 'index.html').write_text('candidate')
+def runtime(python, *args, **kwargs):
+    if args[0] == '-m':
+        assert args[1] == 'cf.hosted.staging_publish'
+        phases.append(args[2])
+    else:
+        assert Path(args[0]).name == 'stage_browser.py'
+        assert ('--private-staging' in args) == (target == 'staging')
+        assert Path(args[args.index('--site') + 1], 'index.html').is_file()
+        phases.append('browser')
+assert 'ServerSDK' not in sys.modules
+sys.argv = [launcher, verb, target]
+with patch.dict(main.__globals__, BUILDS=builds, RESTRICTED=restricted,
+                setup=lambda **kwargs: None, require_environment=lambda **kwargs: 'python',
+                prepare_local=lambda: 'python', hugo_tool=lambda: 'hugo',
+                execute=hugo, runtime_execute=runtime):
+    main()
+assert phases == ({'all': ['setup', 'build', 'browser', 'record_build', 'stage', 'test'],
+                   'build': ['build', 'browser', 'record_build']}[verb] if target == 'staging' else ['browser']), phases
+assert (site / 'index.html').read_text() == 'candidate'
+assert not (site / 'old.html').exists()
+assert not list(site.parent.glob('WebApp-*'))
+from ServerSDK.Common.Hosting import filesystem
+assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.parent / 'CinterForgeServer')
+"""
+        for verb, target in (('all', 'staging'), ('build', 'staging'), ('build', 'local')):
+            with self.subTest(verb=verb, target=target), generated_scratch(dir=scratch, prefix='WebAppLifecycle-') as folder:
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', harness,
+                    str(root / 'CinterForgeWebApp/Cinter'), folder, verb, target],
+                    cwd=root / 'CinterForgeWebApp', capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_staging_setup_reconciles_existing_code_output(self):
+        import sys
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root = Path(__file__).resolve().parents[3]
+        scratch = root / 'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        launcher = runpy.run_path(str(root / 'CinterForgeWebApp/Cinter'))
+        setup = launcher['setup']
+        with generated_scratch(dir=scratch, prefix='CodeSetup-') as folder:
+            workspace = Path(folder)
+            web = workspace / 'CinterForgeWebApp'
+            web.mkdir()
+            builds = workspace / 'Builds'
+            with patch.dict(setup.__globals__, ROOT=web, BUILDS=builds,
+                            execute=lambda *a, **k: None,
+                            hugo_tool=lambda: 'hugo',
+                            require_environment=lambda: 'python',
+                            prepare_local=lambda: 'python',
+                            runtime_execute=lambda *a, **k: None), \
+                    patch.object(sys, 'path', [str(root / 'CinterForgeWebApp/tools'), *sys.path]):
+                from web_lifecycle import code
+                with patch.object(code, 'valid', return_value=True), patch.object(code, 'setup') as reconcile:
+                    with self.assertRaisesRegex(RuntimeError, 'current CinterForgeCode source checkout'):
+                        setup(staging=True)
+                    reconcile.assert_not_called()
+                    (workspace / 'CinterForgeCode').mkdir()
+                    setup(staging=True)
+                    reconcile.assert_called_once_with(workspace, builds)
+                    reconcile.reset_mock()
+                    setup()
+                    reconcile.assert_not_called()
+
+    def test_code_owner_keeps_compiled_patch_inputs_readable(self):
+        import sys
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root = Path(__file__).resolve().parents[3]
+        scratch = root / 'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with patch.object(sys, 'path', [str(root / 'CinterForgeTerminal'), *sys.path]):
+            from host.codeoss import producer
+        with generated_scratch(dir=scratch, prefix='CodeBundle-') as folder:
+            source = Path(folder)
+            font = source / 'node_modules/@vscode/codicons/dist/codicon.ttf'
+            font.parent.mkdir(parents=True)
+            font.write_bytes(b'font fixture')
+            builder = source / 'build/next/index.ts'
+            builder.parent.mkdir(parents=True)
+            builder.write_text('// substituted external compiler')
+            commands = []
+            def external(command, **kwargs):
+                commands.append(command)
+                if command[1] == str(builder):
+                    output = source / 'out-vscode-reh-web'
+                    workbench = output / 'vs/code/browser/workbench'
+                    workbench.mkdir(parents=True)
+                    (workbench / 'workbench.html').write_text('<html></html>')
+                    (workbench / 'workbench.js').write_text('const fixture = true;')
+                    (output / 'nls.messages.js').write_text('const nls = [];')
+            with patch.object(producer, '_code_tools', return_value=(Path('node'), ['pnpm'], {}, 'fixture')), \
+                    patch.object(producer, '_run_checked', side_effect=external):
+                producer._build_web(source)
+            self.assertEqual(commands[0], ['node', str(builder), 'bundle', '--nls',
+                                           '--target', 'server-web', '--out', 'out-vscode-reh-web'])
+            self.assertEqual(commands[1], ['pnpm', 'run', 'gulp', 'compile-extensions-build'])
+
+    def test_code_owner_compacts_only_after_real_worker_patches(self):
+        import sys
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root = Path(__file__).resolve().parents[3]
+        with patch.object(sys, 'path', [str(root / 'CinterForgeTerminal'), *sys.path]):
+            from host.codeoss import producer
+        scratch = root / 'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with generated_scratch(dir=scratch, prefix='CodeWorkerOrder-') as folder:
+            source, web = Path(folder) / 'Source', Path(folder) / 'Web'
+            (source / 'build').mkdir(parents=True)
+            out = web / 'out'
+            # Readable compiler-output fixture with both sides of the worker
+            # bridge. The actual producer's strict patch code is exercised.
+            workbench = web / producer._WORKBENCH_BUNDLES[0]
+            host = web / producer._WORKBENCH_BUNDLES[1]
+            iframe = out / 'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html'
+            for path in (workbench, host, iframe):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            workbench.write_text('export class WorkerFactory {\n  create(descriptor) {\n    const workerRunnerUrl = this.getWorkerUrl(descriptor);\n    const workerUrlWithNls = getWorkerBootstrapUrl(descriptor.label, workerRunnerUrl, this._getWorkerLoadingFailedErrorMessage(descriptor));\n    try {\n      const worker = createBlobWorker(workerUrlWithNls, { name: descriptor.label, type: "module" });\n      return whenESMWorkerReady(worker).finally(() => URL.revokeObjectURL(workerUrlWithNls));\n    } catch (error) {\n      URL.revokeObjectURL(workerUrlWithNls);\n      throw error;\n    }\n  }\n  async $readExtensionFile(uri) { return uri; }\n}\n')
+            host.write_text('export function createNested(bootstrap, options2) {\n    const blob = new Blob([bootstrap], { type: "application/javascript" });\n    const blobUrl = URL.createObjectURL(blob);\n    const channel = new MessageChannel();\n    const id2 = blobUrl;\n    const msg = {\n      type: "_newWorker",\n      id: id2,\n      port: channel.port2,\n      url: blobUrl,\n      options: options2\n    };\n    return msg;\n}\nexport function load(proxy, module2) { return proxy.$readExtensionFile(module2); }\n')
+            iframe.write_text("<meta content=\"script-src 'sha256-stale='\"><script>\n\t\t\tconst worker = new Worker(URL.createObjectURL(blob), { name, type: 'module' });\n</script>")
+            (out / 'nls.messages.js').write_text('globalThis._VSCODE_NLS_MESSAGES = [];')
+            # Exercise the actual renderer against a compact staged inventory.
+            html = workbench.with_suffix('.html')
+            html.write_text("<html><head><script>const baseUrl = new URL(document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings'), window.location.origin).toString();\n\t\tglobalThis._VSCODE_FILE_ROOT = baseUrl + '/out/';</script></head></html>")
+            extension = web / 'extensions/cinterforge-if'
+            extension.mkdir(parents=True)
+            languages = ['json', 'jsonc', 'javascript', 'python', 'html', 'inform7', 'inform6', 'zil', 'markdown', 'rivescript']
+            (extension / 'package.json').write_text(json.dumps({
+                'name': 'cinterforge-if', 'publisher': 'cinterforge',
+                'contributes': {'languages': [{'id': x} for x in languages],
+                                'grammars': [{'language': x} for x in languages],
+                                'themes': [{'uiTheme': 'vs'}, {'uiTheme': 'vs-dark'}]}}))
+            calls = []
+            def external(command, **kwargs):
+                # External esbuild execution is substituted here. Assert its
+                # actual inputs were already patched and CSP refreshed.
+                calls.append(command)
+                self.assertEqual(kwargs['cwd'], source / 'build')
+                self.assertEqual(command[-2:], [str(workbench), str(host)])
+                self.assertIn('minify: true', command[2])
+                self.assertIn("format: 'esm'", command[2])
+                text = workbench.read_text()
+                self.assertLess(text.index('globalThis.location?.protocol === "file:"'),
+                                text.index('const workerUrlWithNls = getWorkerBootstrapUrl'))
+                self.assertIn('bootstrap: fileProtocol ? bootstrap : void 0', host.read_text())
+                self.assertIn('cinterforgeFileExtensionHostWorker.js', iframe.read_text())
+                self.assertNotIn('sha256-stale=', iframe.read_text())
+                self.assertTrue(iframe.with_name('cinterforgeFileExtensionHostWorker.js').is_file())
+            with patch.object(producer, '_code_tools', return_value=(Path('node'), ['pnpm'], {}, 'fixture')), \
+                    patch.object(producer, '_run_checked', side_effect=external), \
+                    patch.object(producer, 'validate_codeoss_web') as validate:
+                producer._finalize_static_workbench(source, web)
+                validate.assert_called_once_with(web)
+                self.assertEqual(len(calls), 1)
+                # A lost/changed patch anchor must still stop compilation
+                # rather than permitting a minified but broken artifact.
+                workbench.write_text('export const incompatible = true;')
+                html.write_text("<html><head><script>const baseUrl = new URL(document.getElementById('vscode-workbench-web-base-url').getAttribute('data-settings'), window.location.origin).toString();\n\t\tglobalThis._VSCODE_FILE_ROOT = baseUrl + '/out/';</script></head></html>")
+                with self.assertRaisesRegex(RuntimeError, 'web-worker bootstrap changed upstream'):
+                    producer._finalize_static_workbench(source, web)
+                self.assertEqual(len(calls), 1)
+
+    def test_staging_inventory_reports_all_oversized_assets(self):
+        from cf.hosted import staging_publish as stage
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        builds = Path(__file__).resolve().parents[3] / 'Builds'
+        scratch = builds / 'Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with generated_scratch(dir=scratch, prefix='AssetSizes-') as folder:
+            site = Path(folder)
+            for name in ('index.html', 'Code/CinterForge.js', 'Code/Components/SettingsPanel.js',
+                         'HostedRuntime/initialize.json', 'HostedRuntime/public-initialize.json', 'terminal-games/index.html'):
+                file = site / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('CINTERFORGE_PRIVATE_STAGING = true; data-staging-public' if name == 'index.html' else name)
+            workbench = site / 'codeoss/out/vs/code/browser/workbench/workbench.js'
+            other = site / 'blockbench/dist/bundle.js'
+            for file in (workbench, other):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open('wb') as stream:
+                    stream.truncate(stage.MAX_ASSET_BYTES + 1)
+            with self.assertRaisesRegex(RuntimeError, r'2 staging asset\(s\) exceed') as error:
+                stage.site_inventory(site)
+            for file in (workbench, other):
+                self.assertIn('/' + file.relative_to(site).as_posix(), str(error.exception))
+                self.assertEqual(file.stat().st_size, stage.MAX_ASSET_BYTES + 1)
+            for file in (workbench, other):
+                file.write_bytes(b'valid compact bundle')
+            assets, _ = stage.site_inventory(site)
+            self.assertIn('/codeoss/out/vs/code/browser/workbench/workbench.js', assets)
+            self.assertIn('/blockbench/dist/bundle.js', assets)
+
+    def test_static_route_boundary(self):
+        from cf.hosted.cloudflare_account import staging_asset_route, STAGING_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+        def route(path,method='GET'): return staging_asset_route(method,STAGING_ORIGIN+path)
+        self.assertEqual(route('/?account=1'),('/index.html',True,None))
+        self.assertEqual(route('/Code/Components/SettingsPanel.js'),('/Code/Components/SettingsPanel.js',True,None))
+        self.assertEqual(route('/terminal-games/index.html'),('/terminal-games/index.html',False,None))
+        self.assertEqual(route('/Assets/Images/Stories/sample.jpg'),('/Assets/Images/Stories/sample.jpg',False,None))
+        self.assertEqual(route('/codeoss/out/workbench.html'),('/codeoss/out/workbench.html',False,'code'))
+        self.assertEqual(route('/api/initialize'),('/HostedRuntime/initialize.json',False,None))
+        self.assertEqual(route('/api/universe/initialize'),('/HostedRuntime/public-initialize.json',False,None))
+        self.assertEqual(route('/Code/Workspaces/Universe/Universe.html'),('/Code/Workspaces/Universe/Universe.html',False,None))
+        self.assertEqual(route('/Assets/3D/Card/Card.gltf'),('/Assets/3D/Card/Card.gltf',False,None))
+        self.assertEqual(route('/Code/Workspaces/Forge/Forge.html'),('/Code/Workspaces/Forge/Forge.html',False,None))
+        for path in ('/HostedRuntime/public-initialize.json','/api/universe/initialize?x=1'):
+            with self.assertRaises(RegistryError): route(path)
+        for path in ('/HostedRuntime/initialize.json','/hostedruntime/initialize.json','/bootstrap','/ready','/api/v1/auth/native/claim','/api/not-a-route','/Code/%2e%2e/private','/Code/%252e%252e/private','/Code/a%5cb.js','/Code//a.js','/Code/%00x.js','/private.p8','/Code/file.py','/api/initialize?x=1'):
+            with self.subTest(path=path), self.assertRaises(RegistryError): route(path)
+        with self.assertRaises(RegistryError): route('/index.html','POST')
+        for origin in ('http://staging.ucreg.io','https://staging.ucreg.io.evil.test','https://ucreg.io','https://test.workers.dev'):
+            with self.assertRaises(RegistryError): staging_asset_route('GET',origin+'/index.html')
+
+    def test_public_registry_target_only_fixed_archive_and_allowlisted_images(self):
+        from cf.hosted.public_registry import (public_registry_target, public_archive_length,
+            PUBLIC_REGISTRY_URL, PUBLIC_REGISTRY_LIMIT, public_image_valid)
+        from cf.hosted.cloudflare_account import STAGING_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+        from urllib.parse import urlencode
+        origin = STAGING_ORIGIN
+        self.assertEqual(public_registry_target('GET',origin+'/api/universe/public-registry',origin),(PUBLIC_REGISTRY_URL,False))
+        self.assertEqual(public_registry_target('HEAD',origin+'/api/universe/public-registry',origin),(PUBLIC_REGISTRY_URL,False))
+        url='https://cards.scryfall.io/normal/example.jpg'
+        self.assertEqual(public_registry_target('GET',origin+'/api/universe/public-image?'+urlencode({'url':url}),origin),(url,True))
+        for bad in ('https://evil.example/a.jpg','http://cards.scryfall.io/a.jpg','https://ucreg.io/private.jpg','https://cards.scryfall.io:443/a.jpg'):
+            with self.assertRaises(RegistryError): public_registry_target('GET',origin+'/api/universe/public-image?'+urlencode({'url':bad}),origin)
+        for path in ('/api/universe/public-registry?url=evil','/api/universe/public-image?url=x&url=y'):
+            with self.assertRaises(RegistryError): public_registry_target('GET',origin+path,origin)
+        for value in ('', '0', str(PUBLIC_REGISTRY_LIMIT+1), 'abc'):
+            with self.assertRaises(RegistryError): public_archive_length(value)
+        self.assertEqual(public_archive_length(str(PUBLIC_REGISTRY_LIMIT)),PUBLIC_REGISTRY_LIMIT)
+        self.assertTrue(public_image_valid('image/png',b'\x89PNG\r\n\x1a\n'))
+        self.assertFalse(public_image_valid('image/png',b'<html>'))
+
+    def test_staging_range_contract(self):
+        from cf.hosted.cloudflare_account import staging_byte_range as parse
+        for value,expected in [('bytes=0-0',(0,0)),('bytes=3-',(3,9)),('bytes=-4',(6,9)),('bytes=-100',(0,9)),('bytes=7-99',(7,9)),('bytes=10-',None),('bytes=8-7',None),('bytes=0-1,3-4',None),('bytes=-0',None),('bytes=-',None)]:
+            self.assertEqual(parse(value,10),expected,value)
+        self.assertIsNone(parse('bytes=0-0',0))
+
+    def test_worker_metadata_has_only_staging_bindings(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.cloudflare_target import fixture_files
+        files=fixture_files()
+        metadata=stage.metadata(files,'synthetic-completion','admin@example.test','synthetic password',{'CINTER_AUTH_APPLE_CLIENT_ID':'test'},fresh=True)
+        self.assertEqual(metadata['main_module'],'main.py')
+        self.assertEqual(metadata['migrations'],{'new_tag':stage.MIGRATION,'new_sqlite_classes':['AccountObject']})
+        self.assertEqual({b['name'] for b in metadata['bindings']},{'APPLICATION_MODE','ACCOUNTS','ASSETS','STAGING_ADMIN_EMAIL','STAGING_ADMIN_PASSWORD','FEDERATION_SETTINGS'})
+        self.assertTrue(metadata['assets']['config']['run_worker_first'])
+        self.assertFalse(metadata['observability']['enabled'])
+        self.assertNotIn('migrations',stage.metadata(files,'synthetic','a','b',{},fresh=False))
+        entry,parts=stage.module_parts(files)
+        self.assertEqual(entry,'main.py')
+        self.assertEqual(parts[0][2],files['src/main.py'])
+        self.assertTrue(all(name.endswith('.py') and mime=='text/x-python' for name,mime,_ in parts))
+
+    def test_publish_configuration_diagnostics_are_actionable_and_private(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.federation import developer_credentials, APPLE_KEY, APPLE_KEY_PATH, APPLE_TEAM, APPLE_KEY_ID
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        scratch=Path(__file__).resolve().parents[3]/'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True,exist_ok=True)
+        with generated_scratch(dir=scratch,prefix='PrivateConfig-') as folder:
+            root=Path(folder)
+            config=root/'config.json'
+            password='synthetic-password-never-print'
+            valid={stage.EMAIL:'admin@example.test',stage.PASSWORD:password}
+            def write(env, enabled=True):
+                config.write_text(json.dumps({'providers':{'ucreg_auth':{'enabled':enabled,'env':env}}}))
+            def rejected(expected):
+                with self.assertRaisesRegex(RuntimeError,expected) as error:
+                    stage.private_settings()
+                message=str(error.exception)
+                for value in (password,'secret-marker','admin@example.test',str(root)):
+                    self.assertNotIn(value,message)
+            with patch.dict(os.environ,{'CINTERFORGE_CONFIG_JSON':str(config)},clear=True), patch('cf.hosted.federation.Path.home',return_value=root):
+                rejected('Developer configuration not found.*CINTERFORGE_CONFIG_JSON')
+                config.write_text('{"secret-marker":')
+                rejected('cannot read valid JSON')
+                config.write_text('{}')
+                rejected('missing providers.ucreg_auth')
+                write(valid,False)
+                rejected('providers.ucreg_auth.enabled is false')
+                write({stage.PASSWORD:password})
+                rejected(stage.EMAIL)
+                write({**valid,stage.PASSWORD:'short'})
+                rejected(stage.PASSWORD+'.*12')
+                write({**valid,'CINTER_AUTH_MICROSOFT_CLIENT_ID':'secret-marker'})
+                rejected('CINTER_AUTH_MICROSOFT_CLIENT_SECRET')
+                write({**valid,'CINTER_AUTH_GOOGLE_CLIENT_SECRET':'secret-marker'})
+                rejected('CINTER_AUTH_GOOGLE_CLIENT_ID')
+                write({**valid,'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'secret-marker'})
+                rejected('CINTER_AUTH_CLOUDFLARE_CLIENT_ID')
+                write({**valid,'CINTER_AUTH_DISCORD_CLIENT_ID':123})
+                rejected('CINTER_AUTH_DISCORD_CLIENT_ID')
+                write({**valid,APPLE_KEY_PATH:'secret-marker.p8'})
+                rejected(APPLE_KEY_PATH)
+                apple={'CINTER_AUTH_APPLE_CLIENT_ID':'io.example.fixture',APPLE_TEAM:'TESTTEAM12',APPLE_KEY_ID:'TESTKEY123'}
+                write({**valid,**apple,APPLE_KEY:'secret-marker'})
+                rejected(APPLE_KEY)
+                write({**valid,**apple,APPLE_TEAM:'secret-marker',APPLE_KEY:'invalid'})
+                rejected(APPLE_TEAM)
+                key=ec.generate_private_key(ec.SECP256R1())
+                pem=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())
+                (root/'AuthKey.p8').write_bytes(pem)
+                write({**valid,**apple,APPLE_KEY_PATH:'AuthKey.p8',APPLE_KEY:pem.decode()})
+                rejected(APPLE_KEY_PATH)
+                write({**valid,**apple,APPLE_KEY_PATH:'AuthKey.p8','CINTER_AUTH_APPLE_CLIENT_SECRET':'secret-marker'})
+                rejected('CINTER_AUTH_APPLE_CLIENT_SECRET')
+                # Absent optional providers remain valid; a shared Discord public
+                # client needs no secret. Staging admin credentials never enter
+                # the federation binding.
+                write({**valid,**apple,APPLE_KEY_PATH:'AuthKey.p8',
+                       'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678',
+                       'CINTER_AUTH_CLOUDFLARE_CLIENT_ID':'a'*32,
+                       'UNRELATED':'secret-marker'})
+                email,actual,settings=stage.private_settings()
+                self.assertEqual((email,actual),(valid[stage.EMAIL],password))
+                self.assertEqual(settings[APPLE_KEY],pem.decode())
+                self.assertNotIn(APPLE_KEY_PATH,settings)
+                self.assertNotIn(stage.PASSWORD,settings)
+                self.assertNotIn('UNRELATED',settings)
+                # Invalid settings stop the actual Publish entry point before any
+                # Cloudflare credential lookup, upload, or domain mutation.
+                write({**valid,'CINTER_AUTH_MICROSOFT_CLIENT_ID':'secret-marker'})
+                target=stage.StagingTarget(root/'Builds')
+                current={'assets':{},'sha256':{}}
+                target.tested.parent.mkdir(parents=True,exist_ok=True)
+                target.tested.write_bytes(stage.canonical({'schema':'cinterforge.staging.workerd-test.v1',
+                    'stage_sha256':stage.digest(stage.canonical(current))}))
+                with patch.object(target,'accepted_stage',return_value=(current,{})), patch.object(stage.cloud,'credentials') as credentials, patch.object(stage.cloud,'cf_request') as request:
+                    with self.assertRaisesRegex(RuntimeError,'CINTER_AUTH_MICROSOFT_CLIENT_SECRET'):
+                        target.publish('internal')
+                    credentials.assert_not_called()
+                    request.assert_not_called()
+                config.write_text('{invalid json')
+                with self.assertLogs('cf.hosted.federation',level='WARNING'):
+                    self.assertEqual(developer_credentials(),{})
+
+    def test_publish_requires_current_actual_runtime_receipt(self):
+        from cf.hosted import staging_publish as stage
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        builds=Path(__file__).resolve().parents[3]/'Builds'
+        scratch=builds/'Intermediates/UCRegTests';scratch.mkdir(parents=True,exist_ok=True)
+        with generated_scratch(dir=scratch,prefix='PublishGate-') as folder:
+            target=stage.StagingTarget(Path(folder))
+            with patch.object(target,'accepted_stage',return_value=({'assets':{},'sha256':{}},{})), patch.object(stage.cloud,'credentials') as credentials:
+                with self.assertRaisesRegex(RuntimeError,'actual workerd Test receipt'): target.publish('internal')
+                credentials.assert_not_called()
+
+    def test_asset_inventory_rejects_unreviewed_private_files(self):
+        from cf.hosted import staging_publish as stage
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        builds=Path(__file__).resolve().parents[3]/'Builds'
+        scratch=builds/'Intermediates/UCRegTests';scratch.mkdir(parents=True,exist_ok=True)
+        with generated_scratch(dir=scratch,prefix='AssetInventory-') as folder:
+            site=Path(folder)
+            for name in ('index.html','Code/CinterForge.js','Code/Components/SettingsPanel.js','HostedRuntime/initialize.json','HostedRuntime/public-initialize.json','terminal-games/index.html'):
+                f=site/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('CINTERFORGE_PRIVATE_STAGING = true; data-staging-public' if name=='index.html' else name)
+            assets,hashes=stage.site_inventory(site)
+            self.assertEqual(len(assets),6)
+            self.assertEqual(hashes['/index.html'],hashlib.sha256((site/'index.html').read_bytes()).hexdigest())
+            (site/'AuthKey.p8').write_text('synthetic private key')
+            with self.assertRaisesRegex(RuntimeError,'Forbidden staging asset'): stage.site_inventory(site)
+            (site/'AuthKey.p8').unlink()
+            (site/'PrivateLink').symlink_to(site/'index.html')
+            with self.assertRaisesRegex(RuntimeError,'symlink'): stage.site_inventory(site)
+
+    def test_private_browser_assembly_excludes_nested_development_assets(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.cloudflare_account import staging_asset_route, STAGING_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root = Path(__file__).resolve().parents[3]
+        scratch = root / 'Builds/Intermediates/UCRegTests'
+        scratch.mkdir(parents=True, exist_ok=True)
+        browser = runpy.run_path(str(root / 'CinterForgeWebApp/runtime/stage_browser.py'))
+        code, voxel = browser['code'], browser['voxel']
+        with generated_scratch(dir=scratch, prefix='BrowserAssets-') as folder:
+            builds, site = Path(folder) / 'Builds', Path(folder) / 'Site'
+            def write(base, name, value=None):
+                path = base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name if value is None else value)
+            for name in ('Code/CinterForge.js','Code/Components/SettingsPanel.js',
+                         'HostedRuntime/initialize.json','HostedRuntime/public-initialize.json','terminal-games/index.html'):
+                write(site, name)
+            write(site, 'index.html', 'CINTERFORGE_PRIVATE_STAGING = true; data-staging-public')
+            code_root = builds / 'InteractiveFiction/CodeOSS/Web'
+            voxel_root = builds / 'InteractiveFiction/Blockbench/Web'
+            workbench = 'out/vs/code/browser/workbench/workbench'
+            retained = (workbench+'.html', workbench+'.css', workbench+'.js', 'out/nls.messages.js',
+                        'extensions/css-language-features/server/dist/server.js')
+            excluded = ('extensions/css-language-features/server/.vscode/launch.json',
+                        'extensions/__pycache__/cache.bin', 'extensions/__MACOSX/debris.json',
+                        'extensions/hidden/.config', 'extensions/source.js.map',
+                        'extensions/private.P8', 'extensions/_redirects', 'extensions/_headers')
+            for name in (*retained, *excluded):
+                write(code_root, name)
+            for name in ('index.html','dist/bundle.js','dist/.debug/options.json','dist/cache.zip'):
+                write(voxel_root, name)
+            code.build(builds, site, site, None)
+            voxel.build(builds, site, site, None)
+            with self.assertRaisesRegex(RuntimeError, 'Forbidden staging asset'):
+                stage.site_inventory(site)
+            browser['prepare_private_assets'](site)
+            assets, hashes = stage.site_inventory(site)
+            for name in retained:
+                key = '/codeoss/'+name
+                self.assertIn(key, assets)
+                self.assertEqual(hashes[key], hashlib.sha256((code_root/name).read_bytes()).hexdigest())
+            self.assertIn('/blockbench/dist/bundle.js', assets)
+            for name in excluded:
+                self.assertTrue((code_root/name).is_file(), name)
+                self.assertFalse((site/'codeoss'/name).exists(), name)
+                with self.assertRaises(RegistryError):
+                    staging_asset_route('GET', STAGING_ORIGIN+'/codeoss/'+name)
+            self.assertFalse((site/'codeoss/extensions/css-language-features/server/.vscode').exists())
+            self.assertFalse((site/'blockbench/dist/.debug').exists())
+            self.assertTrue((voxel_root/'dist/.debug/options.json').is_file())
+            # The owner output can be reused on a first build or repeat build.
+            browser['prepare_private_assets'](site)
+            self.assertEqual(stage.site_inventory(site), (assets, hashes))
+            # Never conceal a link by pruning its parent directory.
+            hidden = site / '.unsafe'
+            hidden.mkdir()
+            (hidden/'link').symlink_to(code_root/workbench, target_is_directory=False)
+            with self.assertRaisesRegex(RuntimeError, 'symlinks'):
+                browser['prepare_private_assets'](site)
+
+    def test_conflicting_domain_preflight_does_not_mutate(self):
+        from cf.hosted import staging_publish as stage
+        with patch.object(stage.cloud,'resolve_zone',return_value=('zone','account')),patch.object(stage.cloud,'cf_request',side_effect=[[],[{'hostname':stage.HOST,'service':'different-worker','zone_id':'zone'}]]) as api:
+            with self.assertRaisesRegex(RuntimeError,'another Worker'): stage.cloud_preflight('token','','')
+            self.assertTrue(all(call.args[1]=='GET' for call in api.call_args_list))
+
+    def test_live_boundary_propagation_and_fail_closed_diagnostics(self):
+        from cf.hosted import staging_publish as stage
+        from urllib.error import URLError
+        import socket
+        body=b'fixture staging shell'
+        hashes={'/index.html':stage.digest(body), '/HostedRuntime/public-initialize.json':stage.digest(b'public boot'), '/android-chrome-512x512.png':stage.digest(b'preview')}
+        headers={'Cache-Control':'private, no-store, no-transform'}
+        responses=[(200,headers,body),(200,headers,b'providers'),(401,headers,b''),
+                   (401,headers,b''),(404,headers,b''),(404,headers,b''),(401,headers,b''),(200,headers,b'preview'),
+                   (401,headers,b''),(401,headers,b''),(401,headers,b'')]
+        with patch.object(stage.cloud,'request',side_effect=[URLError(socket.gaierror('private DNS diagnostic')),*responses]) as api, patch.object(stage.time,'sleep') as sleep:
+            stage.verify_live({},hashes)
+            self.assertEqual(api.call_count,len(responses)+1)
+            self.assertEqual(api.call_args_list[1].kwargs['max_bytes'],stage.MAX_ASSET_BYTES)
+            self.assertEqual(api.call_args_list[1].kwargs['headers']['Accept-Encoding'],'identity')
+            sleep.assert_called_once_with(3)
+        with patch.object(stage.cloud,'request',side_effect=[*responses[:2],(200,headers,b'private account')]) as api, patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'GET /api/v1/accounts/me: HTTP 200; expected 401'):
+                stage.verify_live({},hashes)
+            self.assertEqual(api.call_count,3)
+            sleep.assert_not_called()
+        with patch.object(stage.cloud,'request',return_value=(200,{},body)), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'GET /: HTTP 200; missing Cache-Control no-store'):
+                stage.verify_live({},hashes)
+            sleep.assert_not_called()
+        with patch.object(stage.cloud,'request',return_value=(200,headers,b'wrong body')):
+            with self.assertRaisesRegex(RuntimeError,'live shell hash differs.*expected 21 bytes, received 10 bytes'):
+                stage.verify_live({'/index.html':{'size':len(body)}},hashes)
+        # The observed edge header omission must not mask the actual hash.
+        # Accept only when all exact bytes and anonymous boundary checks pass.
+        from contextlib import redirect_stdout
+        from io import StringIO
+        edge_headers={'Cache-Control':'private, no-store'}
+        output=StringIO()
+        with patch.object(stage.cloud,'request',side_effect=[(200,edge_headers,body),*responses[1:]]) as api, redirect_stdout(output):
+            stage.verify_live({},hashes)
+            self.assertEqual(api.call_count,len(responses))
+        self.assertIn('WARN: edge response omitted Cache-Control no-transform',output.getvalue())
+        with patch.object(stage.cloud,'request',return_value=(200,edge_headers,b'wrong body')):
+            with self.assertRaisesRegex(RuntimeError,'live shell hash differs.*no-transform missing at edge'):
+                stage.verify_live({},hashes)
+        with patch.object(stage.cloud,'request',side_effect=[(200,edge_headers,body),responses[1],(200,edge_headers,b'private account')]):
+            with self.assertRaisesRegex(RuntimeError,'GET /api/v1/accounts/me: HTTP 200; expected 401'):
+                stage.verify_live({},hashes)
+        with patch.object(stage.cloud,'request',return_value=(200,{**headers,'Content-Encoding':'gzip'},body)):
+            with self.assertRaisesRegex(RuntimeError,'unexpected content encoding'):
+                stage.verify_live({},hashes)
+        with patch.object(stage.cloud,'request',return_value=(503,{},b'private upstream')), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'GET /: HTTP 503; expected 200') as exc:
+                stage.verify_live({},hashes)
+            self.assertNotIn('private upstream',str(exc.exception))
+            self.assertEqual(sleep.call_count,5)
+
+    def test_dns_activation_pending_is_not_an_http_boundary_failure(self):
+        from cf.hosted import staging_publish as stage
+        from urllib.error import URLError
+        import socket
+        dns_error=URLError(socket.gaierror('private resolver diagnostic'))
+        headers={'Cache-Control':'private, no-store, no-transform'}
+        body=b'shell'
+        hashes={'/index.html':stage.digest(body)}
+        with patch.object(stage.cloud,'request',side_effect=dns_error) as api, patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(stage.DNSActivationPending,'DNS resolution failed') as exc:
+                stage.verify_live({},hashes)
+            self.assertNotIn('private resolver diagnostic',str(exc.exception))
+            self.assertEqual(api.call_count,len(stage.DNS_ACTIVATION_DELAYS)+1)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list],list(stage.DNS_ACTIVATION_DELAYS))
+            self.assertEqual(sum(stage.DNS_ACTIVATION_DELAYS),300)
+        # Once any HTTP response is received, later DNS errors cannot mask
+        # a potentially failed boundary. Ordinary rollback remains required.
+        for first in ((503,{},b''),(200,headers,body)):
+            with patch.object(stage.cloud,'request',side_effect=[first]+[dns_error]*12), patch.object(stage.time,'sleep'):
+                with self.assertRaisesRegex(RuntimeError,'DNS resolution failed') as exc:
+                    stage.verify_live({},hashes)
+                self.assertNotIsInstance(exc.exception,stage.DNSActivationPending)
+
+    def test_live_shell_only_proven_trailing_lf_is_accepted(self):
+        from cf.hosted import staging_publish as stage
+        from io import StringIO
+        from contextlib import redirect_stdout
+        shell=b'<html><body>fixture</body></html>\n'
+        headers={'Cache-Control':'private, no-store, no-transform'}
+        hashes={'/index.html':stage.digest(shell), '/HostedRuntime/public-initialize.json':stage.digest(b'boot'), '/android-chrome-512x512.png':stage.digest(b'png')}
+        tail=[(200,headers,b'providers'),(401,headers,b''),(401,headers,b''),(404,headers,b''),(404,headers,b''),(401,headers,b''),(200,headers,b'png'),(401,headers,b''),(401,headers,b''),(401,headers,b'')]
+        output=StringIO()
+        with patch.object(stage.cloud,'request',side_effect=[(200,headers,shell+b'\n'),*tail]), redirect_stdout(output):
+            stage.verify_live({'/index.html':{'size':len(shell)}},hashes)
+        self.assertIn('edge appended one LF',output.getvalue())
+        for bad in (shell+b'X',shell+b'\n\n',shell.replace(b'fixture',b'changed')+b'\n',shell[:-1]+b' '):
+            with patch.object(stage.cloud,'request',return_value=(200,headers,bad)):
+                with self.assertRaisesRegex(RuntimeError,'live shell hash differs'): stage.verify_live({},hashes)
+        with patch.object(stage.cloud,'request',side_effect=[(200,headers,shell+b'\n'),*tail[:1],(200,headers,b'private')]):
+            with self.assertRaisesRegex(RuntimeError,'accounts/me: HTTP 200'): stage.verify_live({},hashes)
+
+    def test_publish_version_rollback_never_deletes_dns_or_data(self):
+        from cf.hosted import staging_publish as stage
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        from contextlib import ExitStack
+        builds=Path(__file__).resolve().parents[3]/'Builds'
+        scratch=builds/'Intermediates/UCRegTests';scratch.mkdir(parents=True,exist_ok=True)
+        current={'assets':{},'sha256':{}}
+        old=[{'version_id':'11111111-1111-4111-8111-111111111111','percentage':100}]
+        candidate=[{'version_id':'22222222-2222-4222-8222-222222222222','percentage':100}]
+        verified=[{'version_id':'33333333-3333-4333-8333-333333333333','percentage':100}]
+        other=[{'version_id':'44444444-4444-4444-8444-444444444444','percentage':100}]
+        owned={'id':'domain_opaque','hostname':stage.HOST,'service':stage.SCRIPT,'zone_id':'zone'}
+        # Use a stateful provider double: rollback must actually change active
+        # versions, and no path may issue a destructive DNS/data API call.
+        for name,attached,fresh,has_receipt,failure in (
+            ('success',True,False,False,None),
+            ('recreate',False,False,False,None),
+            ('verified',True,False,True,'hash'),
+            ('first-upgrade',False,False,False,'hash'),
+            ('security',True,False,True,'security'),
+            ('rollback-failed',True,False,True,'rollback'),
+            ('rollback-unconfirmed',True,False,True,'unconfirmed'),
+            ('dns-new',False,False,False,'dns'),
+            ('dns-existing',True,False,True,'dns'),
+            ('fresh-failed',False,True,False,'hash'),
+            ('concurrent',True,False,True,'concurrent')):
+            with self.subTest(name=name), generated_scratch(dir=scratch,prefix='VersionRollback-') as folder:
+                target=stage.StagingTarget(Path(folder))
+                target.tested.parent.mkdir(parents=True,exist_ok=True)
+                target.tested.write_bytes(stage.canonical({'schema':'cinterforge.staging.workerd-test.v1','stage_sha256':stage.digest(stage.canonical(current))}))
+                if has_receipt:
+                    target.published.write_bytes(stage.canonical({'schema':'cinterforge.staging.published.v1','account':'account','zone':'zone','script':stage.SCRIPT,'versions':verified,'stage_sha256':'fixture'}))
+                before=target.published.read_bytes() if has_receipt else None
+                active=None if fresh else old
+                domain=owned if attached else None
+                def api(token,method,path,payload=None,**kwargs):
+                    nonlocal active,domain
+                    if method=='GET' and path.endswith('/deployments'):
+                        return {'deployments':[{'strategy':'percentage','versions':active}]} if active else {'deployments':[]}
+                    if method=='PUT' and path.endswith('/'+stage.SCRIPT):
+                        active=candidate; return None
+                    if method=='POST' and path.endswith('/subdomain'):
+                        self.assertEqual(payload,{'enabled':False,'previews_enabled':False});return None
+                    if method=='PUT' and path.endswith('/workers/domains'):
+                        self.assertIsNone(domain);domain=owned;return owned
+                    if method=='GET' and '/workers/domains?' in path:
+                        return [domain] if domain else []
+                    if method=='POST' and path.endswith('/deployments'):
+                        expected=verified if has_receipt else old
+                        self.assertEqual(payload,{'strategy':'percentage','versions':expected})
+                        if failure=='rollback': raise RuntimeError('Cloudflare rollback HTTP 403')
+                        if failure!='unconfirmed': active=expected
+                        return {'strategy':'percentage','versions':expected}
+                    self.fail(f'Unexpected API operation: {method} {path}')
+                def live(*args):
+                    nonlocal active
+                    if failure=='dns': raise stage.DNSActivationPending('DNS resolution failed')
+                    if failure=='concurrent': active=other; return
+                    if failure=='security': raise RuntimeError('GET /api/v1/accounts/me: HTTP 200; expected 401')
+                    if failure: raise RuntimeError('live shell hash differs')
+                with ExitStack() as stack:
+                    for obj,attr,value in ((target,'accepted_stage',(current,{})),(stage,'private_settings',('admin@example.test','fixture password',{})),(stage.cloud,'credentials',('token','zone','account')),(stage,'cloud_preflight',('zone','account',fresh,attached)),(stage,'upload_assets','completion'),(stage,'metadata',{}),(stage,'module_parts',('main.py',[]))):
+                        stack.enter_context(patch.object(obj,attr,return_value=value))
+                    calls=stack.enter_context(patch.object(stage.cloud,'cf_request',side_effect=api))
+                    stack.enter_context(patch.object(stage,'verify_live',side_effect=live))
+                    if failure:
+                        with self.assertRaises(RuntimeError) as error: target.publish('internal')
+                        message=str(error.exception)
+                        if failure=='dns': self.assertIn('owned staging custom domain retained',message)
+                        elif failure in ('rollback','unconfirmed','concurrent') or fresh:
+                            self.assertIn('Worker version rollback failed',message)
+                            self.assertIn('DNS and data were not deleted',message)
+                        else:
+                            self.assertIn('restored and confirmed active',message)
+                            self.assertIn('DNS and data retained',message)
+                            self.assertEqual(active,verified if has_receipt else old)
+                            if not has_receipt: self.assertIn('not independently verified',message)
+                        self.assertEqual(target.published.read_bytes() if target.published.exists() else None,before)
+                    else:
+                        target.publish('internal')
+                        self.assertEqual(json.loads(target.published.read_bytes())['versions'],candidate)
+                        target.invalidate()
+                        self.assertTrue(target.published.exists())
+                    self.assertEqual(domain,owned)
+                    self.assertFalse(any(call.args[1]=='DELETE' for call in calls.call_args_list))
+                    self.assertEqual(sum(call.args[1]=='PUT' and call.args[2].endswith('/workers/domains') for call in calls.call_args_list),0 if attached else 1)
+                    if failure=='concurrent': self.assertEqual(active,other)
+
+    def test_deployment_api_contract_rejects_invalid_allocations(self):
+        from cf.hosted import staging_publish as stage
+        old=[{'version_id':'11111111-1111-4111-8111-111111111111','percentage':100}]
+        good={'strategy':'percentage','versions':old}
+        for invalid in (None,{}, {'strategy':'wrong','versions':old}, {'strategy':'percentage','versions':[]},
+                        {'strategy':'percentage','versions':[{'version_id':'bad','percentage':100}]},
+                        {'strategy':'percentage','versions':[{'version_id':old[0]['version_id'],'percentage':99}]},
+                        {'strategy':'percentage','versions':[{'version_id':old[0]['version_id'],'percentage':True}]},
+                        {'strategy':'percentage','versions':[{'version_id':old[0]['version_id'],'percentage':50}]*2}):
+            with self.assertRaises(RuntimeError):stage.deployment_versions(invalid)
+        with patch.object(stage.cloud,'request',return_value=(200,{},json.dumps({'success':True,'result':{'deployments':[good]}}).encode())) as api:
+            self.assertEqual(stage.active_deployment('token','/accounts/account/workers/scripts/'+stage.SCRIPT),old)
+            self.assertEqual(api.call_args.kwargs['method'],'GET')
+        with patch.object(stage.cloud,'request',return_value=(204,{},b'')):
+            self.assertIsNone(stage.cloud.cf_request('token','DELETE','/accounts/account/workers/domains/domain_id'))
+        with patch.object(stage.cloud,'request',return_value=(403,{},b'{}')):
+            with self.assertRaisesRegex(RuntimeError,r'workers/scripts/\{worker\}/deployments failed \(HTTP 403\)'):
+                stage.active_deployment('token','/accounts/account/workers/scripts/'+stage.SCRIPT)
+
+    def test_staging_invitation_link_actual_settings(self):
+        import shutil
+        executable=shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable: self.skipTest('Chromium unavailable')
+        try: from playwright.sync_api import sync_playwright
+        except ImportError: self.skipTest('Playwright unavailable')
+        from cf.hosted.cloudflare_account import staging_asset_route, STAGING_ORIGIN
+        web=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        settings=(web/'layouts/partials/overlays/settings_panel.html').read_text()
+        meta=(web/'layouts/partials/head/meta.html').read_text()
+        self.assertIn('property="og:title" content="You\'re invited to CinterForge"',meta)
+        self.assertIn('property="og:image" content="{{ "android-chrome-512x512.png" | absURL }}"',meta)
+        image='/android-chrome-512x512.png'
+        self.assertEqual(staging_asset_route('GET',STAGING_ORIGIN+image),(image,True,None))
+        self.assertTrue((web/'static'/image.lstrip('/')).is_file())
+        code='a'*64
+        markup='<html><head><meta property="og:url" content="'+STAGING_ORIGIN+'/"></head><body>'+settings+'</body></html>'
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(executable_path=executable,args=['--no-sandbox'],timeout=10000)
+            try:
+                context=browser.new_context()
+                page=context.new_page();page.set_default_timeout(5000)
+                page.set_content(markup)
+                page.add_script_tag(path=web/'static/Code/Components/SettingsPanel.js')
+                page.evaluate('''(code)=>{
+                    window.CINTERFORGE_PRIVATE_STAGING=true;
+                    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.testClipboard=value;}}});
+                    const panel=document.querySelector('#SettingsPanel'),root=panel.querySelector('[data-account-settings]');
+                    panel.hidden=root.hidden=root.querySelector('[data-ucreg-users]').hidden=false;
+                    const account={role:'admin',csrf_token:'test-csrf'};
+                    const accounts={state:{status:'authenticated',account},request:async(path,body,csrf)=>{
+                        if(path!=='/api/v1/admin/users'||csrf!=='test-csrf') throw new Error('Unexpected API request');
+                        if(body.action==='staging_invite'||body.action==='staging_invite_copy') return {code,expires:Math.floor(Date.now()/1000)+86400};
+                        return {staging:true,data:[],invitations:[{label:'Tester',reference:'b'.repeat(64),copyable:1,expires:Math.floor(Date.now()/1000)+86400}]};
+                    }};
+                    window.testSettings=new AccountSettings({Accounts:accounts},root,panel);
+                    testSettings.ucRegSession=account;testSettings.section='account-users';
+                    return testSettings.RefreshUCRegUsers(root);
+                }''',code)
+                self.assertFalse(page.locator('[data-ucreg-invite-copy]').is_visible())
+                page.locator('[data-ucreg-invite-label]').fill('Tester')
+                page.locator('[data-ucreg-invite-create]').click()
+                page.locator('[data-ucreg-invite-copy]').wait_for(state='visible')
+                link=STAGING_ORIGIN+'/#invite='+code
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').input_value(),link)
+                page.locator('[data-ucreg-invite-copy]').click()
+                page.wait_for_function("document.querySelector('[data-ucreg-user-status]').textContent==='Invitation link copied.'")
+                self.assertEqual(page.evaluate('window.testClipboard'),link)
+                page.evaluate("()=>{navigator.clipboard.writeText=async()=>{throw new Error('Clipboard denied');};}")
+                page.locator('[data-ucreg-invite-copy]').click()
+                page.wait_for_function("document.querySelector('[data-ucreg-user-status]').textContent.startsWith('Clipboard unavailable')")
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').evaluate('(e)=>e.value.substring(e.selectionStart,e.selectionEnd)'),link)
+                page.locator('[data-ucreg-invite-list] button').filter(has_text='Copy Link').click()
+                page.wait_for_function("document.querySelector('[data-ucreg-user-status]').textContent.startsWith('Invitation link ready')")
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').input_value(),link)
+                page.evaluate("""()=>{
+                    window.ClipboardItem=class {constructor(items){this.items=items;}};
+                    const request=testSettings.gCinter.Accounts.request;
+                    testSettings.gCinter.Accounts.request=async(...args)=>{
+                        if(args[1]?.action==='staging_invite_copy'){
+                            window.copyResponseReady=false;
+                            await new Promise(resolve=>setTimeout(resolve,80));
+                            window.copyResponseReady=true;
+                        }
+                        return request(...args);
+                    };
+                    navigator.clipboard.write=async items=>{
+                        if(window.copyResponseReady)throw new Error('Clipboard activation lost');
+                        window.testClipboard=await (await items[0].items['text/plain']).text();
+                    };
+                }""")
+                page.locator('[data-ucreg-invite-list] button').filter(has_text='Copy Link').click()
+                page.wait_for_function("document.querySelector('[data-ucreg-user-status]').textContent==='Invitation link copied.'")
+                self.assertEqual(page.evaluate('window.testClipboard'),link)
+                page.locator('[data-ucreg-invite-list] button').filter(has_text='Revoke invitation').click()
+                page.locator('[data-ucreg-invite-copy]').wait_for(state='hidden')
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').input_value(),'')
+                receiver=context.new_page();receiver.set_default_timeout(5000)
+                requests=[]
+                receiver.on('request',lambda request:requests.append(request.url))
+                receiver.set_content(markup)
+                receiver.evaluate('(hash)=>{window.location.hash=hash;}', 'invite='+code)
+                receiver.add_script_tag(path=web/'static/Code/Components/SettingsPanel.js')
+                receiver.evaluate('''()=>{
+                    window.CINTERFORGE_PRIVATE_STAGING=true;
+                    const panel=document.querySelector('#SettingsPanel'),root=panel.querySelector('[data-account-settings]');
+                    panel.hidden=root.hidden=false;
+                    const accounts={state:{status:'anonymous'},request:async(path,body)=>{
+                        if(path==='/api/v1/auth/providers') return {providers:['steam'],staging:true};
+                        if(path==='/api/v1/auth/start'){window.testEnrollment=body;throw new Error('Fixture provider unavailable');}
+                        throw new Error('Unexpected API request');
+                    }};
+                    window.testSettings=new AccountSettings({Accounts:accounts},root,panel);
+                    return testSettings.RenderUCRegProviders(root,accounts.state);
+                }''')
+                self.assertEqual(receiver.url,'about:blank')
+                invitation=receiver.locator('[data-ucreg-staging-invitation] input')
+                self.assertEqual(invitation.input_value(),code)
+                receiver.evaluate('testSettings.RenderUCRegProviders(testSettings.root,testSettings.gCinter.Accounts.state)')
+                self.assertEqual(invitation.input_value(),code)
+                receiver.locator('[data-ucreg-provider="steam"]').click()
+                receiver.wait_for_function('Boolean(window.testEnrollment)')
+                self.assertEqual(receiver.evaluate('window.testEnrollment'),{'provider':'steam','mode':'login','invitation':code})
+                self.assertTrue(all(code not in request for request in requests))
+                self.assertEqual(invitation.input_value(),code)
+            finally: browser.close()
+
+    def test_staging_delete_user_actual_settings(self):
+        import shutil
+        executable=shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable: self.skipTest('Chromium unavailable')
+        try: from playwright.sync_api import sync_playwright
+        except ImportError: self.skipTest('Playwright unavailable')
+        web=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        settings=(web/'layouts/partials/overlays/settings_panel.html').read_text()
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(executable_path=executable,args=['--no-sandbox'],timeout=10000)
+            try:
+                page=browser.new_page();page.set_default_timeout(5000)
+                page.set_content('<body>'+settings+'</body>')
+                page.add_script_tag(path=web/'static/Code/Components/SettingsPanel.js')
+                page.evaluate('''()=>{
+                    const panel=document.querySelector('#SettingsPanel'),root=panel.querySelector('[data-account-settings]');
+                    panel.hidden=root.hidden=root.querySelector('[data-ucreg-users]').hidden=false;
+                    const account={id:1,role:'admin',csrf_token:'test-csrf'};
+                    let users=[{id:1,cinterforge_id:'ADMIN1',email:'owner@example.test',role:'admin',is_active:1},
+                               {id:2,cinterforge_id:'TEST01',email:'tester@example.test',role:'member',is_active:1,staging_access:true}];
+                    window.deletions=[];
+                    const accounts={state:{status:'authenticated',account},request:async(path,body,csrf)=>{
+                        if(path!=='/api/v1/admin/users'||csrf!=='test-csrf') throw new Error('Unexpected API request');
+                        if(body.action==='delete'){
+                            deletions.push(body);
+                            if(window.rejectDelete) throw new Error('Fixture rejection');
+                            users=users.filter(u=>u.id!==body.id);return {deleted:1};
+                        }
+                        return {staging:true,data:users,invitations:[]};
+                    }};
+                    window.testSettings=new AccountSettings({Accounts:accounts},root,panel);
+                    testSettings.ucRegSession=account;testSettings.section='account-users';
+                    return testSettings.RefreshUCRegUsers(root);
+                }''')
+                row=page.locator('[data-ucreg-user-rows] tr').filter(has_text='TEST01')
+                self.assertEqual(page.locator('[data-ucreg-user-rows] tr').filter(has_text='ADMIN1').get_by_text('Delete user',exact=True).count(),0)
+                row.get_by_text('Delete user',exact=True).click()
+                self.assertEqual(page.evaluate('deletions.length'),0)
+                row.get_by_text('Cancel',exact=True).click()
+                self.assertEqual(page.evaluate('deletions.length'),0)
+                page.evaluate('window.rejectDelete=true')
+                row.get_by_text('Delete user',exact=True).click()
+                row.get_by_text('Confirm deletion',exact=True).click()
+                page.wait_for_function("document.querySelector('[data-ucreg-user-status]').textContent==='Fixture rejection'")
+                row.get_by_text('Delete user',exact=True).wait_for(state='visible')
+                page.evaluate('window.rejectDelete=false')
+                row.get_by_text('Delete user',exact=True).click()
+                row.get_by_text('Confirm deletion',exact=True).click()
+                row.wait_for(state='detached')
+                self.assertEqual(page.evaluate('deletions.at(-1)'),{'action':'delete','id':2,'confirmation':'TEST01'})
+                self.assertIn('Tester deleted',page.locator('[data-ucreg-user-status]').text_content())
+            finally: browser.close()
+
+    def test_locked_staging_uses_existing_account_settings(self):
+        import shutil
+        executable=shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable: self.skipTest('Chromium unavailable')
+        try: from playwright.sync_api import sync_playwright
+        except ImportError: self.skipTest('Playwright unavailable')
+        web=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        settings=(web/'layouts/partials/overlays/settings_panel.html').read_text()
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(executable_path=executable,args=['--no-sandbox'],timeout=10000)
+            try:
+                page=browser.new_page();page.set_default_timeout(5000)
+                page.set_content('<body data-staging-public="true" data-staging-locked="true">'+settings+'</body>')
+                page.evaluate('''()=>{
+                    window.CINTERFORGE_PRIVATE_STAGING=true;
+                    window.snapshot=null;window.refreshes=0;
+                    // about:blank has opaque storage; provide a tab-scoped storage stand-in.
+                    const storage=new Map();Object.defineProperty(window,'sessionStorage',{value:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
+                    window.fetch=async(path)=>{if(path.endsWith('/accounts/me'))window.refreshes++;return {status:path.endsWith('/providers')||window.snapshot?200:401,ok:path.endsWith('/providers')||!!window.snapshot,json:async()=>path.endsWith('/providers')?{providers:['apple'],staging:true,link_confirmation_required:false}:window.snapshot||{}};};
+                }''')
+                page.add_script_tag(path=web/'static/Code/Components/SettingsPanel.js')
+                page.add_script_tag(path=web/'static/Code/CinterForge.js')
+                # Exercise actual staging startup dispatch without inventing a
+                # complete built Hugo page in this reference fixture.
+                page.evaluate('''()=>{
+                    const initialize=Cinter.Initialize;
+                    window.entered=false;
+                    Cinter.Initialize=function(){if(this._stagingStarted){window.entered=true;return;}return initialize.call(this);};
+                    Cinter.Initialize();
+                }''')
+                page.locator('[data-ucreg-login]').wait_for(state='visible')
+                self.assertFalse(page.evaluate('window.entered || Cinter._stagingAdmitted'))
+                self.assertEqual(page.evaluate("['Universe','Terminal','Collection','Forge'].filter(name=>Cinter.IsWorkspaceAvailable({name}))"),[])
+                page.evaluate('window.CinterSettingsPanel.close()')
+                self.assertTrue(page.locator('[data-ucreg-login]').is_visible())
+                page.evaluate("window.location.hash='invite='+'b'.repeat(64)")
+                page.wait_for_function("document.querySelector('[data-ucreg-staging-invitation] input').value==='b'.repeat(64)")
+                self.assertTrue(page.locator('[data-ucreg-login]').is_visible())
+                self.assertEqual(page.locator('[data-ucreg-email-heading]').text_content(),'Create account with email')
+                self.assertTrue(page.locator('[data-ucreg-confirm-password]').is_visible())
+                self.assertEqual(page.locator('[data-ucreg-account-heading]').text_content(),'Sign Up')
+                self.assertEqual(page.locator('[data-ucreg-account-status]').text_content(),'Create your CinterForge account')
+                apple=page.locator('[data-ucreg-provider="apple"]')
+                self.assertIn('Create account with Apple',apple.text_content())
+                self.assertFalse(page.evaluate('Boolean(window.location.hash)'))
+                # Simulate a back/forward-cache restore with disabled controls.
+                page.evaluate("document.querySelector('[data-ucreg-provider=apple]').disabled=true;window.dispatchEvent(new Event('pageshow'))")
+                page.wait_for_function("!document.querySelector('[data-ucreg-provider=apple]').disabled")
+                self.assertEqual(page.evaluate("sessionStorage.getItem('Cinter.Account.Invitation')"),'b'*64)
+                page.evaluate("window.location.hash='invite='+'c'.repeat(64)")
+                page.wait_for_function("document.querySelector('[data-ucreg-staging-invitation] input').value==='c'.repeat(64)")
+                self.assertFalse(page.evaluate('Boolean(window.location.hash)'))
+                page.evaluate("""()=>{
+                    const prior=window.fetch;
+                    window.fetch=async(path,options)=>{
+                        if(path==='/api/v1/auth/signup'){
+                            window.signupBody=JSON.parse(options.body);
+                            window.snapshot={cinterforge_id:'TEST01',csrf_token:'fixture',email:'tester@example.test',role:'member',owned_skus:[],entitlements:[],staging_access:false};
+                            return {status:200,ok:true,json:async()=>({success:true})};
+                        }
+                        return prior(path,options);
+                    };
+                }""")
+                form=page.locator('[data-ucreg-login]')
+                form.locator('[name=email]').fill('tester@example.test')
+                form.locator('[name=password]').fill('fixture password 123')
+                form.locator('[name=confirm_password]').fill('different password 123')
+                form.get_by_role('button',name='Create account',exact=True).click()
+                page.wait_for_function("document.querySelector('[data-ucreg-account-status]').textContent==='Passwords do not match.'")
+                self.assertFalse(page.evaluate('Boolean(window.signupBody)'))
+                form.locator('[name=confirm_password]').fill('fixture password 123')
+                form.get_by_role('button',name='Create account',exact=True).click()
+                page.wait_for_function('Boolean(window.signupBody)')
+                self.assertEqual(page.evaluate('window.signupBody'),{'email':'tester@example.test','password':'fixture password 123','invitation':'c'*64})
+                page.locator('[data-ucreg-staging-pending]').wait_for(state='visible')
+                self.assertEqual(page.locator('[data-ucreg-account-heading]').text_content(),'Staging access awaiting approval')
+                self.assertFalse(page.locator('[data-ucreg-signin-layout]').is_visible())
+                self.assertTrue(page.locator('[data-ucreg-logout]').is_visible())
+                self.assertFalse(page.evaluate('window.entered || Cinter._stagingAdmitted'))
+                self.assertIsNone(page.evaluate("sessionStorage.getItem('Cinter.Account.Invitation')"))
+                prior=page.evaluate('window.refreshes')
+                page.locator('[data-ucreg-check-staging]').click()
+                page.wait_for_function('(prior)=>window.refreshes>prior',arg=prior)
+                self.assertTrue(page.locator('[data-ucreg-staging-pending]').is_visible())
+            finally: browser.close()
+
+
+class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
+    """Shared SQL policy; synthetic provider responses, not hosted acceptance."""
+    async def asyncSetUp(self):
+        from cf.hosted.account_api import bootstrap_staging, AccountAPI, login
+        from cf.hosted.federation import FederationCore
+        from types import SimpleNamespace
+        self.db = sqlite3.connect(':memory:')
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.addCleanup(self.db.close)
+        def transaction(operation):
+            with self.db:
+                return operation(self.db)
+        self.transaction = transaction
+        self.assertTrue(bootstrap_staging(transaction, 'owner@example.test', 'private stage password'))
+        self.assertFalse(bootstrap_staging(transaction, 'owner@example.test', 'private stage password'))
+        self.api = AccountAPI(transaction)
+        self.origin = 'https://staging.ucreg.io'
+        async def provider_http(*args, **kwargs):
+            self.fail('Provider HTTP must be explicitly simulated in these reference tests')
+        self.federation = FederationCore(transaction,self.origin,{
+            'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'},provider_http)
+        token,csrf,_ = login(transaction,'owner@example.test','private stage password',None)
+        self.admin = SimpleNamespace(host='staging.ucreg.io',cookies={COOKIE:token},headers={'Origin':self.origin,'X-CSRF-Token':csrf})
+
+    def invitation(self):
+        return self.api.users(self.admin,{'action':'staging_invite','label':'Named tester'})['code']
+
+    async def begin(self, code='', *, request=None, mode='login'):
+        from types import SimpleNamespace
+        from urllib.parse import parse_qs, urlsplit
+        from cf.hosted.federation import FLOW_COOKIE
+        request = request or SimpleNamespace(host='staging.ucreg.io',cookies={},headers={'Origin':self.origin})
+        body = {'mode':mode,'provider':'discord'}
+        if code: body['invitation'] = code
+        url,browser = await self.federation.begin(request,body)
+        state = parse_qs(urlsplit(url).query)['state'][0]
+        if code:
+            self.assertNotIn(code,url)
+        request.cookies[FLOW_COOKIE] = browser
+        return request,state
+
+    async def finish(self, flow, subject):
+        from unittest.mock import AsyncMock
+        request,state = flow
+        with patch.object(self.federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity(subject,'Tester','same@example.test')):
+            token = await self.federation.complete(request,'discord',[('state',state),('code','synthetic')])
+        if token: request.cookies[COOKIE] = token
+        return request
+
+    async def test_invitation_required_and_one_use(self):
+        from cf.hosted.ucreg_core import RegistryError
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(await self.begin(),'111111111111111111')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+        code = self.invitation()
+        pending, competing = await self.begin(code), await self.begin(code)
+        request = await self.finish(pending,'111111111111111111')
+        account = self.api.account_me(request)
+        self.assertEqual(account['role'],'member')
+        self.assertEqual(account['owned_skus'],[])
+        self.assertIs(account['staging_access'],False)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_grants').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_invitations').fetchone()[0],0)
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(competing,'222222222222222222')
+        again = await self.finish(await self.begin(),'111111111111111111')
+        self.assertEqual(self.api.account_me(again)['cinterforge_id'],account['cinterforge_id'])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+
+    async def test_revocation_wins_over_inflight_login_and_preserves_account(self):
+        from cf.hosted.ucreg_core import RegistryError
+        request = await self.finish(await self.begin(self.invitation()),'111111111111111111')
+        account = self.api.account_me(request)
+        pending = await self.begin()
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':False})
+        with self.assertRaises(RegistryError): self.api.account_me(request)
+        returned = await self.finish(pending,'111111111111111111')
+        self.assertIs(self.api.account_me(returned)['staging_access'],False)
+        code = self.invitation()
+        returned = await self.finish(await self.begin(code),'111111111111111111')
+        self.assertIs(self.api.account_me(returned)['staging_access'],False)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_invitations').fetchone()[0],1)
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':True})
+        self.assertIs(self.api.account_me(returned)['staging_access'],True)
+        self.assertEqual(self.api.account_me(returned)['cinterforge_id'],account['cinterforge_id'])
+
+    async def test_delete_tester_releases_provider_for_new_invitation_only(self):
+        from cf.hosted.ucreg_core import RegistryError
+        from types import SimpleNamespace
+        subject = '111111111111111111'
+        code = self.invitation()
+        member = await self.finish(await self.begin(code),subject)
+        account = self.api.account_me(member)
+        member.headers['X-CSRF-Token'] = account['csrf_token']
+        identifier, old_id = account['id'], account['cinterforge_id']
+        self.api.users(self.admin,{'action':'staging_access','id':identifier,'allowed':True})
+        linked = await self.finish(await self.begin(request=member,mode='link'),'222222222222222222')
+        pending_link = await self.begin(request=member,mode='link')
+        body = {'action':'delete','id':identifier,'confirmation':old_id}
+        with self.assertRaises(RegistryError): self.api.users(member,body)
+        bad_admin = SimpleNamespace(cookies=self.admin.cookies,headers={'Origin':self.origin})
+        with self.assertRaisesRegex(RegistryError,'Invalid CSRF'): self.api.users(bad_admin,body)
+        with self.assertRaisesRegex(RegistryError,'Confirm the tester'):
+            self.api.users(self.admin,dict(body,confirmation='wrong'))
+        self.assertEqual(self.api.account_me(linked)['cinterforge_id'],old_id)
+        admin = self.api.account_me(self.admin)
+        with self.assertRaisesRegex(RegistryError,'last active administrator'):
+            self.api.users(self.admin,dict(body,id=admin['id'],confirmation=admin['cinterforge_id']))
+        self.transaction(lambda db: db.execute('INSERT INTO credentials(digest,account_id) VALUES (?,?)',('a'*64,old_id)))
+        self.assertEqual(self.api.users(self.admin,body)['deleted'],1)
+        for request in (member,linked):
+            with self.assertRaises(RegistryError): self.api.account_me(request)
+        with self.assertRaises(RegistryError): await self.finish(pending_link,'333333333333333333')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM linked_identities WHERE account_id=?',(old_id,)).fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_grants WHERE user_id=?',(identifier,)).fetchone()[0],0)
+        self.assertIsNone(self.db.execute('SELECT user_id FROM ucreg_account_links WHERE account_id=?',(old_id,)).fetchone()[0])
+        self.assertEqual(self.db.execute('SELECT revoked FROM credentials WHERE account_id=?',(old_id,)).fetchone()[0],1)
+        self.assertIsNotNone(self.db.execute('SELECT code FROM publisher_codes WHERE code=?',(old_id,)).fetchone())
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(await self.begin(),subject)
+        with self.assertRaisesRegex(RegistryError,'Invalid or expired staging invitation'):
+            await self.finish(await self.begin(code),subject)
+        new = await self.finish(await self.begin(self.invitation()),subject)
+        new_account = self.api.account_me(new)
+        self.assertNotEqual(new_account['cinterforge_id'],old_id)
+        self.assertNotEqual(new_account['id'],identifier)
+        self.assertEqual(new_account['owned_skus'],[])
+        with self.assertRaisesRegex(RegistryError,'User not found'):
+            self.api.users(self.admin,body)
+        self.assertEqual(self.api.account_me(new)['cinterforge_id'],new_account['cinterforge_id'])
+
+    async def test_invitation_copy_and_legacy_hash_only_migration(self):
+        from cf.hosted.ucreg_core import RegistryError
+        from cf.hosted.account_api import bootstrap_staging
+        code = self.invitation()
+        reference = digest(code)
+        response = self.api.users(self.admin,{'action':'staging_invite_copy','reference':reference})
+        self.assertEqual(response['code'],code)
+        item = self.api.users(self.admin,{'action':'read'})['invitations'][0]
+        self.assertNotIn('copy_code',item)
+        self.assertNotIn('code',item)
+        self.assertEqual(item['copyable'],1)
+        # Recreate the pre-upgrade schema without changing the authoritative fixture rows.
+        self.transaction(lambda db: db.execute('ALTER TABLE staging_invitations DROP COLUMN copy_code'))
+        self.assertFalse(bootstrap_staging(self.transaction,'owner@example.test','private stage password'))
+        item = self.api.users(self.admin,{'action':'read'})['invitations'][0]
+        self.assertEqual(item['copyable'],0)
+        with self.assertRaisesRegex(RegistryError,'older invitation'):
+            self.api.users(self.admin,{'action':'staging_invite_copy','reference':reference})
+        request=await self.finish(await self.begin(code),'111111111111111111')
+        self.assertIs(self.api.account_me(request)['staging_access'],False)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_invitations').fetchone()[0],0)
+        with self.assertRaises(RegistryError): self.api.users(self.admin,{'action':'staging_invite_copy','reference':reference})
+        other=self.invitation()
+        request.headers['X-CSRF-Token']=self.api.account_me(request)['csrf_token']
+        with self.assertRaises(RegistryError): self.api.users(request,{'action':'staging_invite_copy','reference':digest(other)})
+        self.api.users(self.admin,{'action':'staging_invite_revoke','reference':digest(other)})
+        with self.assertRaises(RegistryError): self.api.users(self.admin,{'action':'staging_invite_copy','reference':digest(other)})
+
+    async def test_invite_revocation_and_expiry_during_provider_return(self):
+        from cf.hosted.ucreg_core import RegistryError
+        code = self.invitation()
+        pending = await self.begin(code)
+        self.api.users(self.admin,{'action':'staging_invite_revoke','reference':digest(code)})
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(pending,'111111111111111111')
+        code = self.invitation()
+        pending = await self.begin(code)
+        self.transaction(lambda db: db.execute('UPDATE staging_invitations SET expires=0'))
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(pending,'111111111111111111')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+
+    async def test_administrator_only_and_password_access(self):
+        from cf.hosted.ucreg_core import RegistryError
+        from cf.hosted.account_api import login
+        member = await self.finish(await self.begin(self.invitation()),'111111111111111111')
+        account = self.api.account_me(member)
+        member.headers['X-CSRF-Token']=account['csrf_token']
+        with self.assertRaises(RegistryError): self.api.users(member,{'action':'staging_invite','label':'Unauthorized'})
+        user = self.api.users(self.admin,{'action':'create','role':'member','email':'password@example.test','password':'stage tester password'})
+        from types import SimpleNamespace
+        token,csrf,_=login(self.transaction,'password@example.test','stage tester password',None)
+        pending = SimpleNamespace(cookies={COOKIE:token},headers={'X-CSRF-Token':csrf})
+        self.assertIs(self.api.account_me(pending)['staging_access'],False)
+        self.api.logout(pending)
+        with self.assertRaises(RegistryError): self.api.account_me(pending)
+        self.api.users(self.admin,{'action':'staging_access','id':user['id'],'allowed':True})
+        _,_,role=login(self.transaction,'password@example.test','stage tester password',None)
+        self.assertEqual(role,'member')
+        self.assertTrue(self.api.users(self.admin,{'action':'read'})['staging'])
+
+    async def test_linking_and_api_tokens_cannot_bypass_access(self):
+        from types import SimpleNamespace
+        from cf.hosted.ucreg_core import RegistryError
+        member = await self.finish(await self.begin(self.invitation()),'111111111111111111')
+        account = self.api.account_me(member)
+        member.headers['X-CSRF-Token'] = account['csrf_token']
+        with self.assertRaisesRegex(RegistryError,'Staging access has not been granted'):
+            await self.begin(request=member,mode='link')
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':True})
+        linked = await self.finish(await self.begin(request=member,mode='link'),'222222222222222222')
+        self.assertEqual(self.api.account_me(linked)['cinterforge_id'],account['cinterforge_id'])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+        api_token = 'a'*64
+        self.transaction(lambda db: db.execute("INSERT INTO api_tokens(token_hash,name,type,scope) VALUES (?,?,'product','cards:read')",(digest(api_token),'Fixture')))
+        with self.assertRaisesRegex(RegistryError,'approved tester session'):
+            self.api.search(SimpleNamespace(headers={'Authorization':'Bearer '+api_token},cookies={},query={},path='/api/v1/registry/search',remote='127.0.0.1'))
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':False})
+        with self.assertRaises(RegistryError): self.api.account_me(linked)
+
+    async def test_invited_password_signup_shared_ledger(self):
+        from cf.hosted.ucreg_core import RegistryError
+        from cf.hosted.cloudflare_account import StagingTransport, AccountTransport
+        transport=StagingTransport(self.transaction, federation=self.federation)
+        same={'Origin':self.origin,'Content-Type':'application/json'}
+        async def signup(body,headers=None,ip='192.0.2.20'):
+            return await transport.hosted('POST',self.origin+'/api/v1/auth/signup',headers or same,json.dumps(body),ip)
+        code=self.invitation()
+        body={'email':'new@example.test','password':'valid fixture password','invitation':code}
+        self.assertEqual((await signup(body,dict(same,Origin='https://evil.example')))['status'],403)
+        self.assertEqual(AccountTransport(self.transaction).dispatch('POST','/api/v1/auth/signup',same,json.dumps(body))['status'],404)
+        self.assertEqual((await signup(dict(body,invitation='a'*64)))['status'],403)
+        self.assertEqual((await signup(dict(body,password='short')))['status'],400)
+        self.assertEqual((await signup(dict(body,email='owner@example.test')))['status'],409)
+        self.assertEqual((await signup(body,dict(same,Cookie=COOKIE+'='+self.admin.cookies[COOKIE])))['status'],409)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_invitations').fetchone()[0],1)
+        competing=await self.begin(code)
+        result=await signup(dict(body,role='admin',staging_access=True))
+        self.assertEqual(result['status'],200,result)
+        self.assertIn('; Secure',result['headers']['Set-Cookie'])
+        cookie={'Cookie':result['headers']['Set-Cookie'].split(';')[0]}
+        async def get(path):return await transport.hosted('GET',self.origin+path,cookie,'','192.0.2.20')
+        me=json.loads((await get('/api/v1/accounts/me'))['body'])
+        self.assertEqual(me['email'],body['email']);self.assertEqual(me['role'],'member')
+        self.assertIs(me['staging_access'],False)
+        self.assertEqual((await get('/api/v1/registry/search'))['status'],403)
+        self.assertEqual((await signup(dict(body,email='another@example.test')))['status'],403)
+        with self.assertRaisesRegex(RegistryError,'invitation is required'):
+            await self.finish(competing,'123456789012345671')
+        self.api.users(self.admin,{'action':'staging_access','id':me['id'],'allowed':True})
+        self.assertEqual((await get('/api/v1/registry/search'))['status'],200)
+        logged=await transport.hosted('POST',self.origin+'/api/v1/auth/login',same,json.dumps(body),'192.0.2.20')
+        self.assertEqual(logged['status'],200,logged)
+        self.api.users(self.admin,{'action':'delete','id':me['id'],'confirmation':me['cinterforge_id']})
+        self.assertEqual((await get('/api/v1/accounts/me'))['status'],401)
+        fresh=await signup(dict(body,invitation=self.invitation()))
+        self.assertEqual(fresh['status'],200,fresh)
+        cookie={'Cookie':fresh['headers']['Set-Cookie'].split(';')[0]}
+        renewed=json.loads((await get('/api/v1/accounts/me'))['body'])
+        self.assertNotEqual(renewed['cinterforge_id'],me['cinterforge_id'])
+        self.assertIs(renewed['staging_access'],False)
+
+    async def test_hosted_ingress_uses_same_ledger_and_secure_sessions(self):
+        from cf.hosted.cloudflare_account import StagingTransport
+        from cf.hosted.federation import FLOW_COOKIE
+        from unittest.mock import AsyncMock
+        from urllib.parse import parse_qs, urlsplit
+        transport = StagingTransport(self.transaction, federation=self.federation)
+        host = self.origin
+        same = {'Origin': host, 'Content-Type': 'application/json'}
+        async def call(method, path, headers=None, body=None, ip='192.0.2.10'):
+            return await transport.hosted(method, host+path, headers or {},
+                                          json.dumps(body) if body is not None else '', ip)
+        login = await call('POST','/api/v1/auth/login',same,{'email':'owner@example.test','password':'private stage password'})
+        self.assertEqual(login['status'],200,login)
+        cookie = login['headers']['Set-Cookie']
+        self.assertIn('; Secure',cookie)
+        self.assertIn('HttpOnly',cookie)
+        self.assertNotIn('Domain=',cookie)
+        self.assertEqual(login['headers']['Strict-Transport-Security'],'max-age=31536000')
+        admin = dict(same,Cookie=cookie.split(';')[0], **{'X-CSRF-Token':json.loads(login['body'])['csrf_token']})
+        me = await call('GET','/api/v1/accounts/me',admin)
+        self.assertEqual(json.loads(me['body'])['role'],'admin')
+        code = json.loads((await call('POST','/api/v1/admin/users',admin,{'action':'staging_invite','label':'Tester'}))['body'])['code']
+        begin = await call('POST','/api/v1/auth/start',same,{'mode':'login','provider':'discord','invitation':code})
+        self.assertEqual(begin['status'],200,begin)
+        flow = begin['headers']['Set-Cookie']
+        self.assertTrue(flow.startswith(FLOW_COOKIE+'='))
+        self.assertIn('; Secure',flow)
+        state = parse_qs(urlsplit(json.loads(begin['body'])['url']).query)['state'][0]
+        with patch.object(self.federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('123456789012345679','Tester','tester@example.test')):
+            finish = await call('GET','/api/v1/auth/callback/discord?state='+state+'&code=synthetic',{'Cookie':flow.split(';')[0]})
+        self.assertEqual(finish['status'],303,finish)
+        self.assertIn('; Secure',finish['headers']['Set-Cookie'])
+        self.assertIn('; Secure',finish['flow_cookie'])
+        member = {'Cookie':finish['headers']['Set-Cookie'].split(';')[0]}
+        user = json.loads((await call('GET','/api/v1/accounts/me',member))['body'])
+        self.assertEqual(user['role'],'member')
+        self.assertIs(user['staging_access'],False)
+        self.assertEqual((await call('GET','/api/v1/registry/search',member))['status'],403)
+        self.assertEqual((await call('POST','/api/v1/admin/users',dict(same,**member,**{'X-CSRF-Token':user['csrf_token']}),{'action':'read'}))['status'],403)
+        self.assertEqual((await call('POST','/api/v1/admin/users',admin,{'action':'staging_access','id':user['id'],'allowed':True}))['status'],200)
+        self.assertEqual((await call('GET','/api/v1/registry/search',member))['status'],200)
+        self.assertEqual((await call('POST','/api/v1/admin/users',admin,{'action':'staging_access','id':user['id'],'allowed':False}))['status'],200)
+        self.assertIn((await call('GET','/api/v1/registry/search',member))['status'],(401,403))
+
+    async def test_hosted_ingress_rejects_private_and_cross_origin_routes(self):
+        from cf.hosted.cloudflare_account import StagingTransport
+        transport = StagingTransport(self.transaction,federation=self.federation)
+        forged = {'Origin':self.origin,'Content-Type':'application/json','X-Cinter-Probe':'secret',
+                  'X-Cinter-Native-Federation':'client','X-Cinter-Browser-Origin':self.origin}
+        for path in ('/bootstrap','/ready','/seed','/verify','/api/v1/auth/native/java-observation',
+                     '/api/v1/auth/native/claim','/api/v1/auth/native/launch','/api/v1/auth/callback/unknown','/api/v1/auth/callback/x/apple',
+                     '/api/v1/auth/%6cogin'):
+            for method in ('GET','POST'):
+                reply = await transport.hosted(method,self.origin+path,forged,'{}','192.0.2.10')
+                self.assertEqual(reply['status'],404,(path,reply))
+        for origin in ('http://staging.ucreg.io','https://ucreg.io','https://staging.ucreg.io.evil.test','https://staging.ucreg.io:443'):
+            reply = await transport.hosted('GET',origin+'/api/v1/auth/providers',forged,'','192.0.2.10')
+            self.assertEqual(reply['status'],404,reply)
+        for origin in ('null','https://evil.test',''):
+            reply = await transport.hosted('POST',self.origin+'/api/v1/auth/login',dict(forged,Origin=origin),'{}','192.0.2.10')
+            self.assertEqual(reply['status'],403,reply)
+        reply = await transport.hosted('GET',self.origin+'/api/v1/registry/search',forged,'','192.0.2.10')
+        self.assertEqual(reply['status'],401,reply)
+        reply = await transport.hosted('GET',self.origin+'/api/v1/registry/search',dict(forged,Authorization='Bearer '+'a'*64),'','192.0.2.10')
+        self.assertEqual(reply['status'],403,reply)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+
+    async def test_hosted_rate_limit_survives_transport_restart(self):
+        from cf.hosted.cloudflare_account import StagingTransport
+        from cf.hosted.ucreg_core import RegistryError
+        first = StagingTransport(self.transaction,federation=self.federation)
+        for _ in range(10):
+            first.rate_client('POST','/api/v1/auth/login','2001:db8:abcd:1::1')
+        second = StagingTransport(self.transaction,federation=self.federation)
+        with self.assertRaisesRegex(RegistryError,'Too many requests'):
+            second.rate_client('POST','/api/v1/auth/login','2001:db8:abcd:1::9')
+        second.rate_client('POST','/api/v1/auth/login','2001:db8:abcd:2::1')
+        with self.assertRaisesRegex(RegistryError,'Missing verified edge client address'):
+            second.rate_client('POST','/api/v1/auth/login',None)
+        self.transaction(lambda db: db.execute('UPDATE staging_rate_limits SET expires=0'))
+        second.rate_client('POST','/api/v1/auth/login','2001:db8:abcd:1::9')
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_rate_limits').fetchone()[0],1)
+
+    async def test_staging_never_converts_existing_local_ledger(self):
+        from cf.hosted.account_api import bootstrap_local, bootstrap_staging
+        from cf.hosted.ucreg_core import RegistryError, staging_mode
+        with self.assertRaisesRegex(RegistryError,'Staging ledger cannot be used'):
+            bootstrap_local(self.transaction,'local@example.test','local admin password')
+        with sqlite3.connect(':memory:') as other:
+            other.row_factory=sqlite3.Row
+            def transaction(callback):
+                with other: return callback(other)
+            bootstrap_local(transaction,'local@example.test','local admin password')
+            self.assertFalse(transaction(staging_mode))
+            with self.assertRaisesRegex(RegistryError,'non-staging ledger'):
+                bootstrap_staging(transaction,'owner@example.test','private stage password')
+            self.assertFalse(transaction(staging_mode))
+
 class UCRegStorageTests(unittest.TestCase):
     def test_canonical_local_port(self):
         root=Path(__file__).resolve().parents[3]
@@ -2272,7 +3539,7 @@ for(const container of [active,other])container.appendChild=button=>{button.pare
 const panel={hidden:true,querySelector:s=>nodes[s],querySelectorAll:s=>s==='[data-ucreg-provider]'?controls:controls.map(b=>b.list).filter(Boolean)};
 const root={isConnected:true,querySelector:s=>s==='[data-ucreg-federation]'?panel:nodes[s]};
 const source=fs.readFileSync('static/Code/Components/SettingsPanel.js','utf8');
-global.window={};global.document={readyState:'loading',addEventListener(){},createElement(){return {children:[],append(...items){this.children.push(...items)},appendChild(item){this.children.push(item)},setAttribute(){},remove(){}}}};
+global.window=new EventTarget();global.document={readyState:'loading',addEventListener(){},createElement(){return {children:[],append(...items){this.children.push(...items)},appendChild(item){this.children.push(item)},setAttribute(){},remove(){}}}};
 vm.runInThisContext(source,{filename:'SettingsPanel.js'});
 const workspace=Object.create(AccountSettings.prototype);workspace.gCinter={Accounts:{state:null}};
 let providers=[],calls=[],redirects=[];global.window={location:{protocol:'http:',assign:url=>redirects.push(url)}};
@@ -2709,9 +3976,9 @@ const entries=JSON.parse(fs.readFileSync('static/Code/Workspaces/Workspaces.json
 const controls=new Set(), exits=[];
 const source=fs.readFileSync('static/Code/CinterForge.js','utf8');vm.runInThisContext(source,{filename:'CinterForge.js'});
 Object.assign(Cinter,{Web:{enabled:true},app_mode:'Web',gOriginalWorkspacesJSON:{workspaces:entries},gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},Accounts:{state:{status:'anonymous'}},EnsureWorkspaceControl:n=>controls.add(n),WorkspaceButtonClicked:n=>exits.push(n)});
-Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert(controls.has('Universe'));assert(controls.has('Terminal'));
+Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert(controls.has('Universe'));assert(!controls.has('Terminal'));
 Cinter.Accounts.state={status:'authenticated',account:{entitlements:['code']}};Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(controls.has('Publish'));
-Cinter.gCurrentWorkspace='Code';Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert.deepEqual(exits,['Terminal']);
+Cinter.gCurrentWorkspace='Code';Cinter.Accounts.state.account.entitlements=[];Cinter.ReconcileWorkspaceAccess();assert(!controls.has('Code'));assert.deepEqual(exits,['Universe']);
 Cinter.gWebFullAccess=true;Cinter.ReconcileWorkspaceAccess();assert(controls.has('Code'));assert(controls.has('Publish'));
 window.CINTERFORGE_DESKTOP_HOST=true;Cinter.app_mode='Desktop';Cinter.gDesktopDevelopmentAccess=true;
 Cinter.gCurrentWorkspace='Terminal';Cinter.ApplyDevelopmentEntitlements({revision:1,account_mode:true,entitlements:[]});assert(!controls.has('Code'));

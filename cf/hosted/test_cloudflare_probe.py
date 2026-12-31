@@ -137,6 +137,296 @@ class ReferenceTests(unittest.TestCase):
             connection_type(SimpleNamespace(exec=busy)).execute('SELECT 1')
         self.assertIs(caught.exception, unexpected)
 
+    def test_staging_asset_header_init_reference(self):
+        # Exercise the authored Worker, not a separate HTTP adapter. The FFI
+        # stand-in rejects HeaderInit at constructor boundaries and native
+        # iterator conversion. This tests the narrower scalar bridge contract,
+        # not the actual cause of a workerd 503. Real workerd Test is separate.
+        import asyncio
+        import runpy
+        from types import SimpleNamespace
+        from cf.hosted.cloudflare_account import STAGING_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+
+        class HeaderProxy:
+            def __init__(self, fields):
+                self.fields = fields
+
+            def entries(self):
+                raise TypeError('Native Headers iterator unavailable through FFI')
+
+            def get(self, key):
+                return next((v for k, v in self.fields.items() if k.lower() == key.lower()), None)
+
+            def set(self, key, value):
+                self.fields[key] = value
+
+        class Headers:
+            @staticmethod
+            def new(*args):
+                if args:
+                    raise TypeError("Incorrect type: the provided value is not of type 'Sequence'.")
+                return HeaderProxy({})
+
+        def request_new(url, init):
+            self.assertNotIn('headers', init)
+            self.assertEqual(init['redirect'], 'manual')
+            return SimpleNamespace(url=url, method=init['method'], headers=HeaderProxy({}))
+
+        def response_new(body, init):
+            self.assertNotIn('headers', init)
+            return SimpleNamespace(body=body, status=init['status'], headers=HeaderProxy({}))
+
+        bridge = {'workers': SimpleNamespace(DurableObject=object,
+                                             Response=lambda body, status, headers: SimpleNamespace(body=body,status=status,headers=headers),
+                                             WorkerEntrypoint=object),
+                  'pyodide.ffi': SimpleNamespace(create_proxy=lambda fn: fn, JsException=Exception,
+                                                 to_js=lambda value, **kwargs: bytes(value) if isinstance(value,memoryview) else value),
+                  'js': SimpleNamespace(Request=SimpleNamespace(new=request_new), Headers=Headers,
+                                        Response=SimpleNamespace(new=response_new),
+                                        Object=SimpleNamespace(fromEntries=dict))}
+        data = b'0123456789'
+        fields = {'Content-Type':'text/html', 'Content-Length':str(len(data)), 'ETag':'"test"',
+                  'Cache-Control':'public', 'Set-Cookie':'secret=upstream', 'Content-Encoding':'identity'}
+        class Stream:
+            # Match the service-binding body contract, NOT JS Response.
+            # The actual Mac staging failure was AttributeError on arrayBuffer.
+            def __init__(self, chunks):
+                self.chunks = iter(chunks)
+                self.cancelled = self.released = False
+                self.reads = 0
+
+            def getReader(self):
+                return self
+
+            async def read(self):
+                self.reads += 1
+                chunk = next(self.chunks,None)
+                return (SimpleNamespace(done=True) if chunk is None else
+                        SimpleNamespace(done=False,value=SimpleNamespace(
+                            byteLength=len(chunk),to_py=lambda:memoryview(chunk))))
+
+            async def cancel(self):
+                self.cancelled = True
+
+            def releaseLock(self):
+                self.released = True
+
+        streams = []
+
+        async def fetch(target):
+            self.assertEqual(target.url, STAGING_ORIGIN+'/index.html')
+            self.assertEqual(target.headers.fields, {'Accept-Encoding':'identity'})
+            stream = None if target.method=='HEAD' else Stream((data[:3],data[3:]))
+            streams.append(stream)
+            # Deliberately no arrayBuffer or other native Response methods.
+            return SimpleNamespace(status=200, headers=HeaderProxy(fields), body=stream)
+
+        with patch.dict(sys.modules, bridge):
+            worker = runpy.run_path(str(SERVER / 'cf/hosted/cloudflare_worker_probe.py'))['Default']()
+            worker.env = SimpleNamespace(ASSETS=SimpleNamespace(fetch=fetch))
+            def asset(method='GET', **headers):
+                request = SimpleNamespace(method=method,url=STAGING_ORIGIN+'/',headers=HeaderProxy(headers))
+                return asyncio.run(worker.staging_asset(request))
+            for method, supplied, status, body, content_range, length in (
+                ('GET', {}, 200, 'stream', None, '10'),
+                ('HEAD', {'Range':'bytes=2-5'}, 200, None, None, '10'),
+                ('GET', {'Range':'bytes=2-5'}, 206, b'2345', 'bytes 2-5/10', '4'),
+                ('GET', {'Range':'bytes=2-5', 'If-Range':'"test"'}, 206, b'2345', 'bytes 2-5/10', '4'),
+                ('GET', {'Range':'bytes=2-5', 'If-Range':'"stale"'}, 200, 'stream', None, '10'),
+                ('GET', {'Range':'bytes=90-'}, 416, None, 'bytes */10', '0'),
+            ):
+                with self.subTest(method=method, supplied=supplied):
+                    request = SimpleNamespace(method=method,url=STAGING_ORIGIN+'/',
+                                              headers=HeaderProxy(dict(supplied,Cookie='private',Authorization='private')))
+                    result = asyncio.run(worker.staging_fetch(request))
+                    current = streams[-1]
+                    self.assertEqual((result.status,result.body),(status,current if body=='stream' else body))
+                    if status in (206,416):
+                        self.assertTrue(current.released)
+                        self.assertFalse(current.cancelled)
+                    elif current is not None:
+                        self.assertEqual(current.reads,0)
+                    self.assertEqual(result.headers.get('content-range'),content_range)
+                    self.assertTrue(all(isinstance(k,str) and isinstance(v,str) for k,v in result.headers.fields.items()))
+                    self.assertEqual(result.headers.fields['content-length'],length)
+                    self.assertEqual(result.headers.fields['content-type'],'text/html')
+                    self.assertEqual(result.headers.fields['etag'],'"test"')
+                    self.assertEqual(result.headers.fields['cache-control'],'private, no-store, no-transform')
+                    self.assertEqual(result.headers.fields['strict-transport-security'],'max-age=31536000')
+                    self.assertEqual(result.headers.fields['x-content-type-options'],'nosniff')
+                    self.assertEqual(result.headers.fields['referrer-policy'],'no-referrer')
+                    self.assertEqual(result.headers.fields['accept-ranges'],'bytes')
+                    self.assertNotIn('set-cookie',result.headers.fields)
+                    self.assertEqual(fields['Set-Cookie'],'secret=upstream')
+                    if status in (206,416): self.assertNotIn('content-encoding',result.headers.fields)
+
+            # Buffering is bounded while reading and must never depend on
+            # Content-Length. Check binary integrity across chunk boundaries.
+            data = b'\x00\xff\x80\x01\x02\x03\x04\x05\x06\x07'
+            self.assertEqual(asset(Range='bytes=1-3').body,b'\xff\x80\x01')
+            read_body = worker.staging_asset.__func__.__globals__['read_bounded_body']
+            oversize = Stream((b'123',b'456'))
+            with self.assertRaises(RegistryError) as caught:
+                asyncio.run(read_body(oversize,5,'too large',503))
+            self.assertEqual(caught.exception.status,503)
+            self.assertTrue(oversize.cancelled)
+            self.assertTrue(oversize.released)
+            self.assertEqual(asyncio.run(read_body(None,0,'too large',503)),b'')
+
+            async def redirected(target):
+                return SimpleNamespace(status=302)
+            worker.env.ASSETS.fetch = redirected
+            with self.assertRaises(RegistryError) as caught:
+                asset()
+            self.assertEqual(caught.exception.status,404)
+
+            async def broken(target):
+                raise TypeError('private error detail must not be logged')
+            worker.env.ASSETS.fetch = broken
+            request = SimpleNamespace(method='GET',url=STAGING_ORIGIN+'/',headers=HeaderProxy({}))
+            with redirect_stdout(io.StringIO()) as diagnostic:
+                result = asyncio.run(worker.staging_fetch(request))
+            self.assertEqual(result.status,503)
+            self.assertEqual(json.loads(result.body),{'error':'Staging asset service unavailable'})
+            self.assertIn('ERROR: asset service: TypeError at broken:',diagnostic.getvalue())
+            self.assertNotIn('private error detail',diagnostic.getvalue())
+
+    def test_public_registry_worker_reference(self):
+        import asyncio
+        import runpy
+        from types import SimpleNamespace
+        from urllib.parse import urlencode
+        from cf.hosted.cloudflare_account import STAGING_ORIGIN
+        from cf.hosted.public_registry import PUBLIC_REGISTRY_URL, PUBLIC_REGISTRY_LIMIT
+        from cf.hosted.ucreg_core import RegistryError
+
+        class Headers:
+            def __init__(self, fields=None): self.fields = dict(fields or {})
+            @classmethod
+            def new(cls): return cls()
+            def get(self, key): return self.fields.get(key)
+            def set(self, key, value): self.fields[key] = value
+
+        class Chunk:
+            def __init__(self, data): self.data=data; self.byteLength=len(data)
+            def subarray(self, start, end): return Chunk(self.data[start:end])
+            def to_py(self): return memoryview(self.data)
+
+        class Stream:
+            def __init__(self, data):
+                self.data=data; self.chunks=iter((data[:3],data[3:])); self.reads=0
+                self.cancelled=False; self.released=False; self.branches=None
+            def getReader(self): return self
+            async def read(self):
+                self.reads += 1
+                chunk = next(self.chunks,None)
+                return SimpleNamespace(done=True) if chunk is None else SimpleNamespace(done=False,value=Chunk(chunk))
+            def releaseLock(self): self.released=True
+            def cancel(self):
+                self.cancelled=True
+                class Completion:
+                    def __await__(self):
+                        yield from ()
+                return Completion()
+            def tee(self):
+                self.branches=(Stream(self.data),Stream(self.data))
+                return self.branches
+
+        calls = []
+        image = 'https://cards.scryfall.io/example.jpg'
+        archive_bytes = io.BytesIO()
+        with zipfile.ZipFile(archive_bytes,'w') as zipped:
+            zipped.writestr('Cards/WIZCST/Cards.csv','name,uci\nDragon,fixture')
+        archive = Stream(archive_bytes.getvalue())
+        length = str(len(archive.data))
+        upstream = SimpleNamespace(status=200,headers=Headers({'Content-Type':'application/zip','Content-Length':length,'Set-Cookie':'secret=upstream'}),body=archive)
+        async def fetch(url, options):
+            calls.append((url,options))
+            self.assertEqual(options['redirect'],'error')
+            self.assertEqual(set(options['headers'].fields),{'Accept','Accept-Encoding'})
+            return upstream
+        class BridgeError(Exception): pass
+        bridge = {
+            'workers':SimpleNamespace(DurableObject=object,Response=lambda body,status,headers:SimpleNamespace(body=body,status=status,headers=Headers(headers)),WorkerEntrypoint=object),
+            'pyodide.ffi':SimpleNamespace(create_proxy=lambda fn:fn,JsException=BridgeError,to_js=lambda value,**kwargs:bytes(value) if isinstance(value,memoryview) else value),
+            'js':SimpleNamespace(fetch=fetch,Headers=Headers,AbortSignal=SimpleNamespace(timeout=lambda ms:ms),
+                Response=SimpleNamespace(new=lambda body,init:SimpleNamespace(body=body,status=init['status'],headers=Headers())),Object=SimpleNamespace(fromEntries=dict))}
+        with patch.dict(sys.modules,bridge):
+            worker=runpy.run_path(str(SERVER/'cf/hosted/cloudflare_worker_probe.py'))['Default']()
+            def read(path,method='GET'):
+                request=SimpleNamespace(method=method,url=STAGING_ORIGIN+path,headers=Headers({'Cookie':'private','Authorization':'private'}))
+                return asyncio.run(worker.staging_public_registry(request))
+            response=read('/api/universe/public-registry')
+            self.assertEqual(calls[-1][0],PUBLIC_REGISTRY_URL)
+            self.assertIs(response.body,archive.branches[1])
+            self.assertEqual(response.body.data,archive.data)
+            self.assertEqual(response.body.reads,0)
+            self.assertEqual(archive.branches[0].reads,2)
+            self.assertTrue(archive.branches[0].cancelled)
+            self.assertTrue(archive.branches[0].released)
+            self.assertFalse(response.body.cancelled)
+            self.assertIsNone(response.headers.get('Set-Cookie'))
+            self.assertEqual(response.headers.get('Content-Type'),'application/zip')
+            for mime in ('binary/octet-stream','application/x-zip','', 'application/octet-stream'):
+                upstream.headers.set('Content-Type',mime)
+                upstream.body=Stream(archive.data)
+                response=read('/api/universe/public-registry')
+                self.assertEqual(response.body.data,archive.data)
+                self.assertEqual(response.headers.get('Content-Type'),'application/zip')
+            # MIME alone is not proof of a ZIP: reject HTML and truncated magic.
+            for payload in (b'<html>error',b'PK\x03',b''):
+                upstream.headers.set('Content-Type','application/zip')
+                upstream.body=Stream(payload)
+                with self.assertRaisesRegex(RegistryError,'invalid signature'):
+                    read('/api/universe/public-registry')
+                self.assertTrue(all(branch.cancelled for branch in upstream.body.branches))
+            upstream.body=None
+            with self.assertRaisesRegex(RegistryError,'body missing'): read('/api/universe/public-registry')
+            upstream.body=Stream(archive.data)
+            self.assertIsNone(read('/api/universe/public-registry','HEAD').body)
+            self.assertIsNone(upstream.body.branches)
+            for value in ('',str(PUBLIC_REGISTRY_LIMIT+1)):
+                upstream.headers.set('Content-Length',value)
+                with self.assertRaises(RegistryError): read('/api/universe/public-registry')
+            upstream.headers.set('Content-Length',length)
+            upstream.headers.set('Content-Encoding','gzip')
+            with self.assertRaisesRegex(RegistryError,'identity encoding'): read('/api/universe/public-registry')
+            upstream.headers.set('Content-Encoding','identity')
+            path='/api/universe/public-image?'+urlencode({'url':image})
+            upstream.headers.set('Content-Type','image/jpeg')
+            upstream.body=Stream(b'\xff\xd8\xfffixture')
+            response=read(path)
+            self.assertEqual(calls[-1][0],image)
+            self.assertEqual(response.body,b'\xff\xd8\xfffixture')
+            self.assertIsNone(response.headers.get('Set-Cookie'))
+            upstream.body=Stream(b'<html>not an image')
+            with self.assertRaises(RegistryError): read(path)
+            count=len(calls)
+            with self.assertRaises(RegistryError): read('/api/universe/public-image?url=https://evil.example/image.jpg')
+            self.assertEqual(len(calls),count)
+            # Exercise the actual ingress gate, not only the registry helper.
+            admission = {'status':401,'body':'{}'}
+            async def dispatch(payload):
+                method, url, headers, body, ip = json.loads(payload)
+                self.assertEqual((method,url),('GET',STAGING_ORIGIN+'/api/v1/accounts/me'))
+                return json.dumps(admission)
+            worker.env=SimpleNamespace(ACCOUNTS=SimpleNamespace(getByName=lambda name:SimpleNamespace(dispatch_staging=dispatch)))
+            def ingress(path):
+                request=SimpleNamespace(method='GET',url=STAGING_ORIGIN+path,headers=Headers({'Cookie':'fixture'}))
+                return asyncio.run(worker.staging_fetch(request))
+            for status in (401,403):
+                admission.update(status=401 if status==401 else 200,body=json.dumps({'staging_access':False}))
+                for path in ('/api/universe/public-registry','/api/universe/public-image?'+urlencode({'url':image})):
+                    self.assertEqual(ingress(path).status,status)
+                self.assertEqual(len(calls),count)
+            admission.update(status=200,body=json.dumps({'staging_access':True}))
+            upstream.body=Stream(archive.data)
+            response=ingress('/api/universe/public-registry')
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.body.data,archive.data)
+            self.assertEqual(len(calls),count+1)
+
     def test_crypto_contract(self):
         # Run the same contract executed by the real Worker fixture, but do
         # not count this CPython reference test as a WASM acceptance result.
@@ -175,7 +465,8 @@ class ReferenceTests(unittest.TestCase):
                 'wrangler.jsonc', 'pyproject.toml', 'src/main.py', 'src/cf/__init__.py',
                 'src/cf/hosted/accounts.py', 'src/cf/hosted/ucreg_core.py',
                 'src/cf/hosted/cloudflare_probe.py', 'src/cf/hosted/account_api.py',
-                'src/cf/hosted/cloudflare_account.py', 'src/cf/hosted/federation.py'})
+                'src/cf/hosted/cloudflare_account.py', 'src/cf/hosted/federation.py',
+                'src/cf/hosted/public_registry.py'})
 
 
     def test_federation_callback_relay_is_fixed_and_stateless(self):
@@ -365,6 +656,46 @@ class ReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'not the active ucreg.io zone'):
                 gate.install(gate.SOURCE.read_bytes())
             api.assert_called_once()
+
+    def test_worker_api_failure_identifies_endpoint_and_numeric_codes_without_secrets(self):
+        from cf.hosted import federation_publish as gate
+        for method, path, expected in (
+            ('PUT', '/accounts/private-account/workers/scripts/private-worker', '/accounts/{account}/workers/scripts/{worker}'),
+            ('PUT', '/accounts/private-account/workers/domains', '/accounts/{account}/workers/domains'),
+            ('DELETE', '/accounts/private-account/workers/domains/private-id', '/accounts/{account}/workers/domains/{domain}'),
+            ('GET', '/zones/private-zone/dns_records?name=private-query', '/zones/{zone}/dns_records'),
+            ('POST', '/accounts/private-account/workers/assets/upload?base64=true', '/accounts/{account}/workers/assets/upload'),
+            ('POST', '/unknown/private-path', 'unrecognized endpoint'),
+        ):
+            with self.subTest(method=method, expected=expected), patch.object(gate, 'request', return_value=(403, {}, json.dumps({
+                'success': False, 'errors': [{'code': 10000, 'message': 'private response'},
+                                              {'code': 'private code'}, {'code': True}, {'code': 10000}]
+            }).encode())):
+                with self.assertRaises(RuntimeError) as exc:
+                    gate.cf_request('private-token', method, path, {'secret': 'private payload'})
+                message = str(exc.exception)
+                self.assertIn(f'{method} {expected} failed (HTTP 403)', message)
+                self.assertIn('Cloudflare error codes: 10000;', message)
+                self.assertNotIn('private', message)
+        for response in ((403, {}, b'private HTML'), (200, {}, b'{"success":false}'),
+                         (403, {}, b'{"errors":null}')):
+            with patch.object(gate, 'request', return_value=response):
+                with self.assertRaisesRegex(RuntimeError, 'Cloudflare error codes: not returned'):
+                    gate.cf_request('private-token', 'PUT', '/accounts/private-account/workers/domains')
+        with patch.object(gate, 'request', return_value=(200, {}, b'{"success":true,"result":{"id":"fixture"}}')):
+            self.assertEqual(gate.cf_request('token', 'PUT', '/accounts/account/workers/domains'), {'id': 'fixture'})
+
+    def test_cloudflare_empty_delete_response_is_not_a_false_failure(self):
+        from cf.hosted import federation_publish as gate
+        path='/accounts/account/workers/domains/domain'
+        with patch.object(gate,'request',return_value=(204,{},b'')):
+            self.assertIsNone(gate.cf_request('token','DELETE',path))
+            for method in ('GET','PUT','POST'):
+                with self.assertRaisesRegex(RuntimeError,'HTTP 204'):
+                    gate.cf_request('token',method,path)
+        for status,body in ((403,b''),(204,b'{"success":false}'),(200,b'')):
+            with patch.object(gate,'request',return_value=(status,{},body)):
+                with self.assertRaises(RuntimeError): gate.cf_request('token','DELETE',path)
 
     def test_if_publish_confirms_route_before_preflight_output(self):
         from cf.hosted import federation_publish as gate

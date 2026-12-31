@@ -120,7 +120,7 @@ class Runtime:
                 '--pyodide-bundle-disk-cache-dir=' + str(self.bundle.parent)]
 
 
-def materialize(project, files, token, *, application=False, data=None, port=None):
+def materialize(project, files, token, *, application=False, data=None, port=None, staging_site=None, staging_admin=None):
     """Build the local runtime config from the already verified archive members.
 
     The entrypoint's module root is src; vendored paths must retain their
@@ -133,6 +133,11 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
     if (config['workers_dev'] or config['preview_urls'] or config.get('routes')
             or {b['class_name'] for b in bindings} != set(config['migrations'][0]['new_sqlite_classes'])):
         raise RuntimeError('Expected private SQLite compatibility fixture')
+    staging = staging_site is not None
+    if staging:
+        if application or data is not None or not staging_admin:
+            raise RuntimeError('Staging tests require disposable storage and synthetic administrator')
+        bindings = [b for b in bindings if b['name']=='ACCOUNTS']
     names = [entry] + sorted(name for name in files if name != entry and
                              name.startswith(('src/', 'python_modules/')))
     module_rows = []
@@ -154,26 +159,59 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
         data.mkdir(parents=True, exist_ok=True)
         data_path = str(data.resolve())
     binding_rows = [f'(name = {json.dumps(b["name"])}, durableObjectNamespace = {json.dumps(b["class_name"])})' for b in bindings]
-    binding_rows.append(f'(name = "PROBE_TOKEN", text = {json.dumps(token)})')
-    # The isolated fixture exercises the same browser routes without provider
-    # credentials or network access. Only the real local application can fetch.
-    binding_rows.append('(name = "FEDERATION_ORIGIN", text = "http://localhost:20380")')
-    if application:
-        from cf.hosted.federation import developer_credentials, provider_settings
-        binding_rows.append('(name = "APPLICATION_MODE", text = "local")')
-        settings = provider_settings(developer_credentials())
-        # Configured HTTPS-only providers use the fixed public callback relay.
-        # No network or availability check is performed during local startup.
-        private_json(project/'Federation.json',settings)
-        binding_rows.append('(name = "FEDERATION_SETTINGS", text = embed "Federation.json")')
+    if staging:
+        binding_rows.extend([
+            '(name = "APPLICATION_MODE", text = "staging")',
+            '(name = "ASSETS", service = "staging-assets")',
+            f'(name = "STAGING_ADMIN_EMAIL", text = {json.dumps(staging_admin["email"])})',
+            f'(name = "STAGING_ADMIN_PASSWORD", text = {json.dumps(staging_admin["password"])})',
+            '(name = "FEDERATION_SETTINGS", text = "{}")'])
     else:
-        binding_rows.append('(name = "FEDERATION_SETTINGS", text = "{}")')
+        binding_rows.append(f'(name = "PROBE_TOKEN", text = {json.dumps(token)})')
+        # The isolated fixture exercises the same browser routes without provider
+        # credentials or network access. Only the real local application can fetch.
+        binding_rows.append('(name = "FEDERATION_ORIGIN", text = "http://localhost:20380")')
+        if application:
+            from cf.hosted.federation import developer_credentials, provider_settings
+            binding_rows.append('(name = "APPLICATION_MODE", text = "local")')
+            settings = provider_settings(developer_credentials())
+            # Configured HTTPS-only providers use the fixed public callback relay.
+            # No network or availability check is performed during local startup.
+            private_json(project/'Federation.json',settings)
+            binding_rows.append('(name = "FEDERATION_SETTINGS", text = embed "Federation.json")')
+        else:
+            binding_rows.append('(name = "FEDERATION_SETTINGS", text = "{}")')
     network = '(allow = ["public"], tlsOptions = (trustBrowserCas = true))' if application else '(allow = [])'
     namespace_rows = [f'(className = {json.dumps(b["class_name"])}, uniqueKey = {json.dumps(config["name"] + "-" + b["name"])}, enableSql = true)' for b in bindings]
     # Keep namespace identities stable across local application restarts.
     modules = ',\n          '.join(module_rows)
     date = json.dumps(config['compatibility_date'])
     flags = json.dumps(config['compatibility_flags'])
+    extra_services = ''
+    socket_service = 'probe'
+    if staging:
+        # A test-only transport sets the HTTPS request origin as the real edge
+        # would. The product Worker has no test bypass or probe token binding.
+        (project/'StagingTestIngress.mjs').write_text('''export default {
+  async fetch(request, env) {
+    if (request.headers.get('X-Cinter-Probe') !== env.TOKEN) return new Response('Not found', {status:404});
+    const url = new URL(request.url);
+    if (url.pathname === '/ready' && !url.search) return new Response('CinterForge Cloudflare compatibility fixture');
+    const headers = new Headers(request.headers);
+    headers.delete('X-Cinter-Probe');
+    headers.set('CF-Connecting-IP','192.0.2.10');
+    const target = new Request('https://staging.ucreg.io'+url.pathname+url.search, {
+      method:request.method, headers, body:request.method === 'POST' ? request.body : null, redirect:'manual'});
+    return env.STAGING.fetch(target);
+  }
+};''', encoding='utf-8')
+        extra_services = f'''(name = "test-ingress", worker = (
+            compatibilityDate = {date},
+            modules = [(name = "StagingTestIngress.mjs", esModule = embed "StagingTestIngress.mjs")],
+            bindings = [(name = "TOKEN", text = {json.dumps(token)}), (name = "STAGING", service = "probe")]
+        )),
+        (name = "staging-assets", disk = (path = {json.dumps(str(staging_site.resolve()))}, writable = false)),'''
+        socket_service = 'test-ingress'
     (project / 'Probe.capnp').write_text(f'''using Workerd = import "/workerd/workerd.capnp";
 const probe :Workerd.Config = (
   services = [
@@ -190,9 +228,10 @@ const probe :Workerd.Config = (
       durableObjectStorage = (localDisk = "probe-data")
     )),
     (name = "probe-data", disk = (path = {json.dumps(data_path)}, writable = true)),
+    {extra_services}
     (name = "internet", network = {network})
   ],
-  sockets = [(name = "http", address = "127.0.0.1:{port}", http = (), service = "probe")]
+  sockets = [(name = "http", address = "127.0.0.1:{port}", http = (), service = {json.dumps(socket_service)})]
 );
 ''', encoding='utf-8')
     (project / 'Probe.capnp').chmod(0o600)
@@ -322,6 +361,129 @@ def run(runtime, files, work):
             raise RuntimeError('workerd changed the prepared Python runtime cache during Test')
     print('[Cloudflare] PASS local workerd compatibility and account HTTP contracts (crypto, transactions, migration, login, grants, revocation, native handoff rejection and restart). '
           'Hosted Cloudflare execution, outbound HTTP, concurrency, CPU limits and PITR are not accepted.', flush=True)
+
+
+def test_staging(worker_runtime, files, work, site):
+    """Exercise exact staged bytes in real workerd, never the live account DB."""
+    from ServerSDK.Common.Hosting.filesystem import generated_scratch
+    worker_runtime.verify()
+    token = secrets.token_hex(32)
+    admin = {'email':'staging-admin@example.test','password':secrets.token_urlsafe(32)}
+    member = {'email':'staging-member@example.test','password':secrets.token_urlsafe(32)}
+    origin = {'Origin':'https://staging.ucreg.io'}
+    with generated_scratch(dir=work, prefix='StagingTest-') as folder:
+        project = Path(folder)
+        materialize(project, files, token, staging_site=site, staging_admin=admin)
+        with running(worker_runtime, project, token, 'Staging'):
+            def check(path, expected, headers=None, *, method='GET', asset=False, expected_headers=None):
+                status, body, response = account_request(method,path,token,headers=headers,response_headers=True)
+                if status != expected:
+                    raise RuntimeError(f'Staging Test {method} {path}: HTTP {status}; expected {expected}')
+                fields = {k.lower(): v for k,v in response}
+                if 'no-store' not in fields.get('cache-control',''):
+                    raise RuntimeError('Staging response lacks no-store: '+path)
+                required = {'strict-transport-security':'max-age=31536000',
+                            'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer'} if asset else {}
+                required.update(expected_headers or {})
+                for name, value in required.items():
+                    if fields.get(name) != value:
+                        raise RuntimeError(f'Staging Test {method} {path}: incorrect {name}')
+                if asset and 'no-transform' not in fields.get('cache-control',''):
+                    raise RuntimeError('Staging asset lacks no-transform: '+path)
+                if asset and 'set-cookie' in fields:
+                    raise RuntimeError('Staging asset leaked a cookie: '+path)
+                return body
+            shell = check('/',200,asset=True)
+            if shell != (site/'index.html').read_bytes(): raise RuntimeError('Staging shell mismatch')
+            if check('/',200,method='HEAD',asset=True): raise RuntimeError('Staging HEAD returned a body')
+            check('/Code/Components/SettingsPanel.js',200,asset=True)
+            preview = '/android-chrome-512x512.png'
+            if b'property="og:title" content="You\'re invited to CinterForge"' not in shell or b'property="og:image" content="https://staging.ucreg.io/android-chrome-512x512.png"' not in shell:
+                raise RuntimeError('Staging invitation preview metadata missing')
+            if check(preview,200,asset=True)!=(site/preview.lstrip('/')).read_bytes():
+                raise RuntimeError('Staging invitation preview image mismatch')
+            protected = ('/terminal-games/index.html','/api/initialize','/api/universe/initialize',
+                         '/Code/Workspaces/Universe/Universe.html','/Code/Workspaces/Universe/Universe.json',
+                         '/Assets/3D/Card/Card.gltf','/api/universe/public-registry',
+                         '/api/universe/public-image?url=https%3A%2F%2Fcards.scryfall.io%2Fexample.jpg',
+                         '/api/v1/registry/search')
+            for route in (*protected, '/api/v1/accounts/me'):
+                check(route,401)
+            for route in ('/bootstrap','/ready?forward=1','/seed','/verify','/HostedRuntime/initialize.json',
+                          '/api/v1/auth/native/java-observation','/api/v1/auth/native/claim'):
+                check(route,404)
+            account, cookie = json_account('POST','/api/v1/auth/login',token,admin,origin)
+            admin_headers = dict(origin,Cookie=cookie.split(';')[0],**{'X-CSRF-Token':account['csrf_token']})
+            if '; Secure' not in cookie: raise RuntimeError('Staging cookie not Secure')
+            if check('/terminal-games/index.html',200,admin_headers)!=(site/'terminal-games/index.html').read_bytes():
+                raise RuntimeError('Staged game shell mismatch')
+            check('/api/initialize',200,admin_headers)
+            public_boot = check('/api/universe/initialize',200,admin_headers,asset=True)
+            if public_boot != (site/'HostedRuntime/public-initialize.json').read_bytes():
+                raise RuntimeError('UCReg initialization differs from staged metadata')
+            config = json.loads(public_boot)
+            if config.get('default_workspace') != 'Universe' or config.get('templates') != []:
+                raise RuntimeError('UCReg bootstrap exposes an unexpected workspace or catalog')
+            check('/Code/Workspaces/Universe/Universe.html',200,admin_headers,asset=True)
+            check('/Code/Workspaces/Universe/Universe.json',200,admin_headers,asset=True)
+            check('/Assets/3D/Card/Card.gltf',200,admin_headers,asset=True)
+            check('/api/universe/public-image?url=https%3A%2F%2Fevil.example%2Fimage.jpg',400,admin_headers)
+            check('/api/universe/public-registry?url=bad',400,admin_headers)
+            invitation,_ = json_account('POST','/api/v1/admin/users',token,{'action':'staging_invite','label':'Fixture'},admin_headers)
+            listing,_ = json_account('POST','/api/v1/admin/users',token,{'action':'read'},admin_headers)
+            item = next(item for item in listing['invitations'] if item['label']=='Fixture')
+            copied,_ = json_account('POST','/api/v1/admin/users',token,{'action':'staging_invite_copy','reference':item['reference']},admin_headers)
+            if copied['code'] != invitation['code'] or 'code' in item or not item['copyable']:
+                raise RuntimeError('Invitation copy contract failed')
+            game = (site/'terminal-games/index.html').read_bytes()
+            partial = check('/terminal-games/index.html',206,dict(admin_headers,Range='bytes=0-15'),asset=True,
+                            expected_headers={'content-range':f'bytes 0-15/{len(game)}','content-length':'16','accept-ranges':'bytes'})
+            if partial != game[:16]:
+                raise RuntimeError('Staging byte range mismatch')
+            if check('/terminal-games/index.html',416,dict(admin_headers,Range='bytes=999999999-'),asset=True,
+                     expected_headers={'content-range':f'bytes */{len(game)}','content-length':'0'}):
+                raise RuntimeError('Staging unsatisfiable range returned a body')
+            json_account('POST','/api/v1/auth/signup',token,dict(member,invitation='0'*64),origin,status=403)
+            _,member_cookie=json_account('POST','/api/v1/auth/signup',token,dict(member,invitation=invitation['code']),origin)
+            member_headers={'Cookie':member_cookie.split(';')[0]}
+            pending = json.loads(check('/api/v1/accounts/me',200,member_headers))
+            created = pending
+            json_account('POST','/api/v1/auth/signup',token,dict(member,email='another@example.test',invitation=invitation['code']),origin,status=403)
+            if pending['staging_access'] is not False or pending['entitlements'] or pending['owned_skus']:
+                raise RuntimeError('Pending account has staging rights')
+            for route in protected:
+                check(route,403,member_headers)
+            json_account('POST','/api/v1/admin/users',token,{'action':'staging_access','id':created['id'],'allowed':True},admin_headers)
+            if json.loads(check('/api/v1/accounts/me',200,member_headers))['staging_access'] is not True:
+                raise RuntimeError('Staging grant did not activate pending session')
+            check('/terminal-games/index.html',200,member_headers)
+            check('/codeoss/index.html',403,member_headers)
+            json_account('POST','/api/v1/admin/users',token,{'action':'staging_access','id':created['id'],'allowed':False},admin_headers)
+            if account_request('GET','/terminal-games/index.html',token,headers=member_headers)[0] not in (401,403):
+                raise RuntimeError('Revoked tester can still read protected assets')
+            json_account('POST','/api/v1/admin/users',token,{'action':'staging_access','id':created['id'],'allowed':True},admin_headers)
+            _,member_cookie=json_account('POST','/api/v1/auth/login',token,member,origin)
+            member_headers={'Cookie':member_cookie.split(';')[0]}
+            json_account('POST','/api/v1/admin/users',token,{'action':'delete','id':created['id']},admin_headers,status=400)
+            deleted,_=json_account('POST','/api/v1/admin/users',token,{'action':'delete','id':created['id'],'confirmation':created['cinterforge_id']},admin_headers)
+            if deleted.get('deleted') != 1: raise RuntimeError('Staging tester deletion failed')
+            check('/api/v1/accounts/me',401,member_headers)
+            json_account('POST','/api/v1/auth/login',token,member,origin,status=401)
+            next_invitation,_=json_account('POST','/api/v1/admin/users',token,{'action':'staging_invite','label':'Re-enrollment'},admin_headers)
+            _,pending_cookie = json_account('POST','/api/v1/auth/signup',token,dict(member,invitation=next_invitation['code']),origin)
+            pending_headers={'Cookie':pending_cookie.split(';')[0]}
+            pending = json.loads(check('/api/v1/accounts/me',200,pending_headers))
+            if pending['id']==created['id'] or pending['cinterforge_id']==created['cinterforge_id']:
+                raise RuntimeError('Deleted tester identity was reused')
+            if pending['staging_access'] is not False: raise RuntimeError('Recreated user was automatically admitted')
+            check('/api/initialize',403,pending_headers)
+            json_account('POST','/api/v1/auth/logout',token,{},dict(origin,**pending_headers,**{'X-CSRF-Token':pending['csrf_token']}))
+            check('/api/v1/accounts/me',401,pending_headers)
+        with running(worker_runtime,project,token,'StagingRestart'):
+            if account_request('GET','/api/v1/accounts/me',token,headers=admin_headers)[0]!=200:
+                raise RuntimeError('Staging session failed to survive restart')
+            if account_request('GET','/terminal-games/index.html',token,headers=member_headers)[0] not in (401,403):
+                raise RuntimeError('Revocation did not survive restart')
 
 
 OWNER_HEADER = 'X-Cinter-Probe'

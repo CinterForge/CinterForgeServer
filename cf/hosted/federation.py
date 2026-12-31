@@ -21,7 +21,7 @@ from urllib.parse import urlencode, urlsplit
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, RegistryError, digest,
                                  session, session_by_digest, verify_password, migrate,
                                  federation_confirmation_recent, issue_session, provision_verified_user,
-                                 password_signin_available)
+                                 password_signin_available, staging_mode, require_staging_access, redeem_enrollment_invitation)
 
 # Fixed providers: no caller-defined token/userinfo endpoints or issuer URLs.
 PROVIDERS = {
@@ -145,19 +145,31 @@ APPLE_KEY_PATH = 'CINTER_AUTH_APPLE_KEY_PATH'
 APPLE_ISSUER = 'https://appleid.apple.com'
 
 
+class ProviderConfigurationError(ValueError):
+    """Fixed diagnostic text only; never include credential values."""
+
+
 class AppleSigner:
     """Use the registered P-256 key only in the account authority."""
     def __init__(self, client, team, key_id, pem):
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import ec
-        if (not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,254}', client)
-                or not isinstance(team, str) or not re.fullmatch(r'[A-Z0-9]{10}', team)
-                or not isinstance(key_id, str) or not re.fullmatch(r'[A-Z0-9]{10}', key_id)
-                or not isinstance(pem, str) or not 1 <= len(pem) <= 16384):
-            raise ValueError('Invalid Apple signing configuration')
-        private_key = serialization.load_pem_private_key(pem.encode('ascii'), password=None)
+        for field, value, pattern in (
+            ('CINTER_AUTH_APPLE_CLIENT_ID', client, r'[A-Za-z0-9][A-Za-z0-9.-]{0,254}'),
+            (APPLE_TEAM, team, r'[A-Z0-9]{10}'),
+            (APPLE_KEY_ID, key_id, r'[A-Z0-9]{10}'),
+        ):
+            if not isinstance(value, str) or not re.fullmatch(pattern, value):
+                raise ProviderConfigurationError(field + ': missing or invalid identifier')
+        if not isinstance(pem, str) or not 1 <= len(pem) <= 16384:
+            raise ProviderConfigurationError(APPLE_KEY + ': missing or invalid PEM (or check ' + APPLE_KEY_PATH + ')')
+        try:
+            private_key = serialization.load_pem_private_key(pem.encode('ascii'), password=None)
+        except Exception:
+            # Cryptography exceptions may include sensitive backend details.
+            raise ProviderConfigurationError(APPLE_KEY + ': expected an unencrypted PEM private key') from None
         if not isinstance(private_key, ec.EllipticCurvePrivateKey) or not isinstance(private_key.curve, ec.SECP256R1):
-            raise ValueError('Apple signing requires a P-256 private key')
+            raise ProviderConfigurationError(APPLE_KEY + ': Apple signing requires a P-256 private key')
         self.client, self.team, self.key_id, self.key = client, team, key_id, private_key
 
     def client_secret(self):
@@ -170,7 +182,7 @@ class AppleSigner:
                           algorithm='ES256', headers={'kid': self.key_id})
 
 
-def developer_credentials():
+def developer_credentials(*, required=False):
     """Read the existing private CinterForge provider config, never a new file.
 
     Local development and hosted secrets have separate trust boundaries. Do
@@ -182,9 +194,13 @@ def developer_credentials():
                   [Path.home() / 'dev/config.json', Path.home() / 'cfdev/config.json'])
     steam_fallback = os.environ.get('STEAM_API_KEY', '').strip()
     settings = {}
+    found_provider = False
+    found_file = False
     for path in candidates:
+        source = 'CINTERFORGE_CONFIG_JSON' if explicit else ('~/dev/config.json' if path == candidates[0] else '~/cfdev/config.json')
         if not path.is_file():
             continue
+        found_file = True
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(data, dict):
@@ -203,7 +219,12 @@ def developer_credentials():
             if not isinstance(provider, dict) or not isinstance(provider.get('env', {}), dict):
                 raise ValueError('Invalid ucreg_auth provider')
             if provider.get('enabled') is False:
+                if required:
+                    raise RuntimeError(source + ': providers.ucreg_auth.enabled is false')
                 return {}
+            if required and 'env' not in provider:
+                raise RuntimeError(source + ': missing providers.ucreg_auth.env')
+            found_provider = True
             settings = dict(provider.get('env', {}))
             # Only the local owner resolves a private filesystem path. The
             # portable Worker receives the PEM through its existing secret binding.
@@ -221,15 +242,24 @@ def developer_credentials():
                         raise ValueError('Invalid Apple private key size')
                     settings[APPLE_KEY] = pem.decode('ascii')
                 except (OSError, ValueError, UnicodeError):
+                    if required:
+                        raise RuntimeError(source + ': providers.ucreg_auth.env.' + APPLE_KEY_PATH +
+                                           ': cannot read valid PEM; specify exactly one private key source') from None
                     # Disable only the misconfigured provider; never fall back
                     # to a static JWT when an explicit key path failed.
                     settings[APPLE_KEY] = ''
                     logging.getLogger(__name__).warning('UCReg: unable to read configured Apple private key')
             break
         except (OSError, UnicodeError, ValueError):
+            if required:
+                raise RuntimeError(source + ': cannot read valid JSON configuration with a providers.ucreg_auth.env object') from None
             # Do not leak a malformed file's contents or abort ordinary Dev.
             logging.getLogger(__name__).warning('UCReg: unable to read private developer provider configuration')
             return {}
+    if required and not found_provider:
+        if not found_file:
+            raise RuntimeError('Developer configuration not found: ' + ('CINTERFORGE_CONFIG_JSON' if explicit else '~/dev/config.json or ~/cfdev/config.json'))
+        raise RuntimeError('Developer configuration is missing providers.ucreg_auth')
     if not any(key in settings for key in ('CINTER_AUTH_DISCORD_CLIENT_ID', 'CINTER_AUTH_DISCORD_CLIENT_SECRET')):
         settings.update(shared_discord_client(candidates))
     if not settings.get('STEAM_API_KEY') and steam_fallback:
@@ -237,12 +267,16 @@ def developer_credentials():
     return settings
 
 
-def provider_settings(settings):
+def provider_settings(settings, *, strict=False):
     # Only federation configuration, never unrelated credentials in config.json.
     names = {f'CINTER_AUTH_{name.upper()}_{suffix}' for name in PROVIDERS if name != 'cloudflare'
              for suffix in ('CLIENT_ID', 'CLIENT_SECRET')}
     names.update(('CINTER_AUTH_STEAM_ENABLED', 'CINTER_AUTH_CLOUDFLARE_CLIENT_ID', 'STEAM_API_KEY',
                   APPLE_TEAM, APPLE_KEY_ID, APPLE_KEY))
+    if strict:
+        invalid = sorted(key for key in names if key in settings and not isinstance(settings[key], str))
+        if invalid:
+            raise RuntimeError('providers.ucreg_auth.env: expected text for ' + ', '.join(invalid))
     return {key: value for key, value in settings.items() if key in names and isinstance(value, str)}
 
 
@@ -276,15 +310,18 @@ class FederationCore:
             if name == 'apple' and any(field in settings for field in (APPLE_TEAM, APPLE_KEY_ID, APPLE_KEY, APPLE_KEY_PATH)):
                 try:
                     if secret:
-                        raise ValueError('Ambiguous Apple signing configuration')
+                        raise ProviderConfigurationError(prefix+'_CLIENT_SECRET: remove the static secret when using Apple key signing')
                     self.apple_signer = AppleSigner(client, settings.get(APPLE_TEAM),
                                                      settings.get(APPLE_KEY_ID), settings.get(APPLE_KEY))
-                except Exception:
-                    # Crypto exceptions may contain private PEM bytes or
-                    # backend diagnostics. Do not propagate or log them.
+                except ProviderConfigurationError as exc:
                     if self.secure:
-                        raise RuntimeError('Invalid Apple signing configuration') from None
+                        raise RuntimeError('Invalid Apple signing configuration: '+str(exc)) from None
                     logging.getLogger(__name__).warning('UCReg: invalid developer Apple signing configuration')
+                    continue
+                except Exception:
+                    if self.secure:
+                        raise RuntimeError('Apple signing runtime initialization failed') from None
+                    logging.getLogger(__name__).warning('UCReg: Apple signing runtime initialization failed')
                     continue
                 self.config[name] = (client, '')
                 continue
@@ -295,7 +332,7 @@ class FederationCore:
                     continue
                 if not isinstance(client, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', client):
                     if self.secure:
-                        raise RuntimeError('Invalid Cloudflare OAuth client ID')
+                        raise RuntimeError('Invalid Cloudflare OAuth client ID: CINTER_AUTH_CLOUDFLARE_CLIENT_ID must contain 32 hexadecimal characters')
                     logging.getLogger(__name__).warning('UCReg: invalid developer Cloudflare OAuth client ID')
                     continue
                 self.config[name] = (client, '')
@@ -309,7 +346,9 @@ class FederationCore:
                 continue
             if not all(isinstance(value, str) and value.strip() for value in (client, secret)):
                 if self.secure:
-                    raise RuntimeError('Incomplete provider configuration: '+name)
+                    missing = [prefix+'_'+suffix for suffix,value in (('CLIENT_ID',client),('CLIENT_SECRET',secret))
+                                   if not isinstance(value,str) or not value.strip()]
+                    raise RuntimeError('Incomplete provider configuration: '+name+'; missing or invalid '+', '.join(missing))
                 logging.getLogger(__name__).warning('UCReg: incomplete developer provider configuration: %s', name)
                 continue
             self.config[name] = (client, secret)
@@ -332,13 +371,16 @@ class FederationCore:
     def provider_status(self, request):
         def check(db):
             try:
-                user = session(db, request)
+                user = session(db, request, allow_pending=True)
             except RegistryError as exc:
                 if exc.status != 401:
                     raise
                 return True
             return not federation_confirmation_recent(user['federation_confirmed_at'])
-        return {'providers': sorted(self.config), 'link_confirmation_required': self.transaction(check)}
+        result = {'providers': sorted(self.config), 'link_confirmation_required': self.transaction(check)}
+        if self.transaction(staging_mode):
+            result['staging'] = True
+        return result
 
     async def begin(self, request, body, *, handoff=None):
         name = body.get('provider')
@@ -353,6 +395,9 @@ class FederationCore:
         resource = body.get('resource', '')
         if resource != '' and (resource != 'minecraft' or name != 'microsoft' or mode != 'link'):
             raise RegistryError('Invalid resource authorization action')
+        invitation = body.get('invitation', '')
+        if invitation and (mode!='login' or not isinstance(invitation,str) or not re.fullmatch('[0-9a-f]{64}', invitation)):
+            raise RegistryError('Invalid staging invitation', 400)
         state, browser, verifier = (secrets.token_urlsafe(48) for _ in range(3))
         confirmed = None
         if mode == 'link':
@@ -411,13 +456,23 @@ class FederationCore:
                     db.execute('UPDATE sessions SET federation_confirmed_at=? WHERE digest=?',
                                (int(time.time()), session_digest))
             else:
-                try: session(db,request)
+                try: session(db,request,allow_pending=True)
                 except RegistryError as exc:
                     if exc.status != 401: raise
                 else: raise RegistryError('Sign out before signing in with another identity', 409)
             db.execute('DELETE FROM federation_flows WHERE expires<=?', (int(time.time()),))
             db.execute('INSERT INTO federation_flows(state,browser,provider,user_id,session_digest,verifier,expires,resource) VALUES (?,?,?,?,?,?,?,?)',
                        (digest(state),digest(browser),name,user_id,session_digest,verifier,int(time.time())+AGE,resource))
+            if staging_mode(db):
+                if invitation:
+                    # The invitation is bound to this flow and redeemed only
+                    # after the provider subject is verified. No email matching.
+                    invite_digest = digest(invitation)
+                    if not db.execute('SELECT 1 FROM staging_invitations WHERE code_digest=? AND expires>?', (invite_digest,int(time.time()))).fetchone():
+                        raise RegistryError('Invalid or expired staging invitation',403)
+                    db.execute('UPDATE federation_flows SET staging_invite=? WHERE state=?',(invite_digest,digest(state)))
+            elif invitation:
+                raise RegistryError('Staging invitations are unavailable',400)
             if handoff is not None:
                 db.execute('DELETE FROM native_federation_handoffs WHERE expires<=?',(int(time.time()),))
                 if db.execute('SELECT COUNT(*) FROM native_federation_handoffs').fetchone()[0]>=64:
@@ -791,6 +846,8 @@ class FederationCore:
                 raise RegistryError('Native authorization requires its original browser return',401)
             db.execute('DELETE FROM federation_flows WHERE state=?',(state_digest,))
             result = {key: flow[key] for key in ('user_id','session_digest','verifier','resource')}
+            if staging_mode(db):
+                result['staging_invite'] = flow['staging_invite']
             if flow['user_id'] is not None:
                 actor = db.execute('SELECT session_version FROM users WHERE id=?',(flow['user_id'],)).fetchone()
                 result['session_version'] = actor[0] if actor else None
@@ -852,7 +909,7 @@ class FederationCore:
                 else:
                     try:
                         if native: session_by_digest(db,handoff['original_session'])
-                        else: session(db,request)
+                        else: session(db,request,allow_pending=True)
                     except RegistryError as exc:
                         if exc.status != 401: raise
                     else: raise RegistryError('Account changed during sign-in',409)
@@ -861,10 +918,15 @@ class FederationCore:
                         # A disabled/deleted linked owner is not a new user.
                         if not user: raise RegistryError('Account access is unavailable',403)
                     else:
+                        if staging_mode(db):
+                            redeem_enrollment_invitation(db, flow.get('staging_invite',''))
                         user = provision_verified_user(db, name, subject)
-                    if not native:
+                    # Invitation authorizes membership, not staging access.
+                    if native:
+                        require_staging_access(db, user['id'])
+                    else:
                         token,csrf = secrets.token_hex(32),secrets.token_hex(32)
-                        issue_session(db, token, user['id'], user['session_version'], csrf)
+                        issue_session(db, token, user['id'], user['session_version'], csrf, allow_pending=staging_mode(db))
                 # Refresh display metadata only after the verified link or
                 # existing sign-in has succeeded. A missing optional claim must
                 # not erase previously supplied profile information.

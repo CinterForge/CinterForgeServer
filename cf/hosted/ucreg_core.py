@@ -263,14 +263,41 @@ def valid_csrf(expected, supplied):
     return isinstance(supplied, str) and bool(re.fullmatch(r'[0-9a-f]{64}', supplied)) and hmac.compare_digest(expected, supplied)
 
 
-def session(db, request, roles=None, mutate=False):
+def staging_mode(db):
+    # Explicitly initialized in the independent staging ledger, never inferred
+    # from the request hostname, headers or the existence of an HTTPS origin.
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staging_grants'").fetchone() is not None
+
+
+def redeem_enrollment_invitation(db, invitation_digest):
+    # Called inside the account-creation transaction by both signup methods.
+    # A failed creation must roll back consumption; a successful one is single-use.
+    if not invitation_digest or not db.execute(
+            'DELETE FROM staging_invitations WHERE code_digest=? AND expires>?',
+            (invitation_digest, int(time.time()))).rowcount:
+        raise RegistryError('A valid CinterForge invitation is required for a new account',403)
+
+
+def has_staging_access(db, user_id):
+    if not staging_mode(db):
+        return True
+    return db.execute("""SELECT 1 FROM users u WHERE u.id=? AND u.is_active=1
+        AND (u.role='admin' OR EXISTS(SELECT 1 FROM staging_grants g WHERE g.user_id=u.id))""", (user_id,)).fetchone() is not None
+
+
+def require_staging_access(db, user_id):
+    if not has_staging_access(db, user_id):
+        raise RegistryError('Staging access has not been granted', 403)
+
+
+def session(db, request, roles=None, mutate=False, *, allow_pending=False):
     token = request.cookies.get(COOKIE, '')
     if not re.fullmatch(r'[0-9a-f]{64}', token):
         raise RegistryError('Not logged in', 401)
-    return session_by_digest(db,digest(token),roles,mutate,request.headers if mutate else None)
+    return session_by_digest(db,digest(token),roles,mutate,request.headers if mutate else None, allow_pending=allow_pending)
 
 
-def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None):
+def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None, *, allow_pending=False):
     """Recheck an already authenticated server-side session reference."""
     if not isinstance(token_digest,str) or not re.fullmatch(r'[0-9a-f]{64}',token_digest):
         raise RegistryError('Not logged in',401)
@@ -280,6 +307,8 @@ def session_by_digest(db, token_digest, roles=None, mutate=False, headers=None):
         (token_digest, int(time.time()))).fetchone()
     if not user:
         raise RegistryError('Session expired or account access changed', 401)
+    if not allow_pending:
+        require_staging_access(db, user['id'])
     if roles and user['role'] not in roles:
         raise RegistryError('Forbidden', 403)
     if mutate and not valid_csrf(user['csrf'], (headers or {}).get('X-CSRF-Token','')):
@@ -292,7 +321,9 @@ def federation_confirmation_recent(confirmed_at, now=None):
     return type(confirmed_at) is int and 0 <= now-confirmed_at < FEDERATION_CONFIRM_AGE
 
 
-def issue_session(db, token, user_id, version, csrf):
+def issue_session(db, token, user_id, version, csrf, *, allow_pending=False):
+    if not allow_pending:
+        require_staging_access(db, user_id)
     now = int(time.time())
     db.execute('INSERT INTO sessions(digest,user_id,session_version,csrf,expires,federation_confirmed_at) VALUES (?,?,?,?,?,?)',
                (digest(token), user_id, version, csrf, now+SESSION_AGE, now))

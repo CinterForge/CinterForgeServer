@@ -21,7 +21,7 @@ from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, CARD_COLUMNS, RegistryErr
     digest, password_hash, verify_password, text_field, email_field, row_id,
     active_field, role_field, scope_field, expiration, provision_account,
     account_snapshot, valid_csrf, session, issue_session, SCHEMA, migrate_accounts, migrate,
-    internal_federated_email, password_signin_available)
+    internal_federated_email, password_signin_available, staging_mode, require_staging_access, has_staging_access, redeem_enrollment_invitation)
 
 def login(transaction, email, password, previous):
     # Verify outside the write transaction; recheck version/hash before
@@ -41,8 +41,48 @@ def login(transaction, email, password, previous):
         db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
         if re.fullmatch(r'[0-9a-f]{64}', previous or ''):
             db.execute('DELETE FROM sessions WHERE digest=?', (digest(previous),))
-        issue_session(db, token, user['id'], current['session_version'], csrf)
+        issue_session(db, token, user['id'], current['session_version'], csrf, allow_pending=staging_mode(db))
         return token, csrf, current['role']
+    return transaction(issue)
+
+
+def enroll_with_password(transaction, request, body):
+    """Invitation-only password enrollment in the isolated staging ledger.
+
+    An email here is a chosen login name, not proof of mailbox ownership.
+    Never link by email, overwrite an account, or grant staging privileges.
+    """
+    email = email_field(body)
+    code = body.get('invitation')
+    if not isinstance(code, str) or not re.fullmatch(r'[0-9a-f]{64}', code):
+        raise RegistryError('A valid CinterForge invitation is required for a new account',403)
+    invite = digest(code)
+    def check(db):
+        if not staging_mode(db):
+            raise RegistryError('Invitation enrollment is unavailable',404)
+        try:
+            session(db, request, allow_pending=True)
+        except RegistryError as exc:
+            if exc.status != 401:
+                raise
+        else:
+            raise RegistryError('Sign out before creating another account',409)
+        if not db.execute('SELECT 1 FROM staging_invitations WHERE code_digest=? AND expires>?',
+                          (invite,int(time.time()))).fetchone():
+            raise RegistryError('A valid CinterForge invitation is required for a new account',403)
+        if db.execute('SELECT 1 FROM users WHERE email=?',(email,)).fetchone():
+            raise RegistryError('An account already uses this email. Sign in instead.',409)
+    transaction(check)
+    stored = password_hash(body.get('password'))
+    token, csrf = secrets.token_hex(32), secrets.token_hex(32)
+    def issue(db):
+        check(db)
+        redeem_enrollment_invitation(db, invite)
+        identifier = create(db,'users',{'email':email,'password_hash':stored,'role':'member','is_active':1})
+        provision_account(db, identifier)
+        db.execute('DELETE FROM sessions WHERE expires<=?',(int(time.time()),))
+        issue_session(db,token,identifier,0,csrf,allow_pending=True)
+        return token,csrf,'member'
     return transaction(issue)
 
 
@@ -58,6 +98,8 @@ def one(cursor):
 def authorize(db, request, scope, roles=None, mutate=False):
     if 'Authorization' not in request.headers:
         return session(db, request, roles, mutate)
+    if staging_mode(db):
+        raise RegistryError('Staging requires an approved tester session', 403)
     match = re.fullmatch(r'Bearer ([a-fA-F0-9]{32,64})', request.headers['Authorization'], re.I)
     if not match:
         raise RegistryError('Invalid API token', 401)
@@ -160,7 +202,7 @@ def success(**data):
 
 
 def logout_session(db, request, csrf):
-    user = session(db, request)
+    user = session(db, request, allow_pending=True)
     if not valid_csrf(user['csrf'], csrf):
         raise RegistryError('Invalid CSRF token', 403)
     db.execute('DELETE FROM sessions WHERE digest=?', (digest(request.cookies[COOKIE]),))
@@ -174,9 +216,11 @@ class AccountAPI:
         if 'Authorization' in request.headers:
             raise RegistryError('Account access requires a browser session', 401)
         def operation(db):
-            user = dict(session(db, request))
+            user = dict(session(db, request, allow_pending=True))
             user.pop('federation_confirmed_at', None)
             user.update(account_snapshot(db, user['id']))
+            if staging_mode(db):
+                user['staging_access'] = has_staging_access(db, user['id'])
             stored = db.execute('SELECT password_hash FROM users WHERE id=?', (user['id'],)).fetchone()[0]
             user['password_configured'] = password_signin_available(user['email'], stored)
             if internal_federated_email(user['email']):
@@ -184,6 +228,11 @@ class AccountAPI:
                 identities = user['connected_identities']
                 user['display_name'] = next((i['name'] for i in identities if i['name']),
                     next((i['email'] for i in identities if i['email']), user['cinterforge_id']))
+            if user.get('staging_access') is False:
+                # Pending sessions identify only their own account and can sign out.
+                # The ordinary session guard still rejects every protected operation.
+                user = {key: user[key] for key in ('id','email','role','csrf','cinterforge_id','staging_access') } | {
+                    'display_name': user.get('display_name',''), 'owned_skus': [], 'entitlements': []}
             return user
         user = self.transaction(operation)
         user['csrf_token'] = user.pop('csrf')
@@ -273,6 +322,48 @@ class AccountAPI:
             if 'Authorization' in request.headers:
                 raise RegistryError('User administration requires an administrator session',403)
             session(db, request, {'admin'}, action!='read')
+            stage = staging_mode(db)
+            if action in ('staging_invite', 'staging_invite_copy', 'staging_invite_revoke', 'staging_access'):
+                if not stage:
+                    raise RegistryError('Staging administration is unavailable', 404)
+                if action == 'staging_invite':
+                    label = text_field(body, 'label', required=True, maximum=120)
+                    code = secrets.token_hex(32)
+                    now = int(time.time())
+                    db.execute('DELETE FROM staging_invitations WHERE expires<=?', (now,))
+                    if db.execute('SELECT COUNT(*) FROM staging_invitations').fetchone()[0] >= 100:
+                        raise RegistryError('Revoke an outstanding invitation before creating another', 409)
+                    db.execute('INSERT INTO staging_invitations(code_digest,label,expires,copy_code) VALUES (?,?,?,?)',
+                               (digest(code), label, now+86400, code))
+                    return success(code=code, expires=now+86400)
+                if action in ('staging_invite_revoke', 'staging_invite_copy'):
+                    reference = text_field(body, 'reference', required=True, maximum=64)
+                    if not re.fullmatch('[0-9a-f]{64}', reference):
+                        raise RegistryError('Invalid invitation reference')
+                    if action == 'staging_invite_copy':
+                        invite = db.execute('SELECT copy_code,expires FROM staging_invitations WHERE code_digest=? AND expires>?', (reference,int(time.time()))).fetchone()
+                        if not invite:
+                            raise RegistryError('Invitation expired or no longer exists',404)
+                        if not invite['copy_code'] or digest(invite['copy_code']) != reference:
+                            raise RegistryError('This older invitation cannot be copied. Create a new invitation if needed.',409)
+                        return success(code=invite['copy_code'],expires=invite['expires'])
+                    return success(deleted=db.execute('DELETE FROM staging_invitations WHERE code_digest=?',(reference,)).rowcount)
+                identifier = row_id(body)
+                allowed = body.get('allowed')
+                if type(allowed) is not bool:
+                    raise RegistryError('Invalid staging access')
+                target = db.execute('SELECT role FROM users WHERE id=?',(identifier,)).fetchone()
+                if not target:
+                    raise RegistryError('User not found',404)
+                if target['role']=='admin':
+                    raise RegistryError('Administrators already have staging access; change their role or account status first',409)
+                if allowed:
+                    db.execute('INSERT OR IGNORE INTO staging_grants(user_id) VALUES (?)',(identifier,))
+                else:
+                    db.execute('DELETE FROM staging_grants WHERE user_id=?',(identifier,))
+                    db.execute('UPDATE users SET session_version=session_version+1 WHERE id=?',(identifier,))
+                    db.execute('DELETE FROM sessions WHERE user_id=?',(identifier,))
+                return success()
             if action == 'read':
                 sql = ('SELECT u.id,u.email,u.role,u.is_active,l.account_id AS cinterforge_id '
                        'FROM users u JOIN ucreg_account_links l ON l.user_id=u.id')
@@ -280,6 +371,17 @@ class AccountAPI:
                 for user in ([data] if isinstance(data,dict) else data or []):
                     if internal_federated_email(user['email']):
                         user['email'] = ''
+                    if stage:
+                        user['staging_access'] = has_staging_access(db, user['id'])
+                        if not user['email']:
+                            # Provider-reported email is display information only; never merge identities by email.
+                            profile = db.execute("SELECT profile_email,profile_name FROM linked_identities WHERE account_id=? ORDER BY CASE WHEN COALESCE(profile_email,'')!='' THEN 0 ELSE 1 END,provider,subject LIMIT 1", (user['cinterforge_id'],)).fetchone()
+                            if profile:
+                                user['provider_email'] = profile['profile_email'] or ''
+                                user['display_name'] = profile['profile_name'] or ''
+                if stage:
+                    invites = rows(db.execute('SELECT code_digest AS reference,label,expires,CASE WHEN copy_code IS NULL THEN 0 ELSE 1 END AS copyable FROM staging_invitations WHERE expires>? ORDER BY expires', (int(time.time()),)))
+                    return success(data=data, staging=True, invitations=invites)
                 return success(data=data)
             if action == 'create':
                 identifier = create(db,'users',{'email':email_field(body),'password_hash':password_hash(body.get('password')),
@@ -306,6 +408,23 @@ class AccountAPI:
             if old['role']=='admin' and old['is_active'] and removing_admin and db.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND is_active=1").fetchone()[0] <= 1:
                 raise RegistryError('Cannot remove the last active administrator',409)
             if action == 'delete':
+                if stage:
+                    # Staging testers may enroll again with a NEW invitation.
+                    # Ordinary account deletion retains identity reservations;
+                    # only this isolated staging ledger releases them for retesting.
+                    if old['role'] == 'admin':
+                        raise RegistryError('Administrator accounts cannot be deleted in staging',409)
+                    account = db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=?',(identifier,)).fetchone()
+                    if not account:
+                        raise RegistryError('Tester account mapping not found',409)
+                    if body.get('confirmation') != account[0]:
+                        raise RegistryError('Confirm the tester CinterForge ID before deleting',400)
+                    db.execute('DELETE FROM linked_identities WHERE account_id=?',(account[0],))
+                    db.execute('UPDATE credentials SET revoked=1 WHERE account_id=?',(account[0],))
+                    db.execute("UPDATE accounts SET minecraft_profile='' WHERE id=?",(account[0],))
+                    # Keep the historical account, publisher code, grants and
+                    # purchase/audit references. Never transfer them to a new user.
+                # Cascades remove sessions, staging grants and pending linked flows.
                 return success(deleted=db.execute('DELETE FROM users WHERE id=?',(identifier,)).rowcount)
             fields['session_version'] = old['session_version']+1
             count = update(db,'users',identifier,fields)
@@ -353,6 +472,8 @@ class AccountAPI:
 
     def search(self, request, body=None):
         def operation(db):
+            if staging_mode(db):
+                authorize(db, request, 'cards:read')
             return search_cards(db,text_field(request.query,'q'))
 
         return self.transaction(operation)
@@ -665,16 +786,52 @@ def import_local_snapshot(transaction, snapshot):
     return transaction(copy)
 
 
+def bootstrap_staging(transaction, email, password):
+    """Initialize a new staging ledger through the deployment-owned boundary only.
+
+    Never convert or import the local or production database. No HTTP route
+    exposes this function; the hosted ingress must supply deployment secrets.
+    """
+    def existing(db):
+        if not schema_exists(db):
+            return False
+        if not staging_mode(db):
+            raise RegistryError('Refusing to initialize staging in an existing non-staging ledger', 409)
+        # Additive migration: older hash-only invitations remain valid, but cannot be recovered.
+        if 'copy_code' not in {row[1] for row in db.execute('PRAGMA table_info(staging_invitations)')}:
+            db.execute('ALTER TABLE staging_invitations ADD COLUMN copy_code TEXT')
+        return True
+    if transaction(existing):
+        return False
+    email = email_field({'email': email})
+    hashed = password_hash(password)
+    def initialize(db):
+        if existing(db):
+            return False
+        install_local_schema(db)
+        db.execute('CREATE TABLE staging_grants (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE)')
+        db.execute('CREATE TABLE staging_invitations (code_digest TEXT PRIMARY KEY, label TEXT NOT NULL, expires INTEGER NOT NULL, copy_code TEXT)')
+        db.execute("ALTER TABLE federation_flows ADD COLUMN staging_invite TEXT NOT NULL DEFAULT ''")
+        db.execute('INSERT INTO users(email,password_hash,role) VALUES (?,?,?)', (email,hashed,'admin'))
+        provision_account(db, db.execute('SELECT id FROM users WHERE email=?', (email,)).fetchone()[0])
+        return True
+    return transaction(initialize)
+
+
 def bootstrap_local(transaction, email, password, snapshot=None):
     """Only the private local Worker launcher may provision the account store."""
     if snapshot is not None:
         return import_local_snapshot(transaction, snapshot)
-    if transaction(schema_exists):
+    def existing_local(db):
+        if staging_mode(db):
+            raise RegistryError('Staging ledger cannot be used by local bootstrap',409)
+        return schema_exists(db)
+    if transaction(existing_local):
         return False
     email = email_field({'email': email})
     hashed = password_hash(password)
     def create_database(db):
-        if schema_exists(db):
+        if existing_local(db):
             return False
         install_local_schema(db)
         db.execute('INSERT INTO users(email,password_hash,role) VALUES (?,?,?)', (email,hashed,'admin'))
