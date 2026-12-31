@@ -85,7 +85,7 @@ def source_inventory():
     # A producer recipe change must also invalidate an existing staging receipt.
     code_producer = terminal.parent / 'host/codeoss/producer.py'
     result['Terminal/host/codeoss/producer.py'] = runtime._hash(code_producer)
-    for name in ('staging_publish.py','cloudflare_target.py','cloudflare_runtime.py','federation_publish.py'):
+    for name in ('staging_publish.py','cloudflare_target.py','cloudflare_runtime.py','federation_publish.py','stripe_catalog.py'):
         result['Server/'+name]=runtime._hash(Path(__file__).with_name(name))
     return digest(canonical(result))
 
@@ -195,8 +195,9 @@ def upload_assets(token, account, site, manifest, hashes, *, production=False):
     return completion
 
 
-def private_settings(*, production=False):
-    values = developer_credentials(required=True)
+def private_settings(*, production=False, values=None):
+    if values is None:
+        values = developer_credentials(required=True)
     email_key = PRODUCTION_EMAIL if production else EMAIL
     try:
         email = email_field({'email':values.get(email_key)})
@@ -635,7 +636,8 @@ class StagingTarget:
             print(f'[{self.mode.capitalize()}] DRY RUN {PRODUCTION_HOST if self.production else HOST}; {len(current["assets"])} assets; no cloud access',flush=True)
             return
         if channel!=('release' if self.production else 'internal'): raise RuntimeError('Invalid hosted publication channel')
-        email,password,settings=private_settings(**self.options)
+        values = developer_credentials(required=True)
+        email,password,settings=private_settings(values=values, **self.options)
         token,zone,account=cloud.credentials()
         zone,account,fresh,attached=(production_preflight if self.production else cloud_preflight)(token,zone,account)
         script = PRODUCTION_SCRIPT if self.production else SCRIPT
@@ -652,6 +654,13 @@ class StagingTarget:
                 raise RuntimeError('Invalid previous staging publication receipt; preserving existing deployment and DNS') from None
             if fresh:
                 raise RuntimeError('Verified staging publication exists but Worker is missing; preserving data and DNS')
+        # The sandbox catalog is an optional, explicitly configured provider
+        # prerequisite. Production and dryrun never contact Stripe here.
+        if not self.production:
+            from cf.hosted.stripe_catalog import provision_sandbox
+            catalog = provision_sandbox(values)
+            if catalog is not None:
+                print(f'[Stripe] Verified {len(catalog)} sandbox license products and one-time prices; checkout disabled', flush=True)
         completion=upload_assets(token,account,self.site,current['assets'],current['sha256'], **self.options)
         if self.accepted_stage()[0]!=current: raise RuntimeError('Staging candidate changed during upload')
         if not fresh and active_deployment(token,script_path)!=previous:

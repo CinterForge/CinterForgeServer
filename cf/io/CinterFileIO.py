@@ -2146,12 +2146,15 @@ async def initializeServer(cinter):
   elif app_host == "Desktop":
     parsed_data["app_mode"] = "Desktop"
     parsed_data["default_workspace"] = "Terminal"
-    # This private desktop development build stages every bundled product.
-    # Development access is not a purchased entitlement or hosted account grant.
+    # Account rights are the default on every build. A private development
+    # owner may explicitly override them through its existing entitlement API.
     parsed_data["entitlements"] = []
+    parsed_data["entitlement_policy"] = "account"
+    parsed_data["workspace_access"] = "Account"
+    parsed_data["account_mode"] = True
     if native_desktop and parsed_data["build_mode"] == "Debug":
+      # Advertise developer control availability, not a grant of Full access.
       parsed_data["entitlement_policy"] = "developer"
-      parsed_data["workspace_access"] = "Full"
     parsed_data["workspace_buttons"] = True
     parsed_data["status_bar"] = True
     parsed_data["help_button"] = False

@@ -362,5 +362,87 @@ class HostedTests(unittest.TestCase):
         asyncio.run(exercise())
 
 
+class StripeCatalogTests(unittest.TestCase):
+    def setUp(self):
+        from cf.hosted import stripe_catalog
+        self.module = stripe_catalog
+        self.products = {}
+        self.prices = {}
+        self.writes = []
+        self.calls = 0
+
+    def http(self, url, *, method, headers, data):
+        from urllib.parse import urlsplit, parse_qs
+        self.calls += 1
+        parts = urlsplit(url)
+        self.assertEqual((parts.scheme, parts.netloc), ('https', 'api.stripe.com'))
+        self.assertEqual(headers['Authorization'], 'Bearer sk_test_fixture')
+        path = parts.path
+        if method == 'GET':
+            if path.startswith('/v1/products/'):
+                row = self.products.get(path.rsplit('/', 1)[1])
+                return (200, {}, json.dumps(row).encode()) if row else (404, {}, b'{"error":{"code":"resource_missing"}}')
+            self.assertEqual(path, '/v1/prices')
+            query = parse_qs(parts.query)
+            rows = [row for row in self.prices.values() if row['lookup_key'] == query['lookup_keys[]'][0]
+                    and row['active'] == (query['active'][0] == 'true')]
+            return 200, {}, json.dumps({'object':'list','has_more':False,'data':rows}).encode()
+        self.assertEqual(method, 'POST')
+        self.assertTrue(headers['Idempotency-Key'].startswith('cinterforge-catalog-'))
+        self.writes.append(path)
+        fields = {key: val[0] for key,val in parse_qs(data.decode()).items()}
+        if path == '/v1/products':
+            row = {'object':'product','id':fields['id'],'name':fields['name'],'active':True,'livemode':False,
+                   'metadata':{'cinterforge_sku':fields['metadata[cinterforge_sku]']}}
+            self.products[row['id']] = row
+        else:
+            self.assertEqual(path, '/v1/prices')
+            row = {'object':'price','id':'price_fixture_' + str(len(self.prices)), 'active':True,'livemode':False,
+                   'type':'one_time','billing_scheme':'per_unit','currency':fields['currency'],
+                   'unit_amount':int(fields['unit_amount']),'product':fields['product'],'lookup_key':fields['lookup_key']}
+            self.prices[row['id']] = row
+        return 200, {}, json.dumps(row).encode()
+
+    def provision(self):
+        return self.module.provision_sandbox({self.module.KEY:'sk_test_fixture'}, http=self.http)
+
+    def test_authored_catalog_idempotent(self):
+        catalog = self.provision()
+        self.assertEqual(set(catalog), {'code','publisher','voxel','media','vault','identifire','developer','designer','collectors','studio'})
+        self.assertEqual(sorted(p['unit_amount'] for p in self.prices.values()), [2000]*6+[3500]*3+[6000])
+        self.assertEqual(len(self.writes),20)
+        self.assertEqual(self.provision(),catalog)
+        self.assertEqual(len(self.writes),20)
+
+    def test_no_live_or_unconfigured_calls(self):
+        self.assertIsNone(self.module.provision_sandbox({},http=self.http))
+        self.assertIsNone(self.module.provision_sandbox({self.module.KEY:'sk_test_fixture'},production=True,http=self.http))
+        with self.assertRaisesRegex(RuntimeError,'never a live key'):
+            self.module.provision_sandbox({self.module.KEY:'sk_live_fixture'},http=self.http)
+        self.assertEqual(self.calls,0)
+
+    def test_conflict_before_any_write(self):
+        self.provision()
+        self.writes.clear()
+        self.products.pop('prod_cinterforge_code')
+        for key,row in list(self.prices.items()):
+            if row['product']=='prod_cinterforge_code':
+                self.prices.pop(key)
+            elif row['product']=='prod_cinterforge_studio':
+                row['unit_amount']=1
+        with self.assertRaisesRegex(RuntimeError,'Conflicting Stripe sandbox price: studio'):
+            self.provision()
+        self.assertEqual(self.writes,[])
+
+    def test_resume_after_interrupted_product_creation(self):
+        self.provision()
+        for key,row in list(self.prices.items()):
+            if row['product']=='prod_cinterforge_studio':
+                self.prices.pop(key)
+        self.writes.clear()
+        self.provision()
+        self.assertEqual(self.writes,['/v1/prices'])
+
+
 if __name__ == '__main__':
     unittest.main()

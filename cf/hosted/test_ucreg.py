@@ -2110,7 +2110,7 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
                     if failure=='security': raise RuntimeError('GET /api/v1/accounts/me: HTTP 200; expected 401')
                     if failure: raise RuntimeError('live shell hash differs')
                 with ExitStack() as stack:
-                    for obj,attr,value in ((target,'accepted_stage',(current,{})),(stage,'private_settings',('admin@example.test','fixture password',{})),(stage.cloud,'credentials',('token','zone','account')),(stage,'cloud_preflight',('zone','account',fresh,attached)),(stage,'upload_assets','completion'),(stage,'metadata',{}),(stage,'module_parts',('main.py',[]))):
+                    for obj,attr,value in ((target,'accepted_stage',(current,{})),(stage,'developer_credentials',{}),(stage,'private_settings',('admin@example.test','fixture password',{})),(stage.cloud,'credentials',('token','zone','account')),(stage,'cloud_preflight',('zone','account',fresh,attached)),(stage,'upload_assets','completion'),(stage,'metadata',{}),(stage,'module_parts',('main.py',[]))):
                         stack.enter_context(patch.object(obj,attr,return_value=value))
                     calls=stack.enter_context(patch.object(stage.cloud,'cf_request',side_effect=api))
                     stack.enter_context(patch.object(stage,'verify_live',side_effect=live))
