@@ -6,7 +6,7 @@ import sqlite3
 
 from workers import DurableObject, Response, WorkerEntrypoint
 from pyodide.ffi import create_proxy, JsException
-from cf.hosted.cloudflare_account import (AccountTransport, StagingTransport, STAGING_ORIGIN,
+from cf.hosted.cloudflare_account import (AccountTransport, StagingTransport, STAGING_ORIGIN, PRODUCTION_ORIGIN,
                                            staging_request, staging_asset_route, staging_byte_range,
                                            HEADER_NAMES, MAX_ASSET_BYTES, body_limit)
 from cf.hosted.account_api import bootstrap_staging
@@ -188,20 +188,21 @@ async def provider_http(method, url, *, data=None, headers=None):
 
 class AccountObject(SQLObject):
     async def dispatch_staging(self, message):
-        if getattr(self.env, 'APPLICATION_MODE', '') != 'staging':
+        mode = getattr(self.env, 'APPLICATION_MODE', '')
+        if mode not in ('staging', 'production'):
             raise RuntimeError('Hosted account ingress is not enabled')
         if not hasattr(self, 'staging_transport'):
             settings = json.loads(getattr(self.env, 'FEDERATION_SETTINGS', '{}'))
-            federation = FederationCore(self._transaction, STAGING_ORIGIN, settings, provider_http)
+            federation = FederationCore(self._transaction, PRODUCTION_ORIGIN if mode == 'production' else STAGING_ORIGIN, settings, provider_http)
             # Only deployment secrets can create the initial administrator.
             # No HTTP request, identity assertion or legacy snapshot is used.
             bootstrap_staging(self._transaction, getattr(self.env, 'STAGING_ADMIN_EMAIL', None),
-                              getattr(self.env, 'STAGING_ADMIN_PASSWORD', None))
+                              getattr(self.env, 'STAGING_ADMIN_PASSWORD', None), **({'production': True} if mode == 'production' else {}))
             self.staging_transport = StagingTransport(self._transaction, federation=federation)
         return json.dumps(await self.staging_transport.hosted(*json.loads(message)))
 
     async def dispatch(self, message):
-        if getattr(self.env, 'APPLICATION_MODE', '') == 'staging':
+        if getattr(self.env, 'APPLICATION_MODE', '') in ('staging', 'production'):
             raise RuntimeError('Private local account ingress is not available in staging')
         if not hasattr(self, 'transport'):
             federation = None
@@ -218,12 +219,27 @@ class AccountObject(SQLObject):
 
 
 class Default(WorkerEntrypoint):
+    def hosted_origin(self):
+        return PRODUCTION_ORIGIN if getattr(self.env, 'APPLICATION_MODE', '') == 'production' else STAGING_ORIGIN
+
+    def hosted_accounts(self):
+        return self.env.ACCOUNTS.getByName('production-accounts' if self.hosted_origin() == PRODUCTION_ORIGIN else 'staging-accounts')
+
+    def staging_headers(self, headers):
+        # Set the server-owned fingerprint before constructing either kind of
+        # response. Python Workers Response.headers is an HTTPMessageMapping,
+        # not a native JS Headers object; only the latter exposes .set().
+        build = getattr(self.env, 'STAGING_BUILD_SHA256', '')
+        if build:
+            headers['X-CinterForge-Staging-Build'] = build
+        return headers
+
     async def staging_admission(self, request):
         headers = {name: request.headers.get(name) for name in ('Cookie','Authorization')
                    if request.headers.get(name) is not None}
-        stub = self.env.ACCOUNTS.getByName('staging-accounts')
+        stub = self.hosted_accounts()
         result = json.loads(await stub.dispatch_staging(json.dumps([
-            'GET', STAGING_ORIGIN+'/api/v1/accounts/me', headers, '', None])))
+            'GET', self.hosted_origin()+'/api/v1/accounts/me', headers, '', None])))
         if result['status'] != 200:
             raise RegistryError('Staging sign-in required',result['status'])
         account = json.loads(result['body'])
@@ -237,7 +253,7 @@ class Default(WorkerEntrypoint):
         # to the assets service. Preserve ranges, never client cache validators.
         from js import Request as JSRequest, Response as JSResponse, Object
         from pyodide.ffi import to_js
-        path, public, entitlement = staging_asset_route(request.method, request.url)
+        path, public, entitlement = staging_asset_route(request.method, request.url, **({'origin': PRODUCTION_ORIGIN} if self.hosted_origin() == PRODUCTION_ORIGIN else {}))
         if not public:
             account = await self.staging_admission(request)
             if entitlement and entitlement not in account['entitlements']:
@@ -247,7 +263,7 @@ class Default(WorkerEntrypoint):
             raise RegistryError('Staging assets unavailable',503)
         # Workers Static Assets does not implement Range. Slice a bounded
         # asset only after authorization; normal GET remains streamed.
-        target = JSRequest.new(STAGING_ORIGIN+quote(path,safe='/'),to_js({
+        target = JSRequest.new(self.hosted_origin()+quote(path,safe='/'),to_js({
             'method':request.method,'redirect':'manual'},dict_converter=Object.fromEntries))
         target.headers.set('Accept-Encoding','identity')
         response = await assets.fetch(target)
@@ -294,14 +310,14 @@ class Default(WorkerEntrypoint):
                     headers['content-range'] = f'bytes {start}-{end}/{length}'
                     headers['content-length'] = str(end-start+1)
         outgoing = JSResponse.new(body,to_js({'status':status},dict_converter=Object.fromEntries))
-        for name,value in headers.items():
+        for name,value in self.staging_headers(headers).items():
             outgoing.headers.set(name,value)
         return outgoing
 
     async def staging_public_registry(self, request):
         from js import fetch, Headers, AbortSignal, Response as JSResponse, Object
         from pyodide.ffi import to_js
-        url, image = public_registry_target(request.method, request.url, STAGING_ORIGIN)
+        url, image = public_registry_target(request.method, request.url, self.hosted_origin())
         outgoing = Headers.new()
         outgoing.set('Accept-Encoding', 'identity')
         outgoing.set('Accept', 'image/jpeg,image/png,image/webp,image/gif' if image else 'application/zip,application/octet-stream')
@@ -331,10 +347,11 @@ class Default(WorkerEntrypoint):
                 body = None if request.method == 'HEAD' else await checked_registry_stream(upstream.body, length)
                 mime = 'application/zip'
             response = JSResponse.new(body, to_js({'status':200},dict_converter=Object.fromEntries))
-            for name,value in {'Content-Type':mime,'Content-Length':str(length),
-                               'Cache-Control':'no-store, no-transform',
-                               'Strict-Transport-Security':'max-age=31536000',
-                               'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}.items():
+            headers = self.staging_headers({'Content-Type':mime,'Content-Length':str(length),
+                                            'Cache-Control':'no-store, no-transform',
+                                            'Strict-Transport-Security':'max-age=31536000',
+                                            'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'})
+            for name,value in headers.items():
                 response.headers.set(name,value)
             return response
         except RegistryError:
@@ -350,14 +367,15 @@ class Default(WorkerEntrypoint):
             path = urlsplit(request.url).path
             if path in PUBLIC_REGISTRY_ROUTES:
                 phase = 'public Registry'
-                await self.staging_admission(request)
+                if self.hosted_origin() != PRODUCTION_ORIGIN:
+                    await self.staging_admission(request)
                 return await self.staging_public_registry(request)
             if not path.startswith('/api/v1/'):
                 return await self.staging_asset(request)
             phase = 'account'
             headers = {name: request.headers.get(name) for name in HEADER_NAMES
                        if request.headers.get(name) is not None}
-            target, _ = staging_request(request.method, request.url, headers)
+            target, _ = staging_request(request.method, request.url, headers, **({'origin': PRODUCTION_ORIGIN} if self.hosted_origin() == PRODUCTION_ORIGIN else {}))
             limit = body_limit(urlsplit(target).path)
             length = request.headers.get('Content-Length')
             if length and (not length.isdigit() or int(length) > limit):
@@ -370,7 +388,7 @@ class Default(WorkerEntrypoint):
                     payload = data.decode('utf-8')
                 except UnicodeError:
                     raise RegistryError('Invalid request encoding', 400) from None
-            stub = self.env.ACCOUNTS.getByName('staging-accounts')
+            stub = self.hosted_accounts()
             result = json.loads(await stub.dispatch_staging(json.dumps([
                 request.method, request.url, headers, payload,
                 request.headers.get('CF-Connecting-IP')])))
@@ -386,14 +404,20 @@ class Default(WorkerEntrypoint):
                   f'{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}', flush=True)
             result = AccountTransport.result({'error': f'Staging {phase} service unavailable'}, 503)
         result = StagingTransport.secure_result(result)
-        response = Response(result['body'], status=result['status'], headers=result['headers'])
+        response = Response(result['body'], status=result['status'],
+                            headers=self.staging_headers(result['headers']))
         if result.get('flow_cookie'):
             response.headers.append('Set-Cookie', result['flow_cookie'])
         return response
 
     async def fetch(self, request):
         mode = getattr(self.env, 'APPLICATION_MODE', '')
-        if mode == 'staging':
+        if mode == 'production' and urlsplit(request.url).netloc == 'www.ucreg.io':
+            if request.method not in ('GET','HEAD'):
+                return Response('Not found',status=404,headers={'Cache-Control':'no-store'})
+            parts=urlsplit(request.url)
+            return Response('',status=308,headers={'Location':PRODUCTION_ORIGIN+(parts.path or '/')+('?' + parts.query if parts.query else ''),'Cache-Control':'no-store'})
+        if mode in ('staging', 'production'):
             return await self.staging_fetch(request)
         if mode not in ('', 'local'):
             return Response('Not found', status=404)

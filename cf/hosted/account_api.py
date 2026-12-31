@@ -21,7 +21,7 @@ from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, CARD_COLUMNS, RegistryErr
     digest, password_hash, verify_password, text_field, email_field, row_id,
     active_field, role_field, scope_field, expiration, provision_account,
     account_snapshot, valid_csrf, session, issue_session, SCHEMA, migrate_accounts, migrate,
-    internal_federated_email, password_signin_available, staging_mode, require_staging_access, has_staging_access, redeem_enrollment_invitation)
+    internal_federated_email, password_signin_available, staging_mode, require_staging_access, has_staging_access, redeem_enrollment_invitation, production_mode, grant_invited_production_access)
 
 def login(transaction, email, password, previous):
     # Verify outside the write transaction; recheck version/hash before
@@ -80,6 +80,7 @@ def enroll_with_password(transaction, request, body):
         redeem_enrollment_invitation(db, invite)
         identifier = create(db,'users',{'email':email,'password_hash':stored,'role':'member','is_active':1})
         provision_account(db, identifier)
+        grant_invited_production_access(db, identifier)
         db.execute('DELETE FROM sessions WHERE expires<=?',(int(time.time()),))
         issue_session(db,token,identifier,0,csrf,allow_pending=True)
         return token,csrf,'member'
@@ -228,6 +229,7 @@ class AccountAPI:
                 identities = user['connected_identities']
                 user['display_name'] = next((i['name'] for i in identities if i['name']),
                     next((i['email'] for i in identities if i['email']), user['cinterforge_id']))
+            user['discord_comms_authorized'] = bool(db.execute("SELECT 1 FROM linked_identities WHERE account_id=? AND provider='discord' AND discord_grant<>''", (user['cinterforge_id'],)).fetchone())
             if user.get('staging_access') is False:
                 # Pending sessions identify only their own account and can sign out.
                 # The ordinary session guard still rejects every protected operation.
@@ -692,8 +694,11 @@ IDENTITY_PROFILE_COLUMNS = 'profile_name profile_email'
 
 def migration_columns(name, entries):
     columns = MIGRATION_TABLES[name]
-    if name == 'linked_identities' and entries and isinstance(entries[0], list) and len(entries[0]) == 5:
-        return columns + ' ' + IDENTITY_PROFILE_COLUMNS
+    if name == 'linked_identities' and entries and isinstance(entries[0], list):
+        if len(entries[0]) == 6:
+            return columns + ' ' + IDENTITY_PROFILE_COLUMNS + ' discord_grant'
+        if len(entries[0]) == 5:
+            return columns + ' ' + IDENTITY_PROFILE_COLUMNS
     if name == 'accounts' and entries and isinstance(entries[0], list) and len(entries[0]) == 5:
         return columns + ' minecraft_profile'
     if name == 'federation_flows' and entries and isinstance(entries[0], list) and len(entries[0]) == 8:
@@ -786,7 +791,7 @@ def import_local_snapshot(transaction, snapshot):
     return transaction(copy)
 
 
-def bootstrap_staging(transaction, email, password):
+def bootstrap_staging(transaction, email, password, *, production=False):
     """Initialize a new staging ledger through the deployment-owned boundary only.
 
     Never convert or import the local or production database. No HTTP route
@@ -796,7 +801,9 @@ def bootstrap_staging(transaction, email, password):
         if not schema_exists(db):
             return False
         if not staging_mode(db):
-            raise RegistryError('Refusing to initialize staging in an existing non-staging ledger', 409)
+            raise RegistryError('Refusing to initialize hosted accounts in an existing non-staging ledger', 409)
+        if production_mode(db) != production:
+            raise RegistryError('Refusing to initialize hosted accounts in a different ledger environment', 409)
         # Additive migration: older hash-only invitations remain valid, but cannot be recovered.
         if 'copy_code' not in {row[1] for row in db.execute('PRAGMA table_info(staging_invitations)')}:
             db.execute('ALTER TABLE staging_invitations ADD COLUMN copy_code TEXT')
@@ -809,6 +816,9 @@ def bootstrap_staging(transaction, email, password):
         if existing(db):
             return False
         install_local_schema(db)
+        if production:
+            db.execute('CREATE TABLE production_account_policy (version INTEGER NOT NULL CHECK(version=1))')
+            db.execute('INSERT INTO production_account_policy VALUES (1)')
         db.execute('CREATE TABLE staging_grants (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE)')
         db.execute('CREATE TABLE staging_invitations (code_digest TEXT PRIMARY KEY, label TEXT NOT NULL, expires INTEGER NOT NULL, copy_code TEXT)')
         db.execute("ALTER TABLE federation_flows ADD COLUMN staging_invite TEXT NOT NULL DEFAULT ''")

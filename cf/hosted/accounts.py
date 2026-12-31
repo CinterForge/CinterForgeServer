@@ -210,9 +210,9 @@ class Accounts:
 
     @staticmethod
     def migrate_identity_schema(db):
-        """Add private display metadata without replacing any identity or account."""
+        """Add private display metadata and explicitly consented Comms grant without replacing any identity or account."""
         columns = {row[1] for row in db.execute('PRAGMA table_info(linked_identities)')}
-        for name in ('profile_name', 'profile_email'):
+        for name in ('profile_name', 'profile_email', 'discord_grant'):
             if name not in columns:
                 db.execute("ALTER TABLE linked_identities ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''")
         if 'minecraft_profile' not in {row[1] for row in db.execute('PRAGMA table_info(accounts)')}:

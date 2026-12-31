@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlsplit, unquote
 
 from cf.hosted.accounts import AccountError, Accounts
 from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login, enroll_with_password
-from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode, digest
+from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode, production_mode, digest
 from cf.hosted.federation import FLOW_COOKIE, AGE, native_schema
 
 MAX_BODY = 1024 * 1024
@@ -36,6 +36,7 @@ def body_limit(path):
     return MAX_BODY
 HEADER_NAMES = ('Authorization', 'Cookie', 'Content-Type', 'X-CSRF-Token', 'Origin', 'X-Cinter-Browser-Origin', 'X-Cinter-Native-Federation')
 STAGING_ORIGIN = "https://staging.ucreg.io"
+PRODUCTION_ORIGIN = "https://ucreg.io"
 NATIVE_FLOW_COOKIE = 'cinterforge_native_auth_flow'
 COMPANION_RETURN = 'cinterforge-companion://account/return'
 
@@ -129,7 +130,7 @@ class AccountTransport:
         marker = headers.get('X-Cinter-Native-Federation')
         parts = urlsplit(target)
         try:
-            if self.federation is None or self.federation.origin != (STAGING_ORIGIN if hosted else 'http://localhost:20380'):
+            if self.federation is None or self.federation.origin not in ((STAGING_ORIGIN, PRODUCTION_ORIGIN) if hosted else ('http://localhost:20380',)):
                 raise RegistryError('Native browser federation is unavailable',503)
             if len(payload.encode('utf-8'))>MAX_BODY or len(parts.query)>16384:
                 raise RegistryError('Request too large',413)
@@ -151,9 +152,16 @@ class AccountTransport:
                 if not isinstance(body,dict): raise RegistryError('JSON object required')
                 if route==('POST','/api/v1/auth/native/start' if hosted else '/api/v1/auth/start'):
                     if hosted and body.get('invitation'):
-                        raise RegistryError('Create invited accounts in the staging website first',403)
+                        raise RegistryError('Create invited accounts on the UCReg website first',403)
                     self.rate('native-federation-start',30,300)
                     return self.result(await self.federation.begin_native(request,body))
+                if hosted and route==('POST','/api/v1/auth/native/discord/session'):
+                    return self.result(await self.federation.discord_session(request))
+                if hosted and route==('POST','/api/v1/auth/native/apple/start'):
+                    return self.result(await self.federation.begin_apple_device(request,body))
+                if hosted and route==('POST','/api/v1/auth/native/apple/complete'):
+                    status,token = await self.federation.complete_apple_device(request,body)
+                    return self.result({'status':status},token=token)
                 if route==('POST','/api/v1/auth/native/claim'):
                     status,token = self.federation.claim_native(request,body.get('claim'),cancel=body.get('cancel',False))
                     return self.result({'status':status},token=token)
@@ -177,6 +185,9 @@ class AccountTransport:
                 self.rate('native-federation-callback',60,300)
                 # Ignore external browser UCReg sessions and private headers.
                 request.cookies[FLOW_COOKIE] = cookies[NATIVE_FLOW_COOKIE].value if NATIVE_FLOW_COOKIE in cookies else ''
+                state = dict(pairs).get('state','')
+                client = self.transaction(lambda db: db.execute('SELECT client FROM native_federation_handoffs WHERE state=?',(digest(state),)).fetchone())
+                companion_return = hosted and client is not None and client[0] == 'companion'
                 try:
                     await self.federation.complete(request,parts.path.rsplit('/',1)[1],pairs,native=True)
                 except RegistryError:
@@ -184,8 +195,8 @@ class AccountTransport:
                     # The claim, not the browser, delivers the saved failure.
                     if not hosted:
                         raise
-                response = self.result({'status':'complete'} if not hosted else {}, 303 if hosted else 200)
-                if hosted:
+                response = self.result({} if companion_return else {'status':'complete','message':'Return to CinterForge to continue.'}, 303 if companion_return else 200)
+                if companion_return:
                     response['headers']['Location'] = COMPANION_RETURN
                 response['headers']['Set-Cookie'] = f'{NATIVE_FLOW_COOKIE}=; Path=/api/v1/auth/; HttpOnly; SameSite=Lax; Max-Age=0'
                 return response
@@ -268,7 +279,10 @@ class AccountTransport:
 # Only the reviewed HTTPS account endpoints are admitted. Local bootstrap,
 # native Java observation and private host markers remain unavailable.
 # Companion handoff requires the same origin, one-use ticket and separate claim.
-STAGING_NATIVE = frozenset({('POST', '/api/v1/auth/native/start'),
+STAGING_NATIVE = frozenset({('POST', '/api/v1/auth/native/discord/session'),
+                            ('POST', '/api/v1/auth/native/apple/start'),
+                            ('POST', '/api/v1/auth/native/apple/complete'),
+                            ('POST', '/api/v1/auth/native/start'),
                             ('POST', '/api/v1/auth/native/claim'),
                             ('GET', '/api/v1/auth/native/launch')})
 STAGING_PUBLIC = frozenset({('GET', '/api/v1/auth/providers'),
@@ -278,14 +292,14 @@ STAGING_PUBLIC = frozenset({('GET', '/api/v1/auth/providers'),
 STAGING_ROUTES = frozenset(JSON_ROUTES) | STAGING_PUBLIC | STAGING_NATIVE | {('POST', '/api/v1/registry/bulk')}
 
 
-def staging_request(method, url, headers):
+def staging_request(method, url, headers, *, origin=STAGING_ORIGIN):
     """Validate the actual HTTPS request, not client-supplied ingress markers.
 
     Return the canonical target and only the public HTTP header allowlist.
     Cloudflare's outer Worker is the sole caller of the staging DO.
     """
     parts = urlsplit(url)
-    if (parts.scheme != 'https' or parts.netloc != urlsplit(STAGING_ORIGIN).netloc
+    if (parts.scheme != 'https' or parts.netloc != urlsplit(origin).netloc
             or parts.fragment or len(parts.query) > 16384):
         raise RegistryError('Not found', 404)
     path = parts.path
@@ -294,7 +308,7 @@ def staging_request(method, url, headers):
                 and path.count('/') == 5)
     if (method, path) not in STAGING_ROUTES and not callback:
         raise RegistryError('Not found', 404)
-    if method == 'POST' and (headers.get('Origin') != STAGING_ORIGIN or parts.query):
+    if method == 'POST' and (headers.get('Origin') != origin or parts.query):
         raise RegistryError('Same-origin JSON request required', 403)
     if method == 'POST' and headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
         raise RegistryError('JSON request required', 415)
@@ -304,7 +318,7 @@ def staging_request(method, url, headers):
         raise RegistryError('Staging requires an approved tester session', 403)
     clean = {name: headers[name] for name in ('Cookie', 'Content-Type', 'Origin', 'X-CSRF-Token')
              if headers.get(name) is not None}
-    clean['X-Cinter-Browser-Origin'] = STAGING_ORIGIN
+    clean['X-Cinter-Browser-Origin'] = origin
     return path + ('?' + parts.query if parts.query else ''), clean
 
 
@@ -313,6 +327,11 @@ def staging_request(method, url, headers):
 # never fall through to the asset service.
 _BOOT_SUFFIXES = frozenset(('js','mjs','css','png','jpg','jpeg','webp','gif','svg','ico','woff','woff2','ttf'))
 _DENIED_SUFFIXES = frozenset(('py','php','sqlite','sqlite3','db','pem','key','p8','sh','ps1','gguf','zip','env','map'))
+PUBLIC_CARD_ASSETS = (
+    '/Assets/3D/Card/Card.gltf', '/Assets/3D/Card/card.bin',
+    '/Assets/3D/Card/frontImage.jpg', '/Assets/3D/Card/backImage.jpg',
+)
+LINK_PREVIEW_ASSET = '/cinterforge-link-preview.png'
 _RUNTIME_ASSETS = {
     '/api/initialize': '/HostedRuntime/initialize.json',
     '/api/capabilities': '/HostedRuntime/capabilities.json',
@@ -333,7 +352,7 @@ def staging_asset_excluded(parts, *, directory=False):
     return bool(parts and not directory and parts[-1].rsplit('.', 1)[-1].lower() in _DENIED_SUFFIXES)
 
 
-def staging_asset_route(method, url):
+def staging_asset_route(method, url, *, origin=STAGING_ORIGIN):
     """Return exact asset path, public boot status and required entitlement.
 
     Only this mapping can address HostedRuntime. Reject ambiguous encodings
@@ -341,7 +360,7 @@ def staging_asset_route(method, url):
     """
     parts = urlsplit(url)
     if (method not in ('GET','HEAD') or parts.scheme != 'https' or
-            parts.netloc != urlsplit(STAGING_ORIGIN).netloc or parts.fragment or
+            parts.netloc != urlsplit(origin).netloc or parts.fragment or
             len(parts.query) > 16384):
         raise RegistryError('Not found', 404)
     try:
@@ -356,7 +375,7 @@ def staging_asset_route(method, url):
     if path == '/api/universe/initialize':
         if parts.query:
             raise RegistryError('Not found',404)
-        return '/HostedRuntime/public-initialize.json', False, None
+        return '/HostedRuntime/public-initialize.json', origin == PRODUCTION_ORIGIN, None
     if path in _RUNTIME_ASSETS:
         if parts.query:
             raise RegistryError('Not found',404)
@@ -370,8 +389,16 @@ def staging_asset_route(method, url):
     if path in ('/','/index.html'):
         return '/index.html', True, None
     public = ((path.startswith(('/Code/','/css/','/js/','/Assets/Fonts/')) and suffix in _BOOT_SUFFIXES)
-              or path in ('/favicon.ico','/favicon-16x16.png','/favicon-32x32.png','/apple-touch-icon.png','/android-chrome-512x512.png','/inverted-192x192.png','/site.webmanifest'))
-    # Login shell assets remain public; Registry metadata and content do not.
+              or path in ('/favicon.ico','/favicon-16x16.png','/favicon-32x32.png','/apple-touch-icon.png','/android-chrome-512x512.png','/inverted-192x192.png','/site.webmanifest',LINK_PREVIEW_ASSET))
+    # Public production uses the existing Universe workspace and Card viewer.
+    # Never expose other workspace JSON/HTML, hosted catalog or protected APIs.
+    if origin == PRODUCTION_ORIGIN:
+        public = public or path in (
+            '/Code/Workspaces/Workspaces.json', '/Code/Workspaces/Universe/Universe.html',
+            '/Code/Workspaces/Universe/Universe.json', '/Code/Libs/Babylon/universeViewer.html',
+            *PUBLIC_CARD_ASSETS)
+        public = public or (path.startswith('/Assets/3D/Card/') and suffix in _BOOT_SUFFIXES)
+    # Login shell assets remain public; staging Registry metadata and content do not.
     public = public or path in ('/Code/Libs/FileTree/tree.html', '/Assets/Audio/soundMap.json')
     public = public or (path.startswith('/Assets/Images/Store/') and suffix in _BOOT_SUFFIXES)
     public = public or (path.startswith('/Assets/Audio/') and suffix in ('mp3','ogg','wav'))
@@ -406,11 +433,12 @@ class StagingTransport(AccountTransport):
     """Hosted ingress for the existing account API; never a second ledger."""
 
     def __init__(self, transaction, *, federation):
-        if federation is None or federation.origin != STAGING_ORIGIN:
+        if federation is None or federation.origin not in (STAGING_ORIGIN, PRODUCTION_ORIGIN):
             raise RuntimeError('Staging requires its fixed HTTPS federation origin')
         super().__init__(transaction, federation=federation)
-        if not transaction(staging_mode):
-            raise RuntimeError('Staging requires an initialized staging ledger')
+        if not transaction(staging_mode) or transaction(production_mode) != (federation.origin == PRODUCTION_ORIGIN):
+            raise RuntimeError('Hosted account origin does not match its initialized ledger')
+        transaction(migrate)
         transaction(native_schema)
 
     def rate(self, endpoint, maximum, seconds):
@@ -427,6 +455,9 @@ class StagingTransport(AccountTransport):
                   ('POST', '/api/v1/auth/signup'): ('signup', 10),
                   ('POST', '/api/v1/auth/start'): ('start', 30),
                   ('POST', '/api/v1/auth/native/start'): ('start', 30),
+                  ('POST', '/api/v1/auth/native/discord/session'): ('discord-session', 120),
+                  ('POST', '/api/v1/auth/native/apple/start'): ('start', 30),
+                  ('POST', '/api/v1/auth/native/apple/complete'): ('native-claim', 120),
                   ('POST', '/api/v1/auth/native/claim'): ('native-claim', 120),
                   ('GET', '/api/v1/auth/native/launch'): ('native-launch', 60),
                   ('POST', '/api/v1/auth/password'): ('password', 10),
@@ -483,7 +514,7 @@ class StagingTransport(AccountTransport):
 
     async def hosted(self, method, url, headers, payload, client_ip):
         try:
-            target, clean = staging_request(method, url, headers)
+            target, clean = staging_request(method, url, headers, origin=self.federation.origin)
             path = urlsplit(target).path
             self.rate_client(method, path, client_ip)
             if (method, path) in STAGING_NATIVE or (path.startswith('/api/v1/auth/callback/') and self.native_return(target, clean)):

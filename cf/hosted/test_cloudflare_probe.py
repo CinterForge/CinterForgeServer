@@ -75,6 +75,18 @@ console.log('Relay route, POST/GET, fixed destination, privacy, rejection and ca
     return result.stdout.strip()
 
 
+class SDKResponseHeaders:
+    """Python Workers HTTPMessageMapping stand-in; not native JS Headers."""
+    def __init__(self, fields):
+        self.fields = list(fields.items())
+
+    def get(self, key):
+        return next((v for k, v in self.fields if k.lower() == key.lower()), None)
+
+    def append(self, key, value):
+        self.fields.append((key, value))
+
+
 class ReferenceTests(unittest.TestCase):
     def test_sqlite_contract(self):
         with reference_folder() as folder:
@@ -178,7 +190,7 @@ class ReferenceTests(unittest.TestCase):
             return SimpleNamespace(body=body, status=init['status'], headers=HeaderProxy({}))
 
         bridge = {'workers': SimpleNamespace(DurableObject=object,
-                                             Response=lambda body, status, headers: SimpleNamespace(body=body,status=status,headers=headers),
+                                             Response=lambda body, status, headers: SimpleNamespace(body=body,status=status,headers=SDKResponseHeaders(headers)),
                                              WorkerEntrypoint=object),
                   'pyodide.ffi': SimpleNamespace(create_proxy=lambda fn: fn, JsException=Exception,
                                                  to_js=lambda value, **kwargs: bytes(value) if isinstance(value,memoryview) else value),
@@ -224,7 +236,7 @@ class ReferenceTests(unittest.TestCase):
 
         with patch.dict(sys.modules, bridge):
             worker = runpy.run_path(str(SERVER / 'cf/hosted/cloudflare_worker_probe.py'))['Default']()
-            worker.env = SimpleNamespace(ASSETS=SimpleNamespace(fetch=fetch))
+            worker.env = SimpleNamespace(ASSETS=SimpleNamespace(fetch=fetch), APPLICATION_MODE='staging', STAGING_BUILD_SHA256='a'*64)
             def asset(method='GET', **headers):
                 request = SimpleNamespace(method=method,url=STAGING_ORIGIN+'/',headers=HeaderProxy(headers))
                 return asyncio.run(worker.staging_asset(request))
@@ -239,7 +251,8 @@ class ReferenceTests(unittest.TestCase):
                 with self.subTest(method=method, supplied=supplied):
                     request = SimpleNamespace(method=method,url=STAGING_ORIGIN+'/',
                                               headers=HeaderProxy(dict(supplied,Cookie='private',Authorization='private')))
-                    result = asyncio.run(worker.staging_fetch(request))
+                    result = asyncio.run(worker.fetch(request))
+                    self.assertEqual(result.headers.get('X-CinterForge-Staging-Build'),'a'*64)
                     current = streams[-1]
                     self.assertEqual((result.status,result.body),(status,current if body=='stream' else body))
                     if status in (206,416):
@@ -286,8 +299,9 @@ class ReferenceTests(unittest.TestCase):
             worker.env.ASSETS.fetch = broken
             request = SimpleNamespace(method='GET',url=STAGING_ORIGIN+'/',headers=HeaderProxy({}))
             with redirect_stdout(io.StringIO()) as diagnostic:
-                result = asyncio.run(worker.staging_fetch(request))
+                result = asyncio.run(worker.fetch(request))
             self.assertEqual(result.status,503)
+            self.assertEqual(result.headers.get('X-CinterForge-Staging-Build'),'a'*64)
             self.assertEqual(json.loads(result.body),{'error':'Staging asset service unavailable'})
             self.assertIn('ERROR: asset service: TypeError at broken:',diagnostic.getvalue())
             self.assertNotIn('private error detail',diagnostic.getvalue())
@@ -348,12 +362,14 @@ class ReferenceTests(unittest.TestCase):
             return upstream
         class BridgeError(Exception): pass
         bridge = {
-            'workers':SimpleNamespace(DurableObject=object,Response=lambda body,status,headers:SimpleNamespace(body=body,status=status,headers=Headers(headers)),WorkerEntrypoint=object),
+            'workers':SimpleNamespace(DurableObject=object,Response=lambda body,status,headers:SimpleNamespace(body=body,status=status,headers=SDKResponseHeaders(headers)),WorkerEntrypoint=object),
             'pyodide.ffi':SimpleNamespace(create_proxy=lambda fn:fn,JsException=BridgeError,to_js=lambda value,**kwargs:bytes(value) if isinstance(value,memoryview) else value),
             'js':SimpleNamespace(fetch=fetch,Headers=Headers,AbortSignal=SimpleNamespace(timeout=lambda ms:ms),
+                Request=SimpleNamespace(new=lambda *args: self.fail('Denied asset must not construct an upstream request')),
                 Response=SimpleNamespace(new=lambda body,init:SimpleNamespace(body=body,status=init['status'],headers=Headers())),Object=SimpleNamespace(fromEntries=dict))}
         with patch.dict(sys.modules,bridge):
             worker=runpy.run_path(str(SERVER/'cf/hosted/cloudflare_worker_probe.py'))['Default']()
+            worker.env=SimpleNamespace(APPLICATION_MODE='staging', STAGING_BUILD_SHA256='a'*64)
             def read(path,method='GET'):
                 request=SimpleNamespace(method=method,url=STAGING_ORIGIN+path,headers=Headers({'Cookie':'private','Authorization':'private'}))
                 return asyncio.run(worker.staging_public_registry(request))
@@ -411,10 +427,12 @@ class ReferenceTests(unittest.TestCase):
                 method, url, headers, body, ip = json.loads(payload)
                 self.assertEqual((method,url),('GET',STAGING_ORIGIN+'/api/v1/accounts/me'))
                 return json.dumps(admission)
-            worker.env=SimpleNamespace(ACCOUNTS=SimpleNamespace(getByName=lambda name:SimpleNamespace(dispatch_staging=dispatch)))
+            worker.env=SimpleNamespace(ACCOUNTS=SimpleNamespace(getByName=lambda name:SimpleNamespace(dispatch_staging=dispatch)), APPLICATION_MODE='staging', STAGING_BUILD_SHA256='a'*64)
             def ingress(path):
                 request=SimpleNamespace(method='GET',url=STAGING_ORIGIN+path,headers=Headers({'Cookie':'fixture'}))
-                return asyncio.run(worker.staging_fetch(request))
+                result = asyncio.run(worker.fetch(request))
+                self.assertEqual(result.headers.get('X-CinterForge-Staging-Build'),'a'*64)
+                return result
             for status in (401,403):
                 admission.update(status=401 if status==401 else 200,body=json.dumps({'staging_access':False}))
                 for path in ('/api/universe/public-registry','/api/universe/public-image?'+urlencode({'url':image})):
@@ -426,6 +444,33 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(response.status,200)
             self.assertEqual(response.body.data,archive.data)
             self.assertEqual(len(calls),count+1)
+
+            # Direct denied asset and successful account/API responses take
+            # the Python Response path, not the native streaming asset path.
+            admission.update(status=401,body='{}')
+            self.assertEqual(ingress('/terminal-games/index.html').status,401)
+            self.assertEqual(ingress('/bootstrap').status,404)
+            admission.update(status=200,body=json.dumps({'staging_access':False}))
+            self.assertEqual(ingress('/terminal-games/index.html').status,403)
+            self.assertEqual(ingress('/codeoss/index.html').status,403)
+
+            async def account_dispatch(payload):
+                method, url, headers, body, ip = json.loads(payload)
+                self.assertEqual(method,'GET')
+                if url.endswith('/api/v1/accounts/me'):
+                    return json.dumps({'status':200,'body':'{}','headers':{'Cache-Control':'no-store'}})
+                self.assertEqual(url,STAGING_ORIGIN+'/api/v1/auth/callback/discord?state=fixture&code=fixture')
+                return json.dumps({'status':303,'body':'','headers':{'Location':STAGING_ORIGIN+'/',
+                    'Cache-Control':'no-store','Set-Cookie':'session=fixture; Path=/; HttpOnly'},
+                    'flow_cookie':'flow=; Path=/api/v1/auth/; Max-Age=0'})
+            worker.env.ACCOUNTS=SimpleNamespace(getByName=lambda name:SimpleNamespace(dispatch_staging=account_dispatch))
+            self.assertEqual(ingress('/api/v1/accounts/me').status,200)
+            redirect=ingress('/api/v1/auth/callback/discord?state=fixture&code=fixture')
+            self.assertEqual(redirect.status,303)
+            self.assertEqual(redirect.headers.get('Location'),STAGING_ORIGIN+'/')
+            self.assertEqual([v for k,v in redirect.headers.fields if k.lower()=='set-cookie'],
+                ['session=fixture; Path=/; HttpOnly; Secure','flow=; Path=/api/v1/auth/; Max-Age=0; Secure'])
+            self.assertEqual(redirect.headers.get('Strict-Transport-Security'),'max-age=31536000')
 
     def test_crypto_contract(self):
         # Run the same contract executed by the real Worker fixture, but do
@@ -927,6 +972,17 @@ class ReferenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'Unsafe or hidden'):
                     target.wheel_modules(sdk_name, filename, output)
 
+    def test_staging_materialization_carries_tested_build_fingerprint(self):
+        with reference_folder() as folder:
+            site=folder/'Site';site.mkdir()
+            project=folder/'Config';project.mkdir()
+            fingerprint='a'*64
+            runtime.materialize(project,target.fixture_files(),'fixture',staging_site=site,
+                staging_admin={'email':'admin@example.test','password':'fixture password'},staging_build_sha256=fingerprint)
+            config=(project/'Probe.capnp').read_text()
+            self.assertIn('(name = "STAGING_BUILD_SHA256", text = "'+fingerprint+'")',config)
+            self.assertIn('(name = "ASSETS", service = "staging-assets")',config)
+
     def test_runtime_controller_restarts_and_rejects_invalid_results(self):
         # A synthetic external process exercises the actual host controller,
         # HTTP requests, failure propagation and cleanup. It is NOT workerd,
@@ -1001,6 +1057,31 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     runtime.run(fake, files, folder)
             self.assertFalse(list(folder.glob('WorkerdTest-*')))
 
+    def test_private_local_migration_preserves_discord_grant(self):
+        from cf.hosted.account_api import import_local_snapshot
+        with reference_folder() as folder:
+            source=folder/'legacy.sqlite3'
+            account=runtime.migration_fixture(source, {'email':'migration@example.test','password':'fixture password'})
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute("INSERT INTO linked_identities(provider,subject,account_id) VALUES ('discord','123',?)",(account,))
+            empty=runtime.legacy_snapshot(source)
+            self.assertEqual(len(empty['tables']['linked_identities'][0]),5)
+            grant='{"fixture":"private grant"}'
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute("UPDATE linked_identities SET discord_grant=?",(grant,))
+            snapshot=runtime.legacy_snapshot(source)
+            self.assertEqual(snapshot['tables']['linked_identities'][0][-1],grant)
+            with closing(sqlite3.connect(folder/'destination.sqlite3')) as db:
+                db.row_factory=sqlite3.Row
+                db.execute('PRAGMA foreign_keys=ON')
+                def transaction(callback):
+                    with db:
+                        db.execute('BEGIN IMMEDIATE')
+                        return callback(db)
+                self.assertTrue(import_local_snapshot(transaction,snapshot))
+                self.assertEqual(db.execute('SELECT discord_grant FROM linked_identities').fetchone()[0],grant)
+                self.assertFalse(import_local_snapshot(transaction,snapshot))
+
     def test_single_local_authority_migration_and_owner_lifecycle(self):
         # Exercise the actual Server owner, locks, private receipt, migration,
         # persistent storage and reuse. Substitute only the workerd executable
@@ -1028,6 +1109,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                 Accounts.change_manual_grant(db, account, account, 'code', 'grant', 'migration fixture')
                 db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',('steam','76561198000000000',account))
                 # Model the original version-2 legacy layout, before identity metadata.
+                db.execute('ALTER TABLE linked_identities DROP COLUMN discord_grant')
                 db.execute('ALTER TABLE linked_identities DROP COLUMN profile_email')
                 db.execute('ALTER TABLE linked_identities DROP COLUMN profile_name')
             before = legacy.read_bytes()
@@ -1334,7 +1416,7 @@ HTTPServer(('127.0.0.1', port), Handler).serve_forever()
                     child.poll.return_value = None
                     # Real native transport selection; only substitute the
                     # test listener address, never the account implementation.
-                    owner = SimpleNamespace(mutable_builds=builds, account_service_lock=threading.Lock(), account_service=None)
+                    owner = SimpleNamespace(mutable_builds=builds, account_service_lock=threading.Lock(), account_service=None, account_environment_name="development")
                     handler = SimpleNamespace(server=owner, headers={})
                     def native_connection(host, port, timeout):
                         self.assertEqual((host, port), ('127.0.0.1', 20350))

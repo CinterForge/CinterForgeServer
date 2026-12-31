@@ -1242,9 +1242,16 @@ class UCRegStagingAccountTests(unittest.IsolatedAsyncioTestCase):
 class UCRegStagingDeliveryTests(unittest.TestCase):
     """Reference tests of the actual staging route and deployment producers."""
     def test_webapp_lifecycle_imports_shared_owner_on_first_invocation(self):
-        import subprocess, sys
+        import subprocess, sys, tomllib
         from ServerSDK.Common.Hosting.filesystem import generated_scratch
         root = Path(__file__).resolve().parents[3]
+        # Hugo coerces environment overrides using the declared config type.
+        # An undeclared flag can become the nonempty string "false", which
+        # is truthy in every authored template that uses it as a condition.
+        with (root / 'CinterForgeWebApp/config/_default/params.toml').open('rb') as stream:
+            params = tomllib.load(stream)
+        for flag in ('accountGateway', 'privateStaging', 'publicProduction'):
+            self.assertIs(params.get(flag), False, flag)
         scratch = root / 'Builds/Intermediates/UCRegTests'
         scratch.mkdir(parents=True, exist_ok=True)
         # Isolated interpreter: importing this Server test module must not
@@ -1259,23 +1266,28 @@ launcher, builds, verb, target = sys.argv[1:]
 main = runpy.run_path(launcher)['main']
 builds = Path(builds)
 restricted = builds / 'Restricted'
-site = (builds / 'Applications/UCReg/Staging' if target == 'staging' else restricted) / 'Site'
+site = (builds / 'Applications/UCReg' / target.capitalize() if target in ('staging','production') else restricted) / 'Site'
 site.mkdir(parents=True)
 (site / 'old.html').write_text('previous')
 phases = []
 def hugo(*args, **kwargs):
     assert '--baseURL' in args
-    assert args[args.index('--baseURL') + 1] == ('https://staging.ucreg.io/' if target == 'staging' else 'http://localhost:20380/')
+    assert args[args.index('--baseURL') + 1] == ({'staging':'https://staging.ucreg.io/','production':'https://ucreg.io/'}.get(target,'http://localhost:20380/'))
+    env = kwargs['env']
+    assert env['HUGO_PARAMS_ACCOUNTGATEWAY'] == 'true'
+    assert env['HUGO_PARAMS_PRIVATESTAGING'] == ('true' if target == 'staging' else 'false')
+    assert env['HUGO_PARAMS_PUBLICPRODUCTION'] == ('true' if target == 'production' else 'false')
     candidate = Path(args[args.index('--destination') + 1])
     candidate.mkdir()
     (candidate / 'index.html').write_text('candidate')
 def runtime(python, *args, **kwargs):
     if args[0] == '-m':
         assert args[1] == 'cf.hosted.staging_publish'
+        assert ('--production' in args) == (target == 'production')
         phases.append(args[2])
     else:
         assert Path(args[0]).name == 'stage_browser.py'
-        assert ('--private-staging' in args) == (target == 'staging')
+        assert ('--private-staging' in args) == (target in ('staging','production'))
         assert Path(args[args.index('--site') + 1], 'index.html').is_file()
         phases.append('browser')
 assert 'ServerSDK' not in sys.modules
@@ -1286,14 +1298,14 @@ with patch.dict(main.__globals__, BUILDS=builds, RESTRICTED=restricted,
                 execute=hugo, runtime_execute=runtime):
     main()
 assert phases == ({'all': ['setup', 'build', 'browser', 'record_build', 'stage', 'test'],
-                   'build': ['build', 'browser', 'record_build']}[verb] if target == 'staging' else ['browser']), phases
+                   'build': ['build', 'browser', 'record_build']}[verb] if target in ('staging','production') else ['browser']), phases
 assert (site / 'index.html').read_text() == 'candidate'
 assert not (site / 'old.html').exists()
 assert not list(site.parent.glob('WebApp-*'))
 from ServerSDK.Common.Hosting import filesystem
 assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.parent / 'CinterForgeServer')
 """
-        for verb, target in (('all', 'staging'), ('build', 'staging'), ('build', 'local')):
+        for verb, target in (('all', 'staging'), ('build', 'staging'), ('all','production'), ('build', 'local')):
             with self.subTest(verb=verb, target=target), generated_scratch(dir=scratch, prefix='WebAppLifecycle-') as folder:
                 result = subprocess.run([sys.executable, '-I', '-B', '-c', harness,
                     str(root / 'CinterForgeWebApp/Cinter'), folder, verb, target],
@@ -1502,6 +1514,133 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         self.assertTrue(public_image_valid('image/png',b'\x89PNG\r\n\x1a\n'))
         self.assertFalse(public_image_valid('image/png',b'<html>'))
 
+    def test_production_card_model_dependencies_and_live_boundary(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.cloudflare_account import (staging_asset_route, PRODUCTION_ORIGIN,
+            STAGING_ORIGIN, PUBLIC_CARD_ASSETS, LINK_PREVIEW_ASSET)
+        web = Path(__file__).resolve().parents[3]/'CinterForgeWebApp/static'
+        model_path = PUBLIC_CARD_ASSETS[0]
+        model = json.loads((web/model_path.lstrip('/')).read_bytes())
+        dependencies = {str(Path(model_path).parent / item['uri'])
+                        for item in model['buffers'] + model['images']}
+        self.assertEqual(set(PUBLIC_CARD_ASSETS), {model_path} | dependencies)
+        for path in PUBLIC_CARD_ASSETS:
+            self.assertTrue((web/path.lstrip('/')).is_file(), path)
+            for method in ('GET','HEAD'):
+                self.assertEqual(staging_asset_route(method,PRODUCTION_ORIGIN+path,origin=PRODUCTION_ORIGIN), (path,True,None))
+                self.assertEqual(staging_asset_route(method,STAGING_ORIGIN+path), (path,False,None))
+        for path in ('/Assets/3D/Card/Card.bin','/Assets/3D/Card/private.bin','/terminal-games/index.html'):
+            self.assertFalse(staging_asset_route('GET',PRODUCTION_ORIGIN+path,origin=PRODUCTION_ORIGIN)[1])
+        for origin in (PRODUCTION_ORIGIN,STAGING_ORIGIN):
+            self.assertEqual(staging_asset_route('GET',origin+LINK_PREVIEW_ASSET,origin=origin),(LINK_PREVIEW_ASSET,True,None))
+        shell = b'<html>fixture</html>'
+        payloads = {path:(web/path.lstrip('/')).read_bytes() for path in (*PUBLIC_CARD_ASSETS,LINK_PREVIEW_ASSET)}
+        payloads['/index.html'] = shell
+        hashes = {path:stage.digest(data) for path,data in payloads.items()}
+        headers = {'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':'a'*64}
+        from urllib.parse import urlsplit
+        def request(url,**kwargs):
+            parts=urlsplit(url); path=parts.path
+            self.assertEqual(parts.netloc,'ucreg.io')
+            if path in ('/api/v1/accounts/me','/terminal-games/index.html'): return 401,headers,b''
+            if path in ('/HostedRuntime/initialize.json','/bootstrap'): return 404,headers,b''
+            if path in ('/api/universe/public-registry','/api/universe/public-image'): return 400,headers,b''
+            return 200,headers,payloads.get('/index.html' if path=='/' else path,b'')
+        with patch.object(stage.cloud,'request',side_effect=request) as api:
+            stage.verify_live({},hashes,build_sha256='a'*64,production=True)
+            requested={urlsplit(c.args[0]).path for c in api.call_args_list}
+            self.assertTrue(set(PUBLIC_CARD_ASSETS)<=requested)
+        # Reproduce the production publish regression: a current shell can be
+        # followed by an old edge Worker denying a newly public preview or model.
+        previous = dict(headers, **{'X-CinterForge-Staging-Build':'b'*64})
+        for asset in (LINK_PREVIEW_ASSET, '/Assets/3D/Card/card.bin'):
+            def propagating(url, **kwargs):
+                nonlocal attempts
+                if urlsplit(url).path == '/':
+                    attempts += 1
+                if attempts == 1 and urlsplit(url).path == asset:
+                    return 401,previous,b''
+                return request(url, **kwargs)
+            attempts = 0
+            with patch.object(stage.cloud,'request',side_effect=propagating), patch.object(stage.time,'sleep') as sleep:
+                stage.verify_live({},hashes,build_sha256='a'*64,production=True)
+                self.assertEqual(attempts,2)
+                sleep.assert_called_once_with(3)
+            for denied_headers in (headers, {'Cache-Control':'private, no-store'}, previous):
+                def persistently_denied(url, **kwargs):
+                    if urlsplit(url).path == asset:
+                        return 401,denied_headers,b''
+                    return request(url, **kwargs)
+                with patch.object(stage.cloud,'request',side_effect=persistently_denied), patch.object(stage.time,'sleep') as sleep:
+                    with self.assertRaisesRegex(RuntimeError,'HTTP 401; expected 200'):
+                        stage.verify_live({},hashes,build_sha256='a'*64,production=True)
+                    self.assertEqual(sleep.call_count,5 if denied_headers is previous else 0)
+        # A missing or modified binary cannot pass Publish even with the correct shell.
+        binary='/Assets/3D/Card/card.bin'
+        def denied(url,**kwargs):
+            if urlsplit(url).path==binary: return 401,headers,b''
+            return request(url,**kwargs)
+        with patch.object(stage.cloud,'request',side_effect=denied), self.assertRaisesRegex(RuntimeError,'card.bin: HTTP 401'):
+            stage.verify_live({},hashes,build_sha256='a'*64,production=True)
+        def corrupted(url,**kwargs):
+            if urlsplit(url).path==binary: return 200,headers,b'wrong bytes'
+            return request(url,**kwargs)
+        with patch.object(stage.cloud,'request',side_effect=corrupted), self.assertRaisesRegex(RuntimeError,'card.bin differs'):
+            stage.verify_live({},hashes,build_sha256='a'*64,production=True)
+
+    def test_production_admin_email_uses_private_configuration(self):
+        from cf.hosted import staging_publish as stage
+        values={stage.PRODUCTION_EMAIL:'different-admin@example.test',stage.PRODUCTION_PASSWORD:'private fixture password',
+                stage.EMAIL:'staging@example.test',stage.PASSWORD:'staging fixture password'}
+        with patch.object(stage,'developer_credentials',return_value=values):
+            email,password,settings=stage.private_settings(production=True)
+            self.assertEqual((email,password),(values[stage.PRODUCTION_EMAIL],values[stage.PRODUCTION_PASSWORD]))
+            self.assertNotIn(stage.PRODUCTION_EMAIL,settings)
+            self.assertNotIn(stage.PRODUCTION_PASSWORD,settings)
+            self.assertEqual(stage.private_settings()[:2],(values[stage.EMAIL],values[stage.PASSWORD]))
+        for invalid in (None,'not an address'):
+            with patch.object(stage,'developer_credentials',return_value=dict(values,**{stage.PRODUCTION_EMAIL:invalid})):
+                with self.assertRaisesRegex(RuntimeError,'CINTER_AUTH_PRODUCTION_ADMIN_EMAIL') as exc:
+                    stage.private_settings(production=True)
+                self.assertNotIn(values[stage.PRODUCTION_PASSWORD],str(exc.exception))
+
+    def test_production_profile_menu_not_hidden_when_signed_out(self):
+        import re, shutil
+        web=Path(__file__).resolve().parents[3]/'CinterForgeWebApp'
+        template=(web/'layouts/_default/index.html').read_text()
+        self.assertIn('partial "components/profile_button.html"',template)
+        self.assertIn('action: open-account',(web/'data/components/dropdowns/profile_menu.yaml').read_text())
+        self.assertNotRegex(template,r'body\[data-production-anonymous\]\s+\.appHeader__global-actions\s*\{\s*display:\s*none')
+        self.assertIn('body[data-production-anonymous] #CinterButton',template)
+        self.assertNotRegex(template,r'body\[data-production-anonymous\]\s+#ProfileButton\s*\{\s*display:\s*none')
+        self.assertIn('data-action="open-account"',(web/'static/Code/Components/SettingsPanel.js').read_text())
+        executable=shutil.which('chromium') or shutil.which('chromium-browser')
+        if not executable: self.skipTest('Chromium unavailable')
+        try: from playwright.sync_api import sync_playwright
+        except ImportError: self.skipTest('Playwright unavailable')
+        style=next(css for css in re.findall(r'<style>(.*?)</style>',template,re.S)
+                   if 'body[data-production-anonymous]' in css)
+        # Exercise the authored policy CSS against the existing component IDs.
+        # Full Hugo output and browser integration remain the lifecycle gate.
+        markup='''<div class="appHeader__global-actions"><button id="CinterButton">Cinter</button>
+        <span id="ProfileIdentity">Signed out</span><div id="ProfileButton"><button>Profile</button>
+        <button data-action="open-account">Account</button><button data-action="open-store-panel">Store</button>
+        <button data-action="quit-app">Quit</button></div><button id="HelpButton">Help</button></div>'''
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(executable_path=executable,args=['--no-sandbox'],timeout=10000)
+            try:
+                page=browser.new_page()
+                page.set_content('<style>'+style+'</style><body data-production-anonymous="true">'+markup+'</body>')
+                self.assertTrue(page.locator('#ProfileButton').is_visible())
+                self.assertTrue(page.locator('#ProfileIdentity').is_visible())
+                self.assertTrue(page.locator('[data-action="open-account"]').is_visible())
+                self.assertTrue(page.locator('[data-action="open-store-panel"]').is_visible())
+                self.assertFalse(page.locator('#CinterButton').is_visible())
+                page.evaluate("document.body.removeAttribute('data-production-anonymous')")
+                self.assertTrue(page.locator('[data-action="open-store-panel"]').is_visible())
+                self.assertTrue(page.locator('#CinterButton').is_visible())
+            finally: browser.close()
+
     def test_staging_range_contract(self):
         from cf.hosted.cloudflare_account import staging_byte_range as parse
         for value,expected in [('bytes=0-0',(0,0)),('bytes=3-',(3,9)),('bytes=-4',(6,9)),('bytes=-100',(0,9)),('bytes=7-99',(7,9)),('bytes=10-',None),('bytes=8-7',None),('bytes=0-1,3-4',None),('bytes=-0',None),('bytes=-',None)]:
@@ -1512,17 +1651,90 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         from cf.hosted import staging_publish as stage
         from cf.hosted.cloudflare_target import fixture_files
         files=fixture_files()
-        metadata=stage.metadata(files,'synthetic-completion','admin@example.test','synthetic password',{'CINTER_AUTH_APPLE_CLIENT_ID':'test'},fresh=True)
+        metadata=stage.metadata(files,'synthetic-completion','admin@example.test','synthetic password',{'CINTER_AUTH_APPLE_CLIENT_ID':'test'},fresh=True,build_sha256='a'*64)
         self.assertEqual(metadata['main_module'],'main.py')
         self.assertEqual(metadata['migrations'],{'new_tag':stage.MIGRATION,'new_sqlite_classes':['AccountObject']})
-        self.assertEqual({b['name'] for b in metadata['bindings']},{'APPLICATION_MODE','ACCOUNTS','ASSETS','STAGING_ADMIN_EMAIL','STAGING_ADMIN_PASSWORD','FEDERATION_SETTINGS'})
+        self.assertEqual({b['name'] for b in metadata['bindings']},{'APPLICATION_MODE','STAGING_BUILD_SHA256','ACCOUNTS','ASSETS','STAGING_ADMIN_EMAIL','STAGING_ADMIN_PASSWORD','FEDERATION_SETTINGS'})
+        self.assertIn({'name':'STAGING_BUILD_SHA256','type':'plain_text','text':'a'*64},metadata['bindings'])
         self.assertTrue(metadata['assets']['config']['run_worker_first'])
         self.assertFalse(metadata['observability']['enabled'])
-        self.assertNotIn('migrations',stage.metadata(files,'synthetic','a','b',{},fresh=False))
+        self.assertNotIn('migrations',stage.metadata(files,'synthetic','a','b',{},fresh=False,build_sha256='a'*64))
         entry,parts=stage.module_parts(files)
         self.assertEqual(entry,'main.py')
         self.assertEqual(parts[0][2],files['src/main.py'])
         self.assertTrue(all(name.endswith('.py') and mime=='text/x-python' for name,mime,_ in parts))
+
+    def test_production_first_publish_verifies_single_admin(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.account_api import bootstrap_staging
+        from cf.hosted.cloudflare_account import StagingTransport, PRODUCTION_ORIGIN
+        from cf.hosted.federation import FederationCore
+        import asyncio
+        with sqlite3.connect(':memory:') as db:
+            db.row_factory=sqlite3.Row
+            def txn(operation):
+                with db: return operation(db)
+            email='pete@example.test'; password='production fixture password'; fingerprint='a'*64
+            bootstrap_staging(txn,email,password,production=True)
+            core=FederationCore(txn,PRODUCTION_ORIGIN,{},None)
+            transport=StagingTransport(txn,federation=core)
+            def request(url,method='GET',data=None,headers=None,**kwargs):
+                reply=asyncio.run(transport.hosted(method,url,headers or {},data.decode() if data else '', '192.0.2.32'))
+                return reply['status'],dict(reply['headers'],**{'X-CinterForge-Staging-Build':fingerprint}),reply['body'].encode()
+            with patch.object(stage.cloud,'request',side_effect=request):
+                stage.verify_initial_production_admin(email,password,fingerprint)
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0],0)
+                with self.assertRaises(RuntimeError): stage.verify_initial_production_admin(email,'incorrect password',fingerprint)
+
+    def test_production_routes_preserve_existing_relay(self):
+        from cf.hosted import staging_publish as stage
+        from cf.hosted.cloudflare_target import fixture_files
+        rows=[{'id':'f'*32,'pattern':stage.cloud.ROUTE,'script':stage.cloud.SCRIPT}]
+        writes=[]
+        def request(token,method,path,body=None,**kwargs):
+            self.assertIn('/workers/routes',path)
+            if method=='GET': return list(rows)
+            writes.append((method,path,body))
+            if method=='POST':
+                row={**body,'id':str(len(rows))*32}
+                rows.append(row); return row
+            if method=='DELETE': rows[:]=[row for row in rows if row['id']!=path.rsplit('/',1)[1]];return None
+            self.fail(method)
+        with patch.object(stage.cloud,'cf_request',side_effect=request):
+            added=[];stage.production_attach('fixture','a'*32,added)
+            self.assertEqual(set(stage.production_routes('fixture','a'*32)),set(stage.PRODUCTION_ROUTES))
+            self.assertEqual(writes[0][2],{'pattern':'ucreg.io/reg/*'})
+            stage.production_attach('fixture','a'*32,added)
+            self.assertEqual(len(writes),3)
+            stage.production_detach_new('fixture','a'*32,added)
+            self.assertEqual(len(rows),1);self.assertEqual(rows[0]['pattern'],stage.cloud.ROUTE)
+            rows.append({'id':'e'*32,'pattern':'ucreg.io/*','script':'unrelated'})
+            with self.assertRaisesRegex(RuntimeError,'Conflicting'):stage.production_routes('fixture','a'*32)
+        meta=stage.metadata(fixture_files(),'fixture','pete@example.test','fixture password',{},fresh=True,build_sha256='a'*64,production=True)
+        self.assertEqual(meta['migrations']['new_tag'],stage.PRODUCTION_MIGRATION)
+        self.assertIn({'name':'APPLICATION_MODE','type':'plain_text','text':'production'},meta['bindings'])
+
+    def test_native_account_environment_cookie_isolation(self):
+        import sys
+        from types import SimpleNamespace
+        from ServerSDK.Common.Hosting.filesystem import generated_scratch
+        root=Path(__file__).resolve().parents[3]
+        sys.path.insert(0,str(root/'CinterForgeTerminal/webapp'))
+        try: from runtime import CinterForgeAccountTransport as native
+        finally: sys.path.pop(0)
+        scratch=root/'Builds/Intermediates/UCRegTests';scratch.mkdir(parents=True,exist_ok=True)
+        with generated_scratch(dir=scratch,prefix='AccountEnvironment-') as folder:
+            config=Path(folder)/'config.json'
+            with patch.dict(os.environ,{'CINTERFORGE_CONFIG_JSON':str(config)}):
+                config.write_text('{}');self.assertEqual(native.account_environment(SimpleNamespace()),'production')
+                config.write_text(json.dumps({'accounts':{'environment':'staging'}}))
+                owner=SimpleNamespace(); self.assertEqual(native.account_environment(owner),'staging')
+                handler=SimpleNamespace(server=owner,headers={'Cookie':native.COOKIE+'_production='+'a'*64+'; '+native.COOKIE+'_staging='+'b'*64})
+                with patch.object(native,'hosted_request',return_value=(200,b'{}',None)) as req:
+                    native.account_request(handler,'GET','/api/v1/accounts/me',None,{})
+                    req.assert_called_once_with('staging','GET','/api/v1/accounts/me',None,{'Cookie':native.COOKIE+'='+'b'*64})
+                config.write_text(json.dumps({'accounts':{'environment':'unknown'}}))
+                with self.assertRaises(RuntimeError):native.account_environment(SimpleNamespace())
 
     def test_publish_configuration_diagnostics_are_actionable_and_private(self):
         from cf.hosted import staging_publish as stage
@@ -1711,51 +1923,51 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         from urllib.error import URLError
         import socket
         body=b'fixture staging shell'
-        hashes={'/index.html':stage.digest(body), '/HostedRuntime/public-initialize.json':stage.digest(b'public boot'), '/android-chrome-512x512.png':stage.digest(b'preview')}
-        headers={'Cache-Control':'private, no-store, no-transform'}
+        hashes={'/index.html':stage.digest(body), '/HostedRuntime/public-initialize.json':stage.digest(b'public boot'), '/cinterforge-link-preview.png':stage.digest(b'preview')}
+        headers={'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':'a'*64}
         responses=[(200,headers,body),(200,headers,b'providers'),(401,headers,b''),
                    (401,headers,b''),(404,headers,b''),(404,headers,b''),(401,headers,b''),(200,headers,b'preview'),
                    (401,headers,b''),(401,headers,b''),(401,headers,b'')]
         with patch.object(stage.cloud,'request',side_effect=[URLError(socket.gaierror('private DNS diagnostic')),*responses]) as api, patch.object(stage.time,'sleep') as sleep:
-            stage.verify_live({},hashes)
+            stage.verify_live({},hashes,build_sha256='a'*64)
             self.assertEqual(api.call_count,len(responses)+1)
             self.assertEqual(api.call_args_list[1].kwargs['max_bytes'],stage.MAX_ASSET_BYTES)
             self.assertEqual(api.call_args_list[1].kwargs['headers']['Accept-Encoding'],'identity')
             sleep.assert_called_once_with(3)
         with patch.object(stage.cloud,'request',side_effect=[*responses[:2],(200,headers,b'private account')]) as api, patch.object(stage.time,'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError,'GET /api/v1/accounts/me: HTTP 200; expected 401'):
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
             self.assertEqual(api.call_count,3)
             sleep.assert_not_called()
         with patch.object(stage.cloud,'request',return_value=(200,{},body)), patch.object(stage.time,'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError,'GET /: HTTP 200; missing Cache-Control no-store'):
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
             sleep.assert_not_called()
         with patch.object(stage.cloud,'request',return_value=(200,headers,b'wrong body')):
             with self.assertRaisesRegex(RuntimeError,'live shell hash differs.*expected 21 bytes, received 10 bytes'):
-                stage.verify_live({'/index.html':{'size':len(body)}},hashes)
+                stage.verify_live({'/index.html':{'size':len(body)}},hashes,build_sha256='a'*64)
         # The observed edge header omission must not mask the actual hash.
         # Accept only when all exact bytes and anonymous boundary checks pass.
         from contextlib import redirect_stdout
         from io import StringIO
-        edge_headers={'Cache-Control':'private, no-store'}
+        edge_headers={'Cache-Control':'private, no-store','X-CinterForge-Staging-Build':'a'*64}
         output=StringIO()
         with patch.object(stage.cloud,'request',side_effect=[(200,edge_headers,body),*responses[1:]]) as api, redirect_stdout(output):
-            stage.verify_live({},hashes)
+            stage.verify_live({},hashes,build_sha256='a'*64)
             self.assertEqual(api.call_count,len(responses))
         self.assertIn('WARN: edge response omitted Cache-Control no-transform',output.getvalue())
         with patch.object(stage.cloud,'request',return_value=(200,edge_headers,b'wrong body')):
             with self.assertRaisesRegex(RuntimeError,'live shell hash differs.*no-transform missing at edge'):
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
         with patch.object(stage.cloud,'request',side_effect=[(200,edge_headers,body),responses[1],(200,edge_headers,b'private account')]):
             with self.assertRaisesRegex(RuntimeError,'GET /api/v1/accounts/me: HTTP 200; expected 401'):
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
         with patch.object(stage.cloud,'request',return_value=(200,{**headers,'Content-Encoding':'gzip'},body)):
             with self.assertRaisesRegex(RuntimeError,'unexpected content encoding'):
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
         with patch.object(stage.cloud,'request',return_value=(503,{},b'private upstream')), patch.object(stage.time,'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError,'GET /: HTTP 503; expected 200') as exc:
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
             self.assertNotIn('private upstream',str(exc.exception))
             self.assertEqual(sleep.call_count,5)
 
@@ -1764,12 +1976,12 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         from urllib.error import URLError
         import socket
         dns_error=URLError(socket.gaierror('private resolver diagnostic'))
-        headers={'Cache-Control':'private, no-store, no-transform'}
+        headers={'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':'a'*64}
         body=b'shell'
         hashes={'/index.html':stage.digest(body)}
         with patch.object(stage.cloud,'request',side_effect=dns_error) as api, patch.object(stage.time,'sleep') as sleep:
             with self.assertRaisesRegex(stage.DNSActivationPending,'DNS resolution failed') as exc:
-                stage.verify_live({},hashes)
+                stage.verify_live({},hashes,build_sha256='a'*64)
             self.assertNotIn('private resolver diagnostic',str(exc.exception))
             self.assertEqual(api.call_count,len(stage.DNS_ACTIVATION_DELAYS)+1)
             self.assertEqual([call.args[0] for call in sleep.call_args_list],list(stage.DNS_ACTIVATION_DELAYS))
@@ -1779,7 +1991,7 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         for first in ((503,{},b''),(200,headers,body)):
             with patch.object(stage.cloud,'request',side_effect=[first]+[dns_error]*12), patch.object(stage.time,'sleep'):
                 with self.assertRaisesRegex(RuntimeError,'DNS resolution failed') as exc:
-                    stage.verify_live({},hashes)
+                    stage.verify_live({},hashes,build_sha256='a'*64)
                 self.assertNotIsInstance(exc.exception,stage.DNSActivationPending)
 
     def test_live_shell_only_proven_trailing_lf_is_accepted(self):
@@ -1787,18 +1999,53 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         from io import StringIO
         from contextlib import redirect_stdout
         shell=b'<html><body>fixture</body></html>\n'
-        headers={'Cache-Control':'private, no-store, no-transform'}
-        hashes={'/index.html':stage.digest(shell), '/HostedRuntime/public-initialize.json':stage.digest(b'boot'), '/android-chrome-512x512.png':stage.digest(b'png')}
+        headers={'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':'a'*64}
+        hashes={'/index.html':stage.digest(shell), '/HostedRuntime/public-initialize.json':stage.digest(b'boot'), '/cinterforge-link-preview.png':stage.digest(b'png')}
         tail=[(200,headers,b'providers'),(401,headers,b''),(401,headers,b''),(404,headers,b''),(404,headers,b''),(401,headers,b''),(200,headers,b'png'),(401,headers,b''),(401,headers,b''),(401,headers,b'')]
         output=StringIO()
         with patch.object(stage.cloud,'request',side_effect=[(200,headers,shell+b'\n'),*tail]), redirect_stdout(output):
-            stage.verify_live({'/index.html':{'size':len(shell)}},hashes)
+            stage.verify_live({'/index.html':{'size':len(shell)}},hashes,build_sha256='a'*64)
         self.assertIn('edge appended one LF',output.getvalue())
         for bad in (shell+b'X',shell+b'\n\n',shell.replace(b'fixture',b'changed')+b'\n',shell[:-1]+b' '):
             with patch.object(stage.cloud,'request',return_value=(200,headers,bad)):
-                with self.assertRaisesRegex(RuntimeError,'live shell hash differs'): stage.verify_live({},hashes)
+                with self.assertRaisesRegex(RuntimeError,'live shell hash differs'): stage.verify_live({},hashes,build_sha256='a'*64)
         with patch.object(stage.cloud,'request',side_effect=[(200,headers,shell+b'\n'),*tail[:1],(200,headers,b'private')]):
-            with self.assertRaisesRegex(RuntimeError,'accounts/me: HTTP 200'): stage.verify_live({},hashes)
+            with self.assertRaisesRegex(RuntimeError,'accounts/me: HTTP 200'): stage.verify_live({},hashes,build_sha256='a'*64)
+
+    def test_live_boundary_requires_tested_build_on_every_response(self):
+        from cf.hosted import staging_publish as stage
+        shell=b'new shell'
+        old=b'old shell'  # same length, different SHA-256
+        hashes={'/index.html':stage.digest(shell), '/cinterforge-link-preview.png':stage.digest(b'preview')}
+        fingerprint='a'*64
+        headers={'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':fingerprint}
+        previous={'Cache-Control':'private, no-store, no-transform','X-CinterForge-Staging-Build':'b'*64}
+        statuses=(200,200,401,401,404,404,401,200,401,401,401)
+        bodies=(shell,b'providers',b'',b'',b'',b'',b'',b'preview',b'',b'',b'')
+        current=[(status,headers,body) for status,body in zip(statuses,bodies)]
+        stale=[(status,previous,body) for status,body in zip(statuses,bodies)]
+        stale[0]=(200,previous,old)
+        # One old deployment then the exact tested deployment is normal.
+        with patch.object(stage.cloud,'request',side_effect=stale+current) as api, patch.object(stage.time,'sleep') as sleep:
+            stage.verify_live({},hashes,build_sha256=fingerprint)
+            self.assertEqual(api.call_count,22)
+            sleep.assert_called_once_with(3)
+        # A mixed deployment cannot be accepted even when its shell is exact.
+        mixed=current.copy();mixed[-1]=stale[-1]
+        with patch.object(stage.cloud,'request',side_effect=mixed*6), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'tested build not yet observed'):
+                stage.verify_live({},hashes,build_sha256=fingerprint)
+            self.assertEqual(sleep.call_count,5)
+        # A changed response from the current build is not propagation.
+        with patch.object(stage.cloud,'request',return_value=(200,headers,old)), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'live shell hash differs.*expected SHA-256.*received SHA-256'):
+                stage.verify_live({'/index.html':{'size':len(shell)}},hashes,build_sha256=fingerprint)
+            sleep.assert_not_called()
+        # A security breach is still a hard failure even at an old edge.
+        with patch.object(stage.cloud,'request',side_effect=stale[:2]+[(200,previous,b'private')]), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'accounts/me: HTTP 200'):
+                stage.verify_live({},hashes,build_sha256=fingerprint)
+            sleep.assert_not_called()
 
     def test_publish_version_rollback_never_deletes_dns_or_data(self):
         from cf.hosted import staging_publish as stage
@@ -1818,6 +2065,7 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
             ('success',True,False,False,None),
             ('recreate',False,False,False,None),
             ('verified',True,False,True,'hash'),
+            ('rollback-ack-only',True,False,True,'ack-only'),
             ('first-upgrade',False,False,False,'hash'),
             ('security',True,False,True,'security'),
             ('rollback-failed',True,False,True,'rollback'),
@@ -1852,10 +2100,11 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
                         self.assertEqual(payload,{'strategy':'percentage','versions':expected})
                         if failure=='rollback': raise RuntimeError('Cloudflare rollback HTTP 403')
                         if failure!='unconfirmed': active=expected
-                        return {'strategy':'percentage','versions':expected}
+                        return {'id':'acknowledged'} if failure=='ack-only' else {'strategy':'percentage','versions':expected}
                     self.fail(f'Unexpected API operation: {method} {path}')
-                def live(*args):
+                def live(*args, **kwargs):
                     nonlocal active
+                    self.assertEqual(kwargs['build_sha256'],stage.digest(stage.canonical(current)))
                     if failure=='dns': raise stage.DNSActivationPending('DNS resolution failed')
                     if failure=='concurrent': active=other; return
                     if failure=='security': raise RuntimeError('GET /api/v1/accounts/me: HTTP 200; expected 401')
@@ -1865,6 +2114,7 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
                         stack.enter_context(patch.object(obj,attr,return_value=value))
                     calls=stack.enter_context(patch.object(stage.cloud,'cf_request',side_effect=api))
                     stack.enter_context(patch.object(stage,'verify_live',side_effect=live))
+                    stack.enter_context(patch.object(stage.time,'sleep'))
                     if failure:
                         with self.assertRaises(RuntimeError) as error: target.publish('internal')
                         message=str(error.exception)
@@ -1887,6 +2137,20 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
                     self.assertFalse(any(call.args[1]=='DELETE' for call in calls.call_args_list))
                     self.assertEqual(sum(call.args[1]=='PUT' and call.args[2].endswith('/workers/domains') for call in calls.call_args_list),0 if attached else 1)
                     if failure=='concurrent': self.assertEqual(active,other)
+
+    def test_rollback_requires_authoritative_readback_not_post_shape(self):
+        from cf.hosted import staging_publish as stage
+        previous=[{'version_id':'11111111-1111-4111-8111-111111111111','percentage':100}]
+        candidate=[{'version_id':'22222222-2222-4222-8222-222222222222','percentage':100}]
+        other=[{'version_id':'33333333-3333-4333-8333-333333333333','percentage':100}]
+        with patch.object(stage,'active_deployment',side_effect=[candidate,candidate,previous]), patch.object(stage.cloud,'cf_request',return_value={'id':'ack'}) as api, patch.object(stage.time,'sleep') as sleep:
+            stage.restore_deployment('token','/scripts/staging',previous,candidate)
+            api.assert_called_once_with('token','POST','/scripts/staging/deployments',{'strategy':'percentage','versions':previous})
+            sleep.assert_called_once_with(2)
+        with patch.object(stage,'active_deployment',side_effect=[candidate,other]), patch.object(stage.cloud,'cf_request',return_value=None), patch.object(stage.time,'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError,'Active Worker changed during rollback'):
+                stage.restore_deployment('token','/scripts/staging',previous,candidate)
+            sleep.assert_not_called()
 
     def test_deployment_api_contract_rejects_invalid_allocations(self):
         from cf.hosted import staging_publish as stage
@@ -1918,8 +2182,8 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
         settings=(web/'layouts/partials/overlays/settings_panel.html').read_text()
         meta=(web/'layouts/partials/head/meta.html').read_text()
         self.assertIn('property="og:title" content="You\'re invited to CinterForge"',meta)
-        self.assertIn('property="og:image" content="{{ "android-chrome-512x512.png" | absURL }}"',meta)
-        image='/android-chrome-512x512.png'
+        self.assertIn('property="og:image" content="{{ "cinterforge-link-preview.png" | absURL }}"',meta)
+        image='/cinterforge-link-preview.png'
         self.assertEqual(staging_asset_route('GET',STAGING_ORIGIN+image),(image,True,None))
         self.assertTrue((web/'static'/image.lstrip('/')).is_file())
         code='a'*64
@@ -2012,6 +2276,22 @@ assert Path(filesystem.__file__).resolve().is_relative_to(Path(launcher).parent.
                 self.assertEqual(receiver.evaluate('window.testEnrollment'),{'provider':'steam','mode':'login','invitation':code})
                 self.assertTrue(all(code not in request for request in requests))
                 self.assertEqual(invitation.input_value(),code)
+                # The same actual Settings component must use the signed-in native
+                # authority, not the page's staging metadata, to construct links.
+                page.evaluate('''code=>{
+                    window.CINTERFORGE_PRIVATE_STAGING=false;window.CINTERFORGE_DESKTOP_HOST=true;
+                    testSettings.ucRegSession.account_environment='production';
+                    testSettings.ShowStagingInvitationLink(testSettings.root,{code,expires:Math.floor(Date.now()/1000)+3600},testSettings.ucRegSession);
+                }''',code)
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').input_value(),'https://ucreg.io/#invite='+code)
+                page.evaluate('''code=>{
+                    testSettings.ucRegSession.account_environment='staging';
+                    testSettings.ShowStagingInvitationLink(testSettings.root,{code,expires:Math.floor(Date.now()/1000)+3600},testSettings.ucRegSession);
+                }''',code)
+                self.assertEqual(page.locator('[data-ucreg-invite-link]').input_value(),link)
+                # In production, invitation enrollment does not require separate staging approval.
+                receiver.evaluate('''()=>{window.CINTERFORGE_PRIVATE_STAGING=false;window.CINTERFORGE_PUBLIC_PRODUCTION=true;return testSettings.RenderUCRegProviders(testSettings.root,testSettings.gCinter.Accounts.state);}''')
+                self.assertIn('using your invitation',receiver.locator('[data-ucreg-linked]').text_content())
             finally: browser.close()
 
     def test_staging_delete_user_actual_settings(self):
@@ -2573,6 +2853,109 @@ class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':False})
         self.assertIn((await call('GET','/api/v1/registry/search',mobile))['status'],(401,403))
 
+    async def test_native_apple_signed_token_returns_existing_account_and_enrolls_pending(self):
+        from cf.hosted.cloudflare_account import StagingTransport
+        from cf.hosted.federation import APPLE_COMPANION_AUDIENCE, APPLE_ISSUER
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt
+        key = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())); jwk['kid']='fixture'
+        self.federation.config['apple']=('io.example.web','fixture-secret')
+        async def provider_http(method,url,**kwargs):
+            self.assertEqual((method,url),('GET',APPLE_ISSUER+'/auth/keys'))
+            return 200,json.dumps({'keys':[jwk]})
+        self.federation.request_http=provider_http
+        transport=StagingTransport(self.transaction,federation=self.federation)
+        same={'Origin':self.origin,'Content-Type':'application/json'}
+        async def post(path, body, headers=None):
+            return await transport.hosted('POST',self.origin+path,dict(same,**(headers or {})),json.dumps(body),'192.0.2.44')
+        async def challenge(headers=None,mode='login'):
+            reply=await post('/api/v1/auth/native/apple/start',{'mode':mode},headers)
+            self.assertEqual(reply['status'],200,reply)
+            return json.loads(reply['body'])
+        def assertion(flow,subject,**changes):
+            now=int(time.time())
+            return jwt.encode({'iss':APPLE_ISSUER,'aud':APPLE_COMPANION_AUDIENCE,'sub':subject,'nonce':flow['nonce'],
+                               'iat':now,'exp':now+300,**changes},key,algorithm='RS256',headers={'kid':'fixture'})
+        async def complete(flow,subject,headers=None,**changes):
+            return await post('/api/v1/auth/native/apple/complete',{**flow,'identity_token':assertion(flow,subject,**changes)},headers)
+        # Link from the existing account, then sign in with the same Apple subject on a second device.
+        admin_cookie={'Cookie':COOKIE+'='+self.admin.cookies[COOKIE],'X-CSRF-Token':self.admin.headers['X-CSRF-Token']}
+        linked=await challenge(admin_cookie,'link')
+        self.assertEqual((await complete(linked,'existing-apple',admin_cookie))['status'],200)
+        existing=await challenge()
+        reply=await complete(existing,'existing-apple')
+        self.assertEqual(reply['status'],200,reply)
+        self.assertEqual((await complete(existing,'existing-apple'))['status'],401)
+        cookie={'Cookie':reply['headers']['Set-Cookie'].split(';')[0]}
+        result=await transport.hosted('GET',self.origin+'/api/v1/accounts/me',cookie,'','192.0.2.44')
+        self.assertEqual(json.loads(result['body'])['cinterforge_id'],self.api.account_me(self.admin)['cinterforge_id'])
+        # Wrong audience or nonce cannot enroll; nor can an existing flow be replayed.
+        count=self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+        for changes in ({'aud':'io.example.web'},{'nonce':'different'},{'exp':int(time.time())-1}):
+            flow=await challenge(); denied=await complete(flow,'unverified',**changes)
+            self.assertEqual(denied['status'],401,denied)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],count)
+        flow=await challenge(); reply=await complete(flow,'first-ios-user')
+        self.assertEqual(reply['status'],200,reply)
+        mobile={'Cookie':reply['headers']['Set-Cookie'].split(';')[0]}
+        me=await transport.hosted('GET',self.origin+'/api/v1/accounts/me',mobile,'','192.0.2.44')
+        self.assertIs(json.loads(me['body'])['staging_access'],False)
+        self.assertEqual((await transport.hosted('GET',self.origin+'/api/v1/registry/search',mobile,'','192.0.2.44'))['status'],403)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],count+1)
+        self.assertEqual((await complete(await challenge(),'first-ios-user'))['status'],200)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],count+1)
+
+    async def test_discord_comms_grant_follows_account_and_refreshes_once(self):
+        from cf.hosted.cloudflare_account import StagingTransport
+        from cf.hosted.federation import FLOW_COOKIE, DISCORD_COMMS_SCOPE
+        from urllib.parse import urlsplit,parse_qs
+        from types import SimpleNamespace
+        import asyncio
+        subject='123456789012345679'
+        transport=StagingTransport(self.transaction,federation=self.federation)
+        account=self.api.account_me(self.admin)['cinterforge_id']
+        self.db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',('discord',subject,account));self.db.commit()
+        headers={'Origin':self.origin,'Content-Type':'application/json','Cookie':COOKIE+'='+self.admin.cookies[COOKIE], 'X-CSRF-Token':self.admin.headers['X-CSRF-Token']}
+        async def sdk(headers=headers):
+            return await transport.hosted('POST',self.origin+'/api/v1/auth/native/discord/session',headers,'{}','192.0.2.45')
+        self.assertEqual(json.loads((await sdk())['body'])['status'],'consent_required')
+        self.assertEqual((await sdk({'Origin':self.origin,'Content-Type':'application/json'}))['status'],401)
+        self.assertEqual((await sdk({k:v for k,v in headers.items() if k!='X-CSRF-Token'}))['status'],403)
+        refreshes=[]
+        async def provider_http(method,url,*,data=None,headers=None):
+            if method=='POST':
+                if data['grant_type']=='refresh_token':
+                    refreshes.append(data['refresh_token']); await asyncio.sleep(0.01)
+                    return 200,json.dumps({'access_token':'renewed-access','refresh_token':'renewed-refresh','expires_in':3600,'token_type':'Bearer','scope':DISCORD_COMMS_SCOPE})
+                return 200,json.dumps({'access_token':'fixture-access','refresh_token':'fixture-refresh','expires_in':3600,'token_type':'Bearer','scope':DISCORD_COMMS_SCOPE})
+            self.assertEqual(headers,{'Authorization':'Bearer fixture-access'})
+            return 200,json.dumps({'id':subject,'username':'Fixture Discord'})
+        self.federation.request_http=provider_http
+        url,proof=await self.federation.begin(self.admin,{'provider':'discord','mode':'link','resource':'discord_comms'})
+        query=parse_qs(urlsplit(url).query)
+        self.assertEqual(query['scope'],[DISCORD_COMMS_SCOPE])
+        self.admin.cookies[FLOW_COOKIE]=proof
+        await self.federation.complete(self.admin,'discord',[('state',query['state'][0]),('code','verified-fixture')])
+        first=await sdk();self.assertEqual(first['status'],200,first)
+        self.assertEqual(json.loads(first['body'])['access_token'],'fixture-access')
+        self.assertNotIn('fixture-refresh',first['body']);self.assertEqual(first['headers']['Cache-Control'],'no-store')
+        profile=self.api.account_me(self.admin)
+        self.assertTrue(profile['discord_comms_authorized']);self.assertNotIn('fixture-access',json.dumps(profile))
+        # A second CinterForge session obtains the same account's grant without Discord login.
+        from cf.hosted.account_api import login
+        token,csrf,_=login(self.transaction,'owner@example.test','private stage password',None)
+        second={**headers,'Cookie':COOKIE+'='+token,'X-CSRF-Token':csrf}
+        self.assertEqual(json.loads((await sdk(second))['body'])['access_token'],'fixture-access')
+        raw=self.db.execute("SELECT discord_grant FROM linked_identities WHERE provider='discord'").fetchone()[0]
+        grant=json.loads(raw);grant['expiry']=int(time.time())-1
+        self.db.execute("UPDATE linked_identities SET discord_grant=? WHERE provider='discord'",(json.dumps(grant),));self.db.commit()
+        one,two=await asyncio.gather(sdk(),sdk(second))
+        self.assertEqual([json.loads(x['body'])['access_token'] for x in (one,two)],['renewed-access','renewed-access'])
+        self.assertEqual(refreshes,['fixture-refresh'])
+        self.db.execute("DELETE FROM linked_identities WHERE provider='discord'");self.db.commit()
+        self.assertEqual(json.loads((await sdk(second))['body'])['status'],'not_linked')
+
     async def test_hosted_rate_limit_survives_transport_restart(self):
         from cf.hosted.cloudflare_account import StagingTransport
         from cf.hosted.ucreg_core import RegistryError
@@ -2588,6 +2971,146 @@ class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.transaction(lambda db: db.execute('UPDATE staging_rate_limits SET expires=0'))
         second.rate_client('POST','/api/v1/auth/login','2001:db8:abcd:1::9')
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM staging_rate_limits').fetchone()[0],1)
+
+    async def test_production_invitation_and_ledger_isolation(self):
+        from cf.hosted.account_api import bootstrap_staging, login, AccountAPI
+        from cf.hosted.federation import FederationCore
+        from cf.hosted.cloudflare_account import StagingTransport, staging_asset_route, PRODUCTION_ORIGIN
+        from cf.hosted.ucreg_core import RegistryError
+        from types import SimpleNamespace
+        with sqlite3.connect(':memory:') as db:
+            db.row_factory=sqlite3.Row
+            def txn(operation):
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    return operation(db)
+            self.assertTrue(bootstrap_staging(txn,'pete@example.test','production fixture password',production=True))
+            self.assertFalse(bootstrap_staging(txn,'pete@example.test','different fixture password',production=True))
+            self.assertEqual(db.execute('SELECT email,role FROM users').fetchall()[0][:],('pete@example.test','admin'))
+            with self.assertRaises(RegistryError): bootstrap_staging(txn,'owner@example.test','stage fixture password')
+            with self.assertRaises(RegistryError): bootstrap_staging(self.transaction,'pete@example.test','production fixture password',production=True)
+            core=FederationCore(txn,PRODUCTION_ORIGIN,{'CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'},None)
+            transport=StagingTransport(txn,federation=core)
+            with self.assertRaises(RuntimeError): StagingTransport(self.transaction,federation=core)
+            token,csrf,_=login(txn,'pete@example.test','production fixture password',None)
+            admin=SimpleNamespace(host='ucreg.io',cookies={COOKIE:token},headers={'Origin':PRODUCTION_ORIGIN,'X-CSRF-Token':csrf})
+            api=AccountAPI(txn)
+            self.assertTrue(api.account_me(admin)['staging_access'])
+            async def call(method,path,headers=None,body=None):
+                return await transport.hosted(method,PRODUCTION_ORIGIN+path,headers or {},json.dumps(body) if body is not None else '', '192.0.2.30')
+            same={'Origin':PRODUCTION_ORIGIN,'Content-Type':'application/json'}
+            user={'email':'new@example.test','password':'new fixture password'}
+            self.assertEqual((await call('POST','/api/v1/auth/signup',same,user))['status'],403)
+            self.assertEqual((await call('GET','/api/v1/accounts/me'))['status'],401)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+            self.assertTrue(staging_asset_route('GET',PRODUCTION_ORIGIN+'/api/universe/initialize',origin=PRODUCTION_ORIGIN)[1])
+            self.assertFalse(staging_asset_route('GET',self.origin+'/api/universe/initialize')[1])
+            self.assertFalse(staging_asset_route('GET',PRODUCTION_ORIGIN+'/terminal-games/index.html',origin=PRODUCTION_ORIGIN)[1])
+            code=api.users(admin,{'action':'staging_invite','label':'Fixture'})['code']
+            enrolled=await call('POST','/api/v1/auth/signup',same,dict(user,invitation=code))
+            self.assertEqual(enrolled['status'],200,enrolled)
+            cookie={'Cookie':enrolled['headers']['Set-Cookie'].split(';')[0]}
+            me=json.loads((await call('GET','/api/v1/accounts/me',cookie))['body'])
+            self.assertTrue(me['staging_access']); self.assertEqual(me['role'],'member')
+            self.assertEqual((await call('POST','/api/v1/auth/signup',same,dict(user,email='other@example.test',invitation=code)))['status'],403)
+            flow=await call('POST','/api/v1/auth/native/start',same,{'mode':'login','provider':'discord','client':'desktop'})
+            self.assertEqual(flow['status'],200,flow)
+            flow=json.loads(flow['body'])
+            launch=await call('GET',flow['url'].removeprefix(PRODUCTION_ORIGIN))
+            self.assertEqual(launch['status'],303,launch)
+            from urllib.parse import parse_qs, urlsplit
+            from unittest.mock import AsyncMock
+            state=parse_qs(urlsplit(launch['headers']['Location']).query)['state'][0]
+            with patch.object(core,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity('123456789012345678','Unknown','unknown@example.test')):
+                result=await call('GET','/api/v1/auth/callback/discord?state='+state+'&code=synthetic',{'Cookie':launch['headers']['Set-Cookie'].split(';')[0]})
+            self.assertEqual(result['status'],200,result)
+            self.assertNotIn('Location',result['headers'])
+            denied=await call('POST','/api/v1/auth/native/claim',same,{'claim':flow['claim']})
+            self.assertEqual(denied['status'],403,denied)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+            # Exercise the production ingress across independent Web, desktop,
+            # and Companion sessions. Only external Discord HTTP is simulated.
+            from cf.hosted.federation import DISCORD_COMMS_SCOPE
+            from cf.hosted.cloudflare_account import COMPANION_RETURN
+            subject = '123456789012345679'
+            async def discord_http(method, url, *, data=None, headers=None):
+                if method == 'POST':
+                    self.assertEqual(data['redirect_uri'], PRODUCTION_ORIGIN+'/api/v1/auth/callback/discord')
+                    return 200, json.dumps({'access_token':'fixture-access','refresh_token':'fixture-refresh',
+                        'expires_in':3600,'token_type':'Bearer','scope':DISCORD_COMMS_SCOPE})
+                self.assertEqual(headers, {'Authorization':'Bearer fixture-access'})
+                return 200, json.dumps({'id':subject,'username':'Production fixture'})
+            core.request_http = discord_http
+            web = {**same, **cookie, 'X-CSRF-Token':me['csrf_token']}
+            for resource in ('', 'discord_comms'):
+                start = await call('POST','/api/v1/auth/start',web,
+                    {'mode':'link','provider':'discord','resource':resource})
+                self.assertEqual(start['status'],200,start)
+                query = parse_qs(urlsplit(json.loads(start['body'])['url']).query)
+                if resource:
+                    self.assertEqual(query['scope'],[DISCORD_COMMS_SCOPE])
+                proof = start['flow_cookie'].split(';')[0]
+                callback = await call('GET','/api/v1/auth/callback/discord?state='+query['state'][0]+'&code=fixture',
+                    {'Cookie':cookie['Cookie']+'; '+proof})
+                self.assertEqual(callback['status'],303,callback)
+            devices = [web]
+            for client in ('desktop','companion'):
+                started = await call('POST','/api/v1/auth/native/start',same,
+                    {'mode':'login','provider':'discord','client':client})
+                self.assertEqual(started['status'],200,started)
+                flow = json.loads(started['body'])
+                launch = await call('GET',flow['url'].removeprefix(PRODUCTION_ORIGIN))
+                self.assertEqual(launch['status'],303,launch)
+                state = parse_qs(urlsplit(launch['headers']['Location']).query)['state'][0]
+                callback = await call('GET','/api/v1/auth/callback/discord?state='+state+'&code=fixture',
+                    {'Cookie':launch['headers']['Set-Cookie'].split(';')[0]})
+                self.assertEqual(callback['status'],303 if client=='companion' else 200,callback)
+                if client=='companion': self.assertEqual(callback['headers']['Location'],COMPANION_RETURN)
+                claimed = await call('POST','/api/v1/auth/native/claim',same,{'claim':flow['claim']})
+                self.assertEqual(claimed['status'],200,claimed)
+                device = {**same,'Cookie':claimed['headers']['Set-Cookie'].split(';')[0]}
+                snapshot = await call('GET','/api/v1/accounts/me',device)
+                self.assertEqual(snapshot['status'],200,snapshot)
+                device['X-CSRF-Token'] = json.loads(snapshot['body'])['csrf_token']
+                devices.append(device)
+            self.assertEqual(len({device['Cookie'] for device in devices}),3)
+            async def snapshots(expected):
+                for device in devices:
+                    reply = await call('GET','/api/v1/accounts/me',device)
+                    self.assertEqual(reply['status'],200,reply)
+                    profile = json.loads(reply['body'])
+                    self.assertEqual(profile['cinterforge_id'],me['cinterforge_id'])
+                    self.assertEqual(profile['entitlements'],expected)
+                    self.assertTrue(profile['discord_comms_authorized'])
+                    self.assertNotIn('fixture-access',reply['body'])
+                    self.assertNotIn('fixture-refresh',reply['body'])
+                    self.assertEqual([i['reference'] for i in profile['connected_identities'] if i['provider']=='discord'],
+                                     [Accounts.identity_reference('discord',subject)])
+            await snapshots([])
+            for device in devices:
+                grant = await call('POST','/api/v1/auth/native/discord/session',device,{})
+                self.assertEqual(grant['status'],200,grant)
+                self.assertEqual(json.loads(grant['body'])['access_token'],'fixture-access')
+                self.assertNotIn('fixture-refresh',grant['body'])
+                self.assertEqual(grant['headers']['Cache-Control'],'no-store')
+            authority = {**same,'Cookie':COOKIE+'='+token,'X-CSRF-Token':csrf}
+            for action,sku,expected in (('grant','developer',['code','publisher']),
+                                       ('grant','code',['code','publisher']),
+                                       ('revoke','developer',['code']),('revoke','code',[])):
+                body = {'action':action,'id':me['id'],'sku':sku,'reason':'Production acceptance fixture'}
+                self.assertEqual((await call('POST','/api/v1/admin/licenses',devices[1],body))['status'],403)
+                result = await call('POST','/api/v1/admin/licenses',authority,body)
+                self.assertEqual(result['status'],200,result)
+                self.assertEqual(json.loads(result['body'])['entitlements'],expected)
+                await snapshots(expected)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+            # Revocation invalidates all three sessions and their SDK-token requests.
+            result = await call('POST','/api/v1/admin/users',authority,
+                {'action':'staging_access','id':me['id'],'allowed':False})
+            self.assertEqual(result['status'],200,result)
+            for device in devices:
+                self.assertEqual((await call('GET','/api/v1/accounts/me',device))['status'],401)
+                self.assertEqual((await call('POST','/api/v1/auth/native/discord/session',device,{}))['status'],401)
 
     async def test_staging_never_converts_existing_local_ledger(self):
         from cf.hosted.account_api import bootstrap_local, bootstrap_staging
@@ -3215,6 +3738,12 @@ const {Cinter}=context;
  resolve(response(200,profile('NEW123',['publisher'])));await oldLogout;
  assert.equal(a.state.status,'anonymous');assert.equal(a.state.account,null);
  window.CINTERFORGE_DESKTOP_HOST=true;await a.login('new@example.test','fixture');assert.equal(a.state.status,'authenticated');await a.logout();assert.equal(a.state.status,'anonymous');
+ for(const environment of ['production','staging']){
+  current={...profile('PEND12'),account_environment:environment,staging_access:false};await a.refresh();assert.equal(a.state.status,'staging-pending');
+  current={...current,staging_access:true};await a.refresh();assert.equal(a.state.status,'authenticated');
+  current={...profile('PEND12'),account_environment:environment};await a.refresh();assert.equal(a.state.status,'staging-pending');
+  await a.logout();assert.equal(a.state.status,'anonymous');
+ }
  // The original federation return opens the global Account overlay from the real
  // application initializer, not a UCReg Login tab. Stub unrelated workspace boot.
  window.CINTERFORGE_DESKTOP_HOST=false;window.location=new URL('http://localhost:20380/?account=1&keep=1');
@@ -3223,7 +3752,7 @@ const {Cinter}=context;
  window.history={state:null,replaceState:(state,title,url)=>{window.location=new URL(url)}};
  Cinter.Web.enabled=true;Cinter.gWebFullAccess=true;
  Cinter.InitializeStage=()=>{};Cinter.InitializeComponents=()=>{};Cinter.InitializeWorkspaces=done=>done();
- Cinter.UpdateProfileIdentityUI=()=>{};Cinter.gOriginalWorkspacesJSON={current:'Universe'};Cinter.gComponents={};
+ Cinter.UpdateProfileIdentityUI=()=>{};Cinter.gOriginalWorkspacesJSON={current:'Universe'};Cinter.gComponents={};Cinter.gActiveWorkspaces=['Universe'];
  Cinter.WorkspaceButtonClicked=name=>{selected.push(name);return Promise.resolve()};
  context.setTimeout=(fn,ms)=>{assert.equal(ms,20);fn();return fn;};
  Cinter.InitializeApplication();await Promise.resolve();await Promise.resolve();
@@ -4235,7 +4764,7 @@ Cinter.Accounts.state.account.entitlements=[];assert(!menus.terminalItems().find
             self.addCleanup(card_service.stop)
             child = Mock(stdin=BytesIO(),stdout=BytesIO(json.dumps({'port':fixture_port,'token':grant}).encode()+b'\n'))
             child.poll.return_value = None
-            httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock();httpd.card_service=card_service
+            httpd=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);httpd.mutable_builds=builds;httpd.account_service=None;httpd.account_service_lock=threading.Lock();httpd.card_service=card_service;httpd.account_environment_name='development'
             httpd.java_profile_lock=threading.Lock();httpd.java_profile_observation=None;httpd.craftmaster_admin_process=None
             httpd.development_entitlements=DevelopmentEntitlements(True);httpd.development_entitlements.apply("account")
             thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()

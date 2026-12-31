@@ -20,8 +20,9 @@ import uuid
 from urllib.parse import urlencode
 from urllib.error import URLError
 
-from cf.hosted.cloudflare_account import (STAGING_ORIGIN, MAX_ASSET_BYTES,
-                                           staging_asset_route, staging_asset_excluded)
+from cf.hosted.cloudflare_account import (STAGING_ORIGIN, PRODUCTION_ORIGIN, MAX_ASSET_BYTES,
+                                           staging_asset_route, staging_asset_excluded,
+                                           PUBLIC_CARD_ASSETS, LINK_PREVIEW_ASSET)
 from cf.hosted.cloudflare_target import Target, SERVER
 from cf.hosted import cloudflare_runtime as runtime, federation_publish as cloud
 from cf.hosted.federation import developer_credentials, provider_settings, FederationCore
@@ -33,6 +34,11 @@ SCRIPT = 'cinterforge-ucreg-staging'
 MIGRATION = 'ucreg-staging-v1'
 EMAIL = 'CINTER_AUTH_STAGING_ADMIN_EMAIL'
 PASSWORD = 'CINTER_AUTH_STAGING_ADMIN_PASSWORD'
+PRODUCTION_HOST = 'ucreg.io'
+PRODUCTION_SCRIPT = 'cinterforge-ucreg-production'
+PRODUCTION_MIGRATION = 'ucreg-production-v1'
+PRODUCTION_EMAIL = 'CINTER_AUTH_PRODUCTION_ADMIN_EMAIL'
+PRODUCTION_PASSWORD = 'CINTER_AUTH_PRODUCTION_ADMIN_PASSWORD'
 MAX_ASSETS = 20000  # safe on either Workers plan
 # DNS negative caches can outlive a newly attached Cloudflare custom domain.
 # Give normal activation five minutes without tearing down its managed DNS.
@@ -84,13 +90,16 @@ def source_inventory():
     return digest(canonical(result))
 
 
-def site_inventory(site):
+def site_inventory(site, *, production=False):
     """Exact reviewed asset closure, never publish hidden or private files."""
     index = site / 'index.html'
     if site.is_symlink() or not index.is_file() or index.is_symlink():
         raise RuntimeError('Missing private staging Hugo output')
     shell = index.read_text(encoding='utf-8')
-    if 'CINTERFORGE_PRIVATE_STAGING = true' not in shell or 'data-staging-public' not in shell:
+    if production:
+        if 'CINTERFORGE_PUBLIC_PRODUCTION = true' not in shell or 'CINTERFORGE_PRIVATE_STAGING = true' in shell or 'data-production-anonymous' not in shell:
+            raise RuntimeError('Site was not built for the approved public production policy')
+    elif 'CINTERFORGE_PRIVATE_STAGING = true' not in shell or 'data-staging-public' not in shell:
         raise RuntimeError('Site was not built for the approved private staging policy')
     manifest, hashes, folded = {}, {}, set()
     oversized = []
@@ -152,8 +161,8 @@ def multipart(parts):
     return b''.join(chunks), 'multipart/form-data; boundary='+boundary
 
 
-def upload_assets(token, account, site, manifest, hashes):
-    session = cloud.cf_request(token,'POST',f'/accounts/{account}/workers/scripts/{SCRIPT}/assets-upload-session',{'manifest':manifest},timeout=120)
+def upload_assets(token, account, site, manifest, hashes, *, production=False):
+    session = cloud.cf_request(token,'POST',f'/accounts/{account}/workers/scripts/{PRODUCTION_SCRIPT if production else SCRIPT}/assets-upload-session',{'manifest':manifest},timeout=120)
     if not isinstance(session,dict) or not isinstance(session.get('jwt'),str) or not session['jwt'] or not isinstance(session.get('buckets'),list):
         raise RuntimeError('Invalid staging asset upload session')
     upload_token = session['jwt']
@@ -186,31 +195,36 @@ def upload_assets(token, account, site, manifest, hashes):
     return completion
 
 
-def private_settings():
+def private_settings(*, production=False):
     values = developer_credentials(required=True)
+    email_key = PRODUCTION_EMAIL if production else EMAIL
     try:
-        email = email_field({'email':values.get(EMAIL)})
+        email = email_field({'email':values.get(email_key)})
     except RegistryError as exc:
-        raise RuntimeError(f'providers.ucreg_auth.env.{EMAIL}: {exc}') from None
-    password = values.get(PASSWORD)
+        raise RuntimeError(f'providers.ucreg_auth.env.{email_key}: {exc}') from None
+    password_key = PRODUCTION_PASSWORD if production else PASSWORD
+    password = values.get(password_key)
     try:
         password_hash(password)  # validate policy without retaining the hash
     except RegistryError as exc:
-        raise RuntimeError(f'providers.ucreg_auth.env.{PASSWORD}: {exc}') from None
+        raise RuntimeError(f'providers.ucreg_auth.env.{password_key}: {exc}') from None
     except UnicodeError:
-        raise RuntimeError(f'providers.ucreg_auth.env.{PASSWORD}: invalid Unicode text') from None
+        raise RuntimeError(f'providers.ucreg_auth.env.{password_key}: invalid Unicode text') from None
     settings = provider_settings(values, strict=True)
     # The shared provider verifier reports only fixed, credential-free reasons.
-    FederationCore(None,STAGING_ORIGIN,settings,None)
+    FederationCore(None,PRODUCTION_ORIGIN if production else STAGING_ORIGIN,settings,None)
     return email,password,settings
 
 
-def metadata(files, completion, email, password, settings, *, fresh):
+def metadata(files, completion, email, password, settings, *, fresh, build_sha256, production=False):
+    if not re.fullmatch(r"[0-9a-f]{64}", build_sha256):
+        raise RuntimeError("Invalid staging build fingerprint")
     cfg = json.loads(files['wrangler.jsonc'])
     entry,_ = module_parts(files)
     result = {'main_module':entry,'compatibility_date':cfg['compatibility_date'],
               'compatibility_flags':cfg['compatibility_flags'],
-              'bindings':[{'name':'APPLICATION_MODE','type':'plain_text','text':'staging'},
+              'bindings':[{'name':'APPLICATION_MODE','type':'plain_text','text':'production' if production else 'staging'},
+                          {'name':'STAGING_BUILD_SHA256','type':'plain_text','text':build_sha256},
                           {'name':'ACCOUNTS','type':'durable_object_namespace','class_name':'AccountObject'},
                           {'name':'ASSETS','type':'assets'},
                           {'name':'STAGING_ADMIN_EMAIL','type':'secret_text','text':email},
@@ -218,9 +232,9 @@ def metadata(files, completion, email, password, settings, *, fresh):
                           {'name':'FEDERATION_SETTINGS','type':'secret_text','text':json.dumps(settings)}],
               'assets':{'jwt':completion,'config':{'run_worker_first':True,'html_handling':'none','not_found_handling':'none'}},
               'observability':{'enabled':False},'logpush':False,'tail_consumers':[],
-              'tags':['cinterforge-private-staging']}
+              'tags':['cinterforge-production' if production else 'cinterforge-private-staging']}
     if fresh:
-        result['migrations'] = {'new_tag':MIGRATION,'new_sqlite_classes':['AccountObject']}
+        result['migrations'] = {'new_tag':PRODUCTION_MIGRATION if production else MIGRATION,'new_sqlite_classes':['AccountObject']}
     return result
 
 
@@ -276,10 +290,21 @@ def restore_deployment(token, script_path, previous, candidate):
     if active != previous:
         if candidate is None or active != candidate:
             raise RuntimeError('Active Worker changed or upload outcome unknown; refusing to overwrite another deployment')
-        result = cloud.cf_request(token, 'POST', script_path+'/deployments',
-                                  {'strategy':'percentage','versions':previous})
-        if deployment_versions(result) != previous:
-            raise RuntimeError('Cloudflare rollback response does not match previous version allocation')
+        # The mutation's successful API envelope acknowledges the request,
+        # not the active traffic allocation. Some responses omit the strategy
+        # or allocation. Always read back the authoritative deployment list.
+        cloud.cf_request(token, 'POST', script_path+'/deployments',
+                         {'strategy':'percentage','versions':previous})
+        for attempt in range(6):
+            active = active_deployment(token, script_path)
+            if active == previous:
+                return
+            if active != candidate:
+                raise RuntimeError('Active Worker changed during rollback confirmation; preserving it')
+            if attempt < 5:
+                print(f'[Staging] Waiting for rollback allocation confirmation ({attempt+1}/5)',flush=True)
+                time.sleep(2)
+        raise RuntimeError('Previous Worker version allocation not confirmed active')
     if active_deployment(token, script_path) != previous:
         raise RuntimeError('Previous Worker version allocation not confirmed active')
 
@@ -318,21 +343,140 @@ def cloud_preflight(token, zone, account):
     return zone,account,not existing,attached is not None
 
 
-def verify_live(manifest, hashes):
+PRODUCTION_ROUTE_OWNERS = {'ucreg.io/reg/*': None, 'ucreg.io/*': PRODUCTION_SCRIPT, 'www.ucreg.io/*': PRODUCTION_SCRIPT}
+PRODUCTION_ROUTES = tuple(PRODUCTION_ROUTE_OWNERS)
+
+
+def production_routes(token, zone):
+    import fnmatch
+    rows = cloud.cf_request(token,'GET',f'/zones/{zone}/workers/routes')
+    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+        raise RuntimeError('Cannot inspect production Worker routes')
+    found = {}
+    for row in rows:
+        pattern = row.get('pattern','')
+        host = re.sub(r'^https?://','',pattern,flags=re.I).split('/',1)[0].lower()
+        if not any(fnmatch.fnmatchcase(name,host) for name in (PRODUCTION_HOST,'www.'+PRODUCTION_HOST)):
+            continue
+        if pattern == cloud.ROUTE and row.get('script') == cloud.SCRIPT:
+            continue  # more specific relay route must remain owned by relay
+        if pattern not in PRODUCTION_ROUTES or row.get('script') != PRODUCTION_ROUTE_OWNERS[pattern] or pattern in found or not cloud.ID.fullmatch(str(row.get('id',''))):
+            raise RuntimeError('Conflicting existing production Worker route; preserving its owner')
+        found[pattern] = row['id']
+    return found
+
+
+def production_preflight(token, zone, account):
+    zone,account=cloud.resolve_zone(token,zone,account)
+    scripts=cloud.cf_request(token,'GET',f'/accounts/{account}/workers/scripts')
+    if not isinstance(scripts,list): raise RuntimeError('Cannot inspect production Worker ownership')
+    existing=[row for row in scripts if row.get('id')==PRODUCTION_SCRIPT]
+    if len(existing)>1 or (existing and existing[0].get('migration_tag')!=PRODUCTION_MIGRATION):
+        raise RuntimeError('Existing production Worker has unknown migration owner; preserving it')
+    for hostname in (PRODUCTION_HOST,'www.'+PRODUCTION_HOST):
+        domains=cloud.cf_request(token,'GET',f'/accounts/{account}/workers/domains?'+urlencode({'hostname':hostname}))
+        if not isinstance(domains,list) or any(row.get('hostname')==hostname for row in domains):
+            raise RuntimeError('Existing custom domain conflicts with production route; preserving it')
+        records=cloud.cf_request(token,'GET',f'/zones/{zone}/dns_records?'+urlencode({'name':hostname}))
+        if not isinstance(records,list) or not any(row.get('name')==hostname and row.get('type') in ('A','AAAA','CNAME') and row.get('proxied') is True for row in records):
+            raise RuntimeError(f'{hostname} requires its existing proxied DNS record; no DNS changes attempted')
+    found=production_routes(token,zone)
+    if found and not existing: raise RuntimeError('Production routes exist but Worker missing; preserving DNS and data')
+    return zone,account,not existing, bool(found)
+
+
+def production_attach(token,zone,added):
+    endpoint=f'/zones/{zone}/workers/routes'
+    for pattern in PRODUCTION_ROUTES:
+        if pattern in production_routes(token,zone): continue
+        owner = PRODUCTION_ROUTE_OWNERS[pattern]
+        payload = {'pattern':pattern, 'script':owner} if owner is not None else {'pattern':pattern}
+        result=cloud.cf_request(token,'POST',endpoint,payload)
+        identifier = result.get('id','') if isinstance(result,dict) else ''
+        if not cloud.ID.fullmatch(str(identifier)):
+            raise RuntimeError('Production route creation response unverified; inspect route ownership before retrying')
+        added.append((pattern,identifier))
+        found=production_routes(token,zone)
+        if found.get(pattern) != identifier: raise RuntimeError('New production route not confirmed')
+
+
+def production_detach_new(token,zone,added):
+    for pattern,identifier in reversed(added):
+        if production_routes(token,zone).get(pattern)!=identifier:
+            raise RuntimeError('Production route changed; refusing to remove it')
+        cloud.cf_request(token,'DELETE',f'/zones/{zone}/workers/routes/{identifier}')
+        if pattern in production_routes(token,zone): raise RuntimeError('New production route still present after rollback')
+
+
+def verify_production_routes(token,zone):
+    if set(production_routes(token,zone))!=set(PRODUCTION_ROUTES):
+        raise RuntimeError('Production routes not confirmed')
+    status,headers,_=cloud.request('https://www.ucreg.io/',headers={'Cache-Control':'no-cache'})
+    if status!=308 or headers.get('Location')!='https://ucreg.io/':
+        raise RuntimeError('Production www redirect not verified')
+    if not cloud.healthy(): raise RuntimeError('Existing federation relay not verified after production activation')
+
+
+def verify_initial_production_admin(email,password,build_sha256):
+    """First publication must prove the actual administrator and private ledger."""
+    from http.cookies import SimpleCookie
+    from cf.hosted.ucreg_core import COOKIE
+    origin=PRODUCTION_ORIGIN
+    headers={'Origin':origin,'Content-Type':'application/json','Cache-Control':'no-cache'}
+    def call(method,path,body=None,extra=None):
+        status,response,payload=cloud.request(origin+path,method=method,
+            data=canonical(body) if body is not None else None,headers={**headers,**(extra or {})})
+        if status!=200 or response.get('X-CinterForge-Staging-Build')!=build_sha256:
+            raise RuntimeError(f'Production administrator verification {path}: HTTP {status}; expected current deployment')
+        return response,json.loads(payload)
+    response,_=call('POST','/api/v1/auth/login',{'email':email,'password':password})
+    cookie=SimpleCookie(response.get('Set-Cookie',''))
+    if COOKIE not in cookie or not re.fullmatch('[0-9a-f]{64}',cookie[COOKIE].value):
+        raise RuntimeError('Production administrator session not issued')
+    session_headers={'Cookie':COOKIE+'='+cookie[COOKIE].value}
+    _,profile=call('GET','/api/v1/accounts/me',extra=session_headers)
+    csrf=profile.get('csrf_token','')
+    if not re.fullmatch('[0-9a-f]{64}',csrf): raise RuntimeError('Production administrator session invalid')
+    session_headers['X-CSRF-Token']=csrf
+    try:
+        if profile.get('email')!=email or profile.get('role')!='admin' or profile.get('staging_access') is not True:
+            raise RuntimeError('Production administrator identity or access not confirmed')
+        _,listing=call('POST','/api/v1/admin/users',{'action':'read'},session_headers)
+        users=listing.get('data')
+        if not isinstance(users,list) or len(users)!=1 or users[0].get('email')!=email:
+            raise RuntimeError('Initial production ledger does not contain exactly the approved administrator')
+    finally:
+        call('POST','/api/v1/auth/logout',{},session_headers)
+    print('[Production] Initial administrator and single-account ledger verified',flush=True)
+
+
+def verify_live(manifest, hashes, *, build_sha256, production=False):
     """Verify anonymous HTTPS boundary; never log returned bodies or headers."""
+    if not re.fullmatch(r"[0-9a-f]{64}", build_sha256):
+        raise RuntimeError("Invalid staging build fingerprint")
     checks = (('/',200),('/api/v1/auth/providers',200),('/api/v1/accounts/me',401),
               ('/terminal-games/index.html',401),('/HostedRuntime/initialize.json',404),('/bootstrap',404),
-              ('/api/universe/initialize',401),('/android-chrome-512x512.png',200),
+              ('/api/universe/initialize',401),(LINK_PREVIEW_ASSET,200),
               ('/Code/Workspaces/Universe/Universe.html',401),('/api/universe/public-registry',401),
               ('/api/universe/public-image?url=https%3A%2F%2Fcards.scryfall.io%2Fexample.jpg',401))
+    if production:
+        # Check actual public assets, plus unauthorized workspace and account
+        # requests. Invalid registry URLs are rejected without downloading a ZIP.
+        checks = (('/',200),('/api/v1/auth/providers',200),('/api/v1/accounts/me',401),
+                  ('/terminal-games/index.html',401),('/HostedRuntime/initialize.json',404),('/bootstrap',404),
+                  ('/api/universe/initialize',200),(LINK_PREVIEW_ASSET,200),
+                  ('/Code/Workspaces/Universe/Universe.html',200),
+                  *((path,200) for path in PUBLIC_CARD_ASSETS),('/api/universe/public-registry?url=bad',400),
+                  ('/api/universe/public-image?url=https%3A%2F%2Fevil.example%2Fimage.jpg',400))
     dns_only = True
     for attempt in range(len(DNS_ACTIVATION_DELAYS)+1):
         retry = None
         missing_no_transform = False
         trailing_lf = False
+        deployment_pending = None
         for path, expected in checks:
             try:
-                status, headers, body = cloud.request(STAGING_ORIGIN+path,
+                status, headers, body = cloud.request((PRODUCTION_ORIGIN if production else STAGING_ORIGIN)+path,
                     headers={'Cache-Control':'no-cache','Accept-Encoding':'identity'},
                     **({'max_bytes':MAX_ASSET_BYTES} if path=='/' else {}))
             except OSError as exc:
@@ -343,12 +487,25 @@ def verify_live(manifest, hashes):
             # A response was received. Never classify a later failure as
             # DNS-only activation, even if the next request cannot resolve.
             dns_only = False
+            live_build = headers.get('X-CinterForge-Staging-Build', '')
+            current_build = live_build == build_sha256
+            known_previous_build = not current_build and bool(re.fullmatch(r'[0-9a-f]{64}', live_build))
             if status != expected:
-                problem = f'Staging verification GET {path}: HTTP {status}; expected {expected}'
+                observed = live_build if re.fullmatch(r'[0-9a-f]{64}', live_build) else 'missing or invalid'
+                problem = (f'Staging verification GET {path}: HTTP {status}; expected {expected}'
+                           f'; expected build {build_sha256}, observed {observed}')
                 # A successful unauthorized response is a security failure,
                 # not propagation delay. Restore the prior Worker version.
                 if expected in (401,404) and 200 <= status < 300:
                     raise RuntimeError(problem)
+                # A previously deployed Worker may still deny a newly public
+                # asset while the candidate propagates. Retry the entire boundary
+                # only when the response identifies a different valid build.
+                # Current-build or unidentified 401s remain hard failures.
+                if expected == 200 and status == 401 and known_previous_build:
+                    deployment_pending = problem + '; previous edge build still serving'
+                    retry = deployment_pending
+                    break
                 # DNS/certificate activation can yield transient origin errors.
                 if status == 404 or 500 <= status < 600:
                     retry = problem
@@ -356,9 +513,19 @@ def verify_live(manifest, hashes):
                 raise RuntimeError(problem)
             if 'no-store' not in headers.get('Cache-Control','').lower():
                 raise RuntimeError(f'Staging verification GET {path}: HTTP {status}; missing Cache-Control no-store')
-            if path == '/android-chrome-512x512.png':
+            # The build marker identifies the exact locally tested Worker and
+            # asset closure. A previous edge deployment is not acceptance,
+            # even if its HTML happens to have identical bytes. Never skip
+            # status or access checks while waiting for propagation.
+            if not current_build:
+                observed = live_build if re.fullmatch(r'[0-9a-f]{64}', live_build) else 'missing or invalid'
+                detail = f'Staging verification GET {path}: tested build not yet observed at edge (expected {build_sha256}, observed {observed})'
+                if path == '/':
+                    detail += f'; expected shell SHA-256 {hashes["/index.html"]}, received {digest(body)}'
+                deployment_pending = deployment_pending or detail
+            if current_build and (path == LINK_PREVIEW_ASSET or (production and path in PUBLIC_CARD_ASSETS)):
                 if digest(body) != hashes[path]:
-                    raise RuntimeError('Staging verification: invitation preview image differs from tested asset')
+                    raise RuntimeError(f'Staging verification: {path} differs from tested asset')
             if path=='/':
                 encoding = headers.get('Content-Encoding','identity').lower()
                 if encoding not in ('','identity'):
@@ -375,15 +542,17 @@ def verify_live(manifest, hashes):
                     # not normalize scripts, interior whitespace or other assets.
                     trailing_lf = (body.endswith(b'\n') and body[:-1].rstrip(b' \t\r\n').lower().endswith(b'</html>')
                                    and digest(body[:-1]) == hashes['/index.html'])
-                if digest(body) != hashes['/index.html'] and not trailing_lf:
+                if current_build and digest(body) != hashes['/index.html'] and not trailing_lf:
                     size = manifest.get('/index.html',{}).get('size','unknown')
                     header_hint = '; Cache-Control no-transform missing at edge' if missing_no_transform else ''
-                    raise RuntimeError(f'Staging verification GET /: HTTP 200; live shell hash differs from tested asset (expected {size} bytes, received {len(body)} bytes){header_hint}; check staging-scoped Cloudflare HTML transformations, cache/response rules and deployment version')
+                    raise RuntimeError(f'Staging verification GET /: HTTP 200; live shell hash differs from tested asset (expected {size} bytes, received {len(body)} bytes){header_hint}; expected SHA-256 {hashes["/index.html"]}, received SHA-256 {digest(body)}; check staging-scoped Cloudflare HTML transformations, cache/response rules and deployment version')
+        if retry is None and deployment_pending is not None:
+            retry = deployment_pending
         if retry is None:
             if trailing_lf:
-                print('[Staging] WARN: edge appended one LF after complete HTML; all original bytes, public initialization, preview image and anonymous access boundary verified',flush=True)
+                print('[Staging] WARN: edge appended one LF after complete HTML; all original bytes, preview image and anonymous access boundary verified',flush=True)
             if missing_no_transform:
-                print('[Staging] WARN: edge response omitted Cache-Control no-transform; live shell integrity, public initialization and preview image hashes and anonymous access boundary verified; check staging-scoped Cloudflare response rules',flush=True)
+                print('[Staging] WARN: edge response omitted Cache-Control no-transform; live shell integrity, preview image hashes and anonymous access boundary verified; check staging-scoped Cloudflare response rules',flush=True)
             return
         if dns_only:
             if attempt == len(DNS_ACTIVATION_DELAYS):
@@ -394,14 +563,18 @@ def verify_live(manifest, hashes):
         else:
             if attempt >= 5:
                 raise RuntimeError(retry)
-            print(f'[Staging] WARN: {retry}; retrying HTTPS activation check ({attempt+1}/5)',flush=True)
+            level = '' if retry == deployment_pending else 'WARN: '
+            print(f'[Staging] {level}{retry}; retrying HTTPS activation check ({attempt+1}/5)',flush=True)
             time.sleep(3)
 
 
 class StagingTarget:
-    def __init__(self, builds):
+    def __init__(self, builds, *, production=False):
         self.builds = builds
-        self.root = builds/'Applications/UCReg/Staging'
+        self.production = production
+        self.mode = 'production' if production else 'staging'
+        self.options = {'production': True} if production else {}
+        self.root = builds/'Applications/UCReg'/self.mode.capitalize()
         self.site = self.root/'Site'
         self.built = self.root/'Build.json'
         self.staged = self.root/'Stage.json'
@@ -414,7 +587,7 @@ class StagingTarget:
         for path in (self.built,self.staged,self.tested): path.unlink(missing_ok=True)
 
     def record_build(self):
-        manifest, hashes = site_inventory(self.site)
+        manifest, hashes = site_inventory(self.site, **self.options)
         self.compatibility.verify(self.compatibility.built)
         cloud._replace(self.built,canonical({'worker':runtime._hash(self.compatibility.built),
                                              'web_source':source_inventory(),'assets':manifest,'sha256':hashes}))
@@ -423,7 +596,7 @@ class StagingTarget:
     def current(self):
         if not self.built.is_file(): raise RuntimeError('Missing staging Build receipt; run ./Cinter build staging')
         self.compatibility.verify(self.compatibility.built)
-        manifest,hashes = site_inventory(self.site)
+        manifest,hashes = site_inventory(self.site, **self.options)
         value = {'worker':runtime._hash(self.compatibility.built),'web_source':source_inventory(),'assets':manifest,'sha256':hashes}
         if self.built.read_bytes()!=canonical(value): raise RuntimeError('Staging Build is stale; run ./Cinter build staging')
         return value
@@ -448,46 +621,49 @@ class StagingTarget:
         self.tested.unlink(missing_ok=True)
         current,files=self.accepted_stage()
         self.compatibility.test()
-        runtime.test_staging(runtime.Runtime(self.builds),files,self.root,self.site)
+        runtime.test_staging(runtime.Runtime(self.builds),files,self.root,self.site,build_sha256=digest(canonical(current)), **self.options)
         if self.accepted_stage()[0]!=current: raise RuntimeError('Staging candidate changed during Test')
-        cloud._replace(self.tested,canonical({'schema':'cinterforge.staging.workerd-test.v1','stage_sha256':digest(canonical(current))}))
+        cloud._replace(self.tested,canonical({'schema':f'cinterforge.{self.mode}.workerd-test.v1','stage_sha256':digest(canonical(current))}))
         print('[Staging] PASS local workerd hosted ingress and asset boundary; live Cloudflare and browser acceptance separate',flush=True)
 
     def publish(self, channel):
         current,files=self.accepted_stage()
-        expected=canonical({'schema':'cinterforge.staging.workerd-test.v1','stage_sha256':digest(canonical(current))})
+        expected=canonical({'schema':f'cinterforge.{self.mode}.workerd-test.v1','stage_sha256':digest(canonical(current))})
         if not self.tested.is_file() or self.tested.read_bytes()!=expected:
-            raise RuntimeError('Missing current actual workerd Test receipt; run ./Cinter test staging')
+            raise RuntimeError(f'Missing current actual workerd Test receipt; run ./Cinter test {self.mode}')
         if channel=='dryrun':
-            print(f'[Staging] DRY RUN {HOST}; {len(current["assets"])} assets; no cloud access',flush=True)
+            print(f'[{self.mode.capitalize()}] DRY RUN {PRODUCTION_HOST if self.production else HOST}; {len(current["assets"])} assets; no cloud access',flush=True)
             return
-        if channel!='internal': raise RuntimeError('Private staging may only be published internal')
-        email,password,settings=private_settings()
+        if channel!=('release' if self.production else 'internal'): raise RuntimeError('Invalid hosted publication channel')
+        email,password,settings=private_settings(**self.options)
         token,zone,account=cloud.credentials()
-        zone,account,fresh,attached=cloud_preflight(token,zone,account)
-        script_path=f'/accounts/{account}/workers/scripts/{SCRIPT}'
+        zone,account,fresh,attached=(production_preflight if self.production else cloud_preflight)(token,zone,account)
+        script = PRODUCTION_SCRIPT if self.production else SCRIPT
+        script_path=f'/accounts/{account}/workers/scripts/{script}'
         previous = None if fresh else active_deployment(token,script_path)
         verified = None
         if self.published.is_file():
             try:
                 record = json.loads(self.published.read_bytes())
-                if record['schema'] != 'cinterforge.staging.published.v1' or record['account'] != account or record['zone'] != zone or record['script'] != SCRIPT:
+                if record['schema'] != f'cinterforge.{self.mode}.published.v1' or record['account'] != account or record['zone'] != zone or record['script'] != script:
                     raise ValueError('publication identity mismatch')
                 verified = deployment_versions({'strategy':'percentage','versions':record['versions']})
             except (KeyError,TypeError,ValueError,RuntimeError):
                 raise RuntimeError('Invalid previous staging publication receipt; preserving existing deployment and DNS') from None
             if fresh:
                 raise RuntimeError('Verified staging publication exists but Worker is missing; preserving data and DNS')
-        completion=upload_assets(token,account,self.site,current['assets'],current['sha256'])
+        completion=upload_assets(token,account,self.site,current['assets'],current['sha256'], **self.options)
         if self.accepted_stage()[0]!=current: raise RuntimeError('Staging candidate changed during upload')
         if not fresh and active_deployment(token,script_path)!=previous:
             raise RuntimeError('Active staging deployment changed during upload; refusing to overwrite it')
-        meta=metadata(files,completion,email,password,settings,fresh=fresh)
+        build_sha256=digest(canonical(current))
+        meta=metadata(files,completion,email,password,settings,fresh=fresh,build_sha256=build_sha256, **self.options)
         _,parts=module_parts(files)
         body,mime=multipart([('metadata','application/json',canonical(meta))]+parts)
         domain_path=f'/accounts/{account}/workers/domains'
         domain={'hostname':HOST,'service':SCRIPT,'environment':'production','zone_id':zone,'enabled':True,'previews_enabled':False}
         candidate = None
+        added_routes = []
         try:
             cloud.cf_request(token,'PUT',script_path,body,content_type=mime,timeout=300)
             print('[Staging] Worker upload accepted',flush=True)
@@ -495,18 +671,32 @@ class StagingTarget:
             if candidate is None or len(candidate)!=1 or candidate[0]['percentage']!=100:
                 raise RuntimeError('Uploaded staging Worker deployment is not active at 100 percent')
             cloud.cf_request(token,'POST',script_path+'/subdomain',{'enabled':False,'previews_enabled':False})
-            if attached:
+            if self.production:
+                production_attach(token,zone,added_routes)
+            elif attached:
                 print('[Staging] Reusing existing staging custom domain; checking live HTTPS boundary',flush=True)
             else:
                 cloud.cf_request(token,'PUT',domain_path,domain)
                 print('[Staging] Custom domain attached; checking live HTTPS boundary',flush=True)
-            verify_live(current['assets'],current['sha256'])
+            verify_live(current['assets'],current['sha256'],build_sha256=build_sha256, **self.options)
+            if self.production:
+                verify_production_routes(token,zone)
+                status,headers,_=cloud.request(PRODUCTION_ORIGIN+'/api/universe/public-registry',method='HEAD',headers={'Cache-Control':'no-cache','Accept-Encoding':'identity'},timeout=100)
+                if status!=200 or headers.get('X-CinterForge-Staging-Build')!=build_sha256 or headers.get('Content-Type','').split(';')[0]!='application/zip':
+                    raise RuntimeError(f'Production public Registry metadata verification failed: HTTP {status}')
+                if verified is None:
+                    verify_initial_production_admin(email,password,build_sha256)
             if active_deployment(token,script_path)!=candidate:
                 raise RuntimeError('Active staging deployment changed during live verification')
-            cloud._replace(self.published,canonical({'schema':'cinterforge.staging.published.v1',
-                'account':account,'zone':zone,'script':SCRIPT,'versions':candidate,
+            cloud._replace(self.published,canonical({'schema':f'cinterforge.{self.mode}.published.v1',
+                'account':account,'zone':zone,'script':script,'versions':candidate,
                 'stage_sha256':digest(canonical(current))}))
         except DNSActivationPending as failure:
+            if self.production:
+                production_detach_new(token,zone,added_routes)
+                if previous is not None:
+                    restore_deployment(token,script_path,verified or previous,candidate)
+                raise RuntimeError(f'{failure}; production activation unverified; DNS and data retained') from None
             # No HTTP response was received. Preserve the domain and locally
             # tested candidate; the next normal Publish may verify activation.
             try:
@@ -519,6 +709,15 @@ class StagingTarget:
             raise RuntimeError(f'{failure}; DNS activation pending, owned staging custom domain retained; retry ./Cinter publish staging internal after DNS resolves; live HTTPS verification not accepted') from None
         except (OSError,RuntimeError) as failure:
             detail = network_failure(failure) if isinstance(failure,OSError) else str(failure)
+            if self.production:
+                # Only routes created by this invocation may be removed. The
+                # existing Namecheap origin/DNS and the relay stay untouched.
+                try:
+                    production_detach_new(token,zone,added_routes)
+                except (OSError,RuntimeError) as exc:
+                    raise RuntimeError(f'{detail}; production route recovery failed: {exc}; DNS and data retained') from None
+                if previous is None:
+                    raise RuntimeError(f'{detail}; first production deployment not accepted; confirmed new routes removed where possible; inspect route ownership if creation was unverified; Worker/data retained') from None
             # Version rollback is independent of routing and persistent data.
             # Older installations have no verified publication receipt. Capture
             # their active allocation, but never mislabel it as verified.
@@ -530,7 +729,7 @@ class StagingTarget:
                 reason = network_failure(exc) if isinstance(exc,OSError) else str(exc)
                 raise RuntimeError(f'{detail}; Worker version rollback failed: {reason}; DNS and data were not deleted; inspect {HOST} immediately') from None
             raise RuntimeError(f'{detail}; {label} Worker version allocation restored and confirmed active; DNS and data retained; live acceptance outstanding') from None
-        print(f'[Staging] Live HTTPS boundary verified: {STAGING_ORIGIN}; real tester/provider acceptance outstanding',flush=True)
+        print(f'[{self.mode.capitalize()}] Live HTTPS boundary verified: {PRODUCTION_ORIGIN if self.production else STAGING_ORIGIN}; real tester/provider acceptance outstanding',flush=True)
 
 
 def lifecycle(argv):
@@ -538,15 +737,16 @@ def lifecycle(argv):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase',choices=('setup','build','record_build','stage','test','publish'))
     parser.add_argument('builds',type=Path)
-    parser.add_argument('channel',nargs='?',choices=('internal','dryrun'))
+    parser.add_argument('channel',nargs='?',choices=('internal','release','dryrun'))
+    parser.add_argument('--production',action='store_true')
     args=parser.parse_args(argv)
-    target=StagingTarget(args.builds)
+    target=StagingTarget(args.builds, production=args.production)
     if args.phase=='setup': target.compatibility.setup()
     elif args.phase=='build':
         target.invalidate()
         target.compatibility.build()
     elif args.phase=='publish':
-        if args.channel is None: parser.error('Publish requires internal or dryrun')
+        if args.channel is None: parser.error('Publish requires release or dryrun for production, internal or dryrun for staging')
         target.publish(args.channel)
     else: getattr(target,args.phase)()
 

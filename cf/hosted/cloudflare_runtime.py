@@ -120,7 +120,7 @@ class Runtime:
                 '--pyodide-bundle-disk-cache-dir=' + str(self.bundle.parent)]
 
 
-def materialize(project, files, token, *, application=False, data=None, port=None, staging_site=None, staging_admin=None):
+def materialize(project, files, token, *, application=False, data=None, port=None, staging_site=None, staging_admin=None, staging_build_sha256=None, production=False):
     """Build the local runtime config from the already verified archive members.
 
     The entrypoint's module root is src; vendored paths must retain their
@@ -135,7 +135,7 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
         raise RuntimeError('Expected private SQLite compatibility fixture')
     staging = staging_site is not None
     if staging:
-        if application or data is not None or not staging_admin:
+        if application or data is not None or not staging_admin or not staging_build_sha256:
             raise RuntimeError('Staging tests require disposable storage and synthetic administrator')
         bindings = [b for b in bindings if b['name']=='ACCOUNTS']
     names = [entry] + sorted(name for name in files if name != entry and
@@ -161,7 +161,8 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
     binding_rows = [f'(name = {json.dumps(b["name"])}, durableObjectNamespace = {json.dumps(b["class_name"])})' for b in bindings]
     if staging:
         binding_rows.extend([
-            '(name = "APPLICATION_MODE", text = "staging")',
+            f'(name = "APPLICATION_MODE", text = {json.dumps("production" if production else "staging")})',
+            f'(name = "STAGING_BUILD_SHA256", text = {json.dumps(staging_build_sha256)})',
             '(name = "ASSETS", service = "staging-assets")',
             f'(name = "STAGING_ADMIN_EMAIL", text = {json.dumps(staging_admin["email"])})',
             f'(name = "STAGING_ADMIN_PASSWORD", text = {json.dumps(staging_admin["password"])})',
@@ -204,7 +205,7 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
       method:request.method, headers, body:request.method === 'POST' ? request.body : null, redirect:'manual'});
     return env.STAGING.fetch(target);
   }
-};''', encoding='utf-8')
+};'''.replace('https://staging.ucreg.io', 'https://ucreg.io' if production else 'https://staging.ucreg.io'), encoding='utf-8')
         extra_services = f'''(name = "test-ingress", worker = (
             compatibilityDate = {date},
             modules = [(name = "StagingTestIngress.mjs", esModule = embed "StagingTestIngress.mjs")],
@@ -363,17 +364,18 @@ def run(runtime, files, work):
           'Hosted Cloudflare execution, outbound HTTP, concurrency, CPU limits and PITR are not accepted.', flush=True)
 
 
-def test_staging(worker_runtime, files, work, site):
+def test_staging(worker_runtime, files, work, site, *, build_sha256, production=False):
     """Exercise exact staged bytes in real workerd, never the live account DB."""
     from ServerSDK.Common.Hosting.filesystem import generated_scratch
+    from cf.hosted.cloudflare_account import PUBLIC_CARD_ASSETS, LINK_PREVIEW_ASSET
     worker_runtime.verify()
     token = secrets.token_hex(32)
     admin = {'email':'staging-admin@example.test','password':secrets.token_urlsafe(32)}
     member = {'email':'staging-member@example.test','password':secrets.token_urlsafe(32)}
-    origin = {'Origin':'https://staging.ucreg.io'}
+    origin = {'Origin':'https://ucreg.io' if production else 'https://staging.ucreg.io'}
     with generated_scratch(dir=work, prefix='StagingTest-') as folder:
         project = Path(folder)
-        materialize(project, files, token, staging_site=site, staging_admin=admin)
+        materialize(project, files, token, staging_site=site, staging_admin=admin, staging_build_sha256=build_sha256, production=production)
         with running(worker_runtime, project, token, 'Staging'):
             def check(path, expected, headers=None, *, method='GET', asset=False, expected_headers=None):
                 status, body, response = account_request(method,path,token,headers=headers,response_headers=True)
@@ -382,6 +384,8 @@ def test_staging(worker_runtime, files, work, site):
                 fields = {k.lower(): v for k,v in response}
                 if 'no-store' not in fields.get('cache-control',''):
                     raise RuntimeError('Staging response lacks no-store: '+path)
+                if fields.get('x-cinterforge-staging-build') != build_sha256:
+                    raise RuntimeError('Staging response lacks exact tested build fingerprint: '+path)
                 required = {'strict-transport-security':'max-age=31536000',
                             'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer'} if asset else {}
                 required.update(expected_headers or {})
@@ -397,16 +401,30 @@ def test_staging(worker_runtime, files, work, site):
             if shell != (site/'index.html').read_bytes(): raise RuntimeError('Staging shell mismatch')
             if check('/',200,method='HEAD',asset=True): raise RuntimeError('Staging HEAD returned a body')
             check('/Code/Components/SettingsPanel.js',200,asset=True)
-            preview = '/android-chrome-512x512.png'
-            if b'property="og:title" content="You\'re invited to CinterForge"' not in shell or b'property="og:image" content="https://staging.ucreg.io/android-chrome-512x512.png"' not in shell:
-                raise RuntimeError('Staging invitation preview metadata missing')
+            preview = LINK_PREVIEW_ASSET
+            preview_title = ("Explore the Universal Card Registry and Download CinterForge Terminal"
+                             if production else "You're invited to CinterForge")
+            if (f'property="og:title" content="{preview_title}"'.encode() not in shell
+                    or ('property="og:image" content="'+origin['Origin']+preview+'"').encode() not in shell):
+                raise RuntimeError('Hosted link preview metadata missing or incorrect for environment')
             if check(preview,200,asset=True)!=(site/preview.lstrip('/')).read_bytes():
                 raise RuntimeError('Staging invitation preview image mismatch')
             protected = ('/terminal-games/index.html','/api/initialize','/api/universe/initialize',
                          '/Code/Workspaces/Universe/Universe.html','/Code/Workspaces/Universe/Universe.json',
-                         '/Assets/3D/Card/Card.gltf','/api/universe/public-registry',
+                         *PUBLIC_CARD_ASSETS,'/api/universe/public-registry',
                          '/api/universe/public-image?url=https%3A%2F%2Fcards.scryfall.io%2Fexample.jpg',
                          '/api/v1/registry/search')
+            if production:
+                public = ('/api/universe/initialize','/Code/Workspaces/Universe/Universe.html','/Code/Workspaces/Universe/Universe.json',*PUBLIC_CARD_ASSETS)
+                for route in public:
+                    body = check(route,200,asset=True)
+                    if route in PUBLIC_CARD_ASSETS and body != (site/route.lstrip('/')).read_bytes():
+                        raise RuntimeError('Production Registry Card asset mismatch: '+route)
+                # Reject an invalid URL before any external HTTP in the isolated test.
+                check('/api/universe/public-registry?url=bad',400)
+                check('/api/universe/public-image?url=https%3A%2F%2Fevil.example%2Fimage.jpg',400)
+                protected = ('/terminal-games/index.html','/api/initialize','/api/v1/registry/search')
+                json_account('POST','/api/v1/auth/signup',token,member,origin,status=403)
             for route in (*protected, '/api/v1/accounts/me'):
                 check(route,401)
             for route in ('/bootstrap','/ready?forward=1','/seed','/verify','/HostedRuntime/initialize.json',
@@ -449,10 +467,15 @@ def test_staging(worker_runtime, files, work, site):
             pending = json.loads(check('/api/v1/accounts/me',200,member_headers))
             created = pending
             json_account('POST','/api/v1/auth/signup',token,dict(member,email='another@example.test',invitation=invitation['code']),origin,status=403)
-            if pending['staging_access'] is not False or pending['entitlements'] or pending['owned_skus']:
-                raise RuntimeError('Pending account has staging rights')
-            for route in protected:
-                check(route,403,member_headers)
+            if production:
+                if pending['staging_access'] is not True or pending['owned_skus']:
+                    raise RuntimeError('Invited production member admission/ownership mismatch')
+                check('/api/initialize',200,member_headers)
+            else:
+                if pending['staging_access'] is not False or pending['entitlements'] or pending['owned_skus']:
+                    raise RuntimeError('Pending account has staging rights')
+                for route in protected:
+                    check(route,403,member_headers)
             json_account('POST','/api/v1/admin/users',token,{'action':'staging_access','id':created['id'],'allowed':True},admin_headers)
             if json.loads(check('/api/v1/accounts/me',200,member_headers))['staging_access'] is not True:
                 raise RuntimeError('Staging grant did not activate pending session')
@@ -475,8 +498,8 @@ def test_staging(worker_runtime, files, work, site):
             pending = json.loads(check('/api/v1/accounts/me',200,pending_headers))
             if pending['id']==created['id'] or pending['cinterforge_id']==created['cinterforge_id']:
                 raise RuntimeError('Deleted tester identity was reused')
-            if pending['staging_access'] is not False: raise RuntimeError('Recreated user was automatically admitted')
-            check('/api/initialize',403,pending_headers)
+            if pending['staging_access'] is not production: raise RuntimeError('Recreated user admission mismatch')
+            check('/api/initialize',200 if production else 403,pending_headers)
             json_account('POST','/api/v1/auth/logout',token,{},dict(origin,**pending_headers,**{'X-CSRF-Token':pending['csrf_token']}))
             check('/api/v1/accounts/me',401,pending_headers)
         with running(worker_runtime,project,token,'StagingRestart'):
@@ -551,6 +574,8 @@ def legacy_snapshot(path):
             actual = [row[1] for row in db.execute('PRAGMA table_info('+name+')')]
             expected = columns.split()
             allowed = (expected, expected + IDENTITY_PROFILE_COLUMNS.split()) if name == 'linked_identities' else (expected,)
+            if name == 'linked_identities':
+                allowed += (expected + IDENTITY_PROFILE_COLUMNS.split() + ['discord_grant'],)
             if name == 'sessions':
                 allowed += (expected + ['federation_confirmed_at'],)
             if name == 'accounts':
@@ -561,6 +586,11 @@ def legacy_snapshot(path):
                 raise RuntimeError('Existing UCReg schema differs for '+name+'; no data was changed')
             # Recent confirmation is transient; do not transfer it or change the legacy fingerprint.
             selected = expected if name == 'sessions' else actual
+            # A same-authority private migration must preserve any existing grant.
+            # Empty additive grant storage must not change the legacy fingerprint.
+            if name == 'linked_identities' and actual[-1] == 'discord_grant':
+                if not db.execute("SELECT 1 FROM linked_identities WHERE discord_grant<>'' LIMIT 1").fetchone():
+                    selected = actual[:-1]
             # Preserve the existing legacy fingerprint for empty additive fields.
             if name in ('accounts', 'federation_flows') and actual != expected:
                 if not db.execute("SELECT 1 FROM "+name+" WHERE "+actual[-1]+"<>'' LIMIT 1").fetchone():

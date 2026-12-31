@@ -269,6 +269,15 @@ def staging_mode(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='staging_grants'").fetchone() is not None
 
 
+def production_mode(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='production_account_policy'").fetchone() is not None
+
+
+def grant_invited_production_access(db, user_id):
+    if production_mode(db):
+        db.execute('INSERT INTO staging_grants(user_id) VALUES (?)', (user_id,))
+
+
 def redeem_enrollment_invitation(db, invitation_digest):
     # Called inside the account-creation transaction by both signup methods.
     # A failed creation must roll back consumption; a successful one is single-use.

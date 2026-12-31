@@ -2,7 +2,7 @@
 
 No email matching or automatic merging. First verified sign-in provisions a
 member; returning sign-in and signed-in linking preserve account ownership.
-Provider secrets exist only in the server process. No token retention.
+Provider secrets exist only in the server process. Explicit Discord Comms grants are account-owned; ordinary identity-only flows do not retain tokens.
 """
 from __future__ import annotations
 import asyncio
@@ -17,11 +17,11 @@ import time
 from datetime import datetime, timezone
 from typing import NamedTuple
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, parse_qs
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, RegistryError, digest,
                                  session, session_by_digest, verify_password, migrate,
                                  federation_confirmation_recent, issue_session, provision_verified_user,
-                                 password_signin_available, staging_mode, redeem_enrollment_invitation)
+                                 password_signin_available, staging_mode, redeem_enrollment_invitation, production_mode, grant_invited_production_access)
 
 # Fixed providers: no caller-defined token/userinfo endpoints or issuer URLs.
 PROVIDERS = {
@@ -46,6 +46,7 @@ RELAY_ORIGIN = 'https://ucreg.io/api/v1/auth/relay/'
 RELAY_PROVIDERS = frozenset(('apple', 'cloudflare'))
 XBOX_OAUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/'
 XBOX_SCOPE = 'XboxLive.signin'
+DISCORD_COMMS_SCOPE = 'identify openid sdk.social_layer'
 
 
 class VerifiedIdentity(NamedTuple):
@@ -94,6 +95,8 @@ def native_schema(db):
         session_version INTEGER, subject TEXT, error TEXT, error_status INTEGER)''')
     if 'resource' not in {row[1] for row in db.execute('PRAGMA table_info(native_federation_handoffs)')}:
         db.execute("ALTER TABLE native_federation_handoffs ADD COLUMN resource TEXT NOT NULL DEFAULT ''")
+    if 'client' not in {row[1] for row in db.execute('PRAGMA table_info(native_federation_handoffs)')}:
+        db.execute("ALTER TABLE native_federation_handoffs ADD COLUMN client TEXT NOT NULL DEFAULT 'companion'")
     db.execute('DELETE FROM native_federation_handoffs WHERE expires<=?',(int(time.time()),))
 
 
@@ -143,6 +146,8 @@ APPLE_KEY_ID = 'CINTER_AUTH_APPLE_KEY_ID'
 APPLE_KEY = 'CINTER_AUTH_APPLE_PRIVATE_KEY'
 APPLE_KEY_PATH = 'CINTER_AUTH_APPLE_KEY_PATH'
 APPLE_ISSUER = 'https://appleid.apple.com'
+# Full Companion app only, not the App Clip or a caller-selected audience.
+APPLE_COMPANION_AUDIENCE = 'com.cinterforge.ar'
 
 
 class ProviderConfigurationError(ValueError):
@@ -284,7 +289,8 @@ class FederationCore:
     """One transaction/verification policy for both reference and Workers adapters.
 
     Network exchange and password verification run outside SQL transactions.
-    Provider access tokens are not retained or used for resource authorization.
+    Only an explicitly authorized Discord Comms resource grant is retained.
+    Its refresh credential stays in the existing private account ledger.
     """
     def __init__(self, transaction, origin, settings, request_http, password_check=None):
         self.transaction = transaction
@@ -293,6 +299,7 @@ class FederationCore:
         self.relay = origin == LOCAL_ORIGIN
         self.request_http = request_http
         self.password_check = password_check or self.check_password
+        self.discord_refresh_lock = asyncio.Lock()
         self.config = {}
         self.apple_signer = None
         self.provider_endpoints = dict(PROVIDERS)
@@ -382,7 +389,7 @@ class FederationCore:
             result['staging'] = True
         return result
 
-    async def begin(self, request, body, *, handoff=None):
+    async def begin(self, request, body, *, handoff=None, native_client="companion"):
         name = body.get('provider')
         if not isinstance(name,str) or name not in self.config:
             raise RegistryError('Provider is not configured', 404)
@@ -393,7 +400,7 @@ class FederationCore:
         mode = body.get('mode')
         if mode not in ('link','login'): raise RegistryError('Invalid authorization action')
         resource = body.get('resource', '')
-        if resource != '' and (resource != 'minecraft' or name != 'microsoft' or mode != 'link'):
+        if resource and (mode != 'link' or (resource, name) not in (('minecraft','microsoft'),('discord_comms','discord'))):
             raise RegistryError('Invalid resource authorization action')
         invitation = body.get('invitation', '')
         if invitation and (mode!='login' or not isinstance(invitation,str) or not re.fullmatch('[0-9a-f]{64}', invitation)):
@@ -425,6 +432,8 @@ class FederationCore:
             # the authenticated CinterForge account that initiated consent.
             authorize = XBOX_OAUTH + 'authorize'
             params['scope'] = XBOX_SCOPE
+        if resource == 'discord_comms':
+            params['scope'] = DISCORD_COMMS_SCOPE
         if name == 'steam':
             params = {'openid.ns':'http://specs.openid.net/auth/2.0','openid.mode':'checkid_setup',
                       'openid.return_to':self.redirect_uri(name)+'?'+urlencode({'state':state}),
@@ -479,16 +488,43 @@ class FederationCore:
                     raise RegistryError('Too many pending authorizations',429)
                 claim,ticket = handoff
                 db.execute('''INSERT INTO native_federation_handoffs
-                    (state,claim,ticket,authorization_url,original_session,mode,provider,status,expires,user_id,resource)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)''', (digest(state),digest(claim),digest(ticket),url,
-                    session_reference(request),mode,name,'ready',int(time.time())+AGE,user_id,resource))
+                    (state,claim,ticket,authorization_url,original_session,mode,provider,status,expires,user_id,resource,client)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''', (digest(state),digest(claim),digest(ticket),url,
+                    session_reference(request),mode,name,'ready',int(time.time())+AGE,user_id,resource,native_client))
         self.transaction(insert_flow)
         return url, browser
 
     async def begin_native(self, request, body):
         claim,ticket = (secrets.token_urlsafe(48) for _ in range(2))
-        await self.begin(request,body,handoff=(claim,ticket))
+        client = body.get("client", "companion")
+        if client not in ("desktop", "companion"): raise RegistryError("Invalid native client")
+        await self.begin(request,body,handoff=(claim,ticket),native_client=client)
         return {'success':True,'claim':claim,'url':self.origin+'/api/v1/auth/native/launch?'+urlencode({'ticket':ticket})}
+
+    async def begin_apple_device(self, request, body):
+        """Issue a one-use nonce for native Sign in with Apple, not a web redirect."""
+        claim, ticket = (secrets.token_urlsafe(48) for _ in range(2))
+        flow_body = {**body, 'provider': 'apple'}
+        url, proof = await self.begin(request, flow_body, handoff=(claim, ticket))
+        params = parse_qs(urlsplit(url).query)
+        state, nonce = params['state'][0], params['nonce'][0]
+        def mark(db):
+            db.execute("UPDATE native_federation_handoffs SET status='apple-ready',authorization_url='' WHERE state=? AND status='ready'", (digest(state),))
+        self.transaction(mark)
+        return {'state': state, 'nonce': nonce, 'proof': proof, 'claim': claim}
+
+    async def complete_apple_device(self, request, body):
+        state, proof, claim = (body.get(key, '') for key in ('state','proof','claim'))
+        if not all(isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_-]{64}',v) for v in (state,proof,claim)):
+            raise RegistryError('Invalid native Apple authorization',401)
+        def check(db):
+            row = db.execute("SELECT state,original_session,status FROM native_federation_handoffs WHERE claim=? AND expires>?", (digest(claim),int(time.time()))).fetchone()
+            if not row or row['state']!=digest(state) or row['status']!='apple-ready' or row['original_session']!=session_reference(request):
+                raise RegistryError('Apple authorization expired or account changed',401)
+        self.transaction(check)
+        request.cookies[FLOW_COOKIE] = proof
+        await self.complete(request,'apple',[('state',state),('identity_token',body.get('identity_token',''))],native=True,apple_device=True)
+        return self.claim_native(request,claim)
 
     def launch_native(self, ticket):
         if not isinstance(ticket,str) or not re.fullmatch('[A-Za-z0-9_-]{64}',ticket):
@@ -522,11 +558,11 @@ class FederationCore:
             # committing an identity: finish() requires that same row.
             # If completion won the transaction race, collect its existing
             # result normally instead of falsely reporting cancellation.
-            if cancel and row['status'] in ('ready','launched','verifying','failed'):
+            if cancel and row['status'] in ('ready','apple-ready','launched','verifying','failed'):
                 db.execute('DELETE FROM federation_flows WHERE state=?',(row['state'],))
                 db.execute('DELETE FROM native_federation_handoffs WHERE state=?',(row['state'],))
                 return 'cancelled',None,None
-            if row['status'] in ('ready','launched','verifying'):
+            if row['status'] in ('ready','apple-ready','launched','verifying'):
                 return 'pending',None,None
             if row['status']=='failed':
                 db.execute('DELETE FROM native_federation_handoffs WHERE state=?',(row['state'],))
@@ -665,7 +701,95 @@ class FederationCore:
         java_profile, xbox_profile = await asyncio.gather(read(java),read(bedrock))
         return {'java':java_profile,'bedrock':xbox_profile}
 
-    async def verified_identity(self, name, code, verifier):
+    async def verify_apple_token(self, encoded, nonce, audience):
+        import jwt
+        if not isinstance(encoded,str) or not encoded or len(encoded)>16384:
+            raise RegistryError('Invalid provider identity',401)
+        try:
+            status, body = await self.request_http('GET', self.provider_endpoints['apple'][2])
+            if status != 200: raise RegistryError('Provider keys unavailable',503)
+            keys = json.loads(body)['keys']
+            header = jwt.get_unverified_header(encoded)
+            if header.get('alg') != 'RS256': raise RegistryError('Unexpected signing algorithm',401)
+            key = next(k for k in keys if k.get('kid') == header.get('kid') and k.get('kty') == 'RSA')
+            claims = jwt.decode(encoded,jwt.PyJWK.from_dict(key).key,algorithms=['RS256'],audience=audience,issuer=APPLE_ISSUER,options={'require':['exp','iat','sub','nonce']})
+            if claims['nonce'] != nonce: raise RegistryError('Provider nonce mismatch',401)
+            subject = claims['sub']
+            if not isinstance(subject,str) or not subject or len(subject)>512:
+                raise RegistryError('Invalid provider subject',401)
+            return profile_identity('apple',subject,claims)
+        except RegistryError: raise
+        except (jwt.PyJWTError, StopIteration):
+            raise RegistryError('Invalid provider identity',401) from None
+        except Exception:
+            raise RegistryError('Provider verification unavailable',503) from None
+
+    def discord_grant(self, tokens, previous=None):
+        previous = previous or {}
+        if not isinstance(tokens,dict): raise RegistryError('Invalid Discord authorization',401)
+        scope = tokens.get('scope',previous.get('scope',''))
+        if not isinstance(scope,str) or not {'identify','sdk.social_layer'}.issubset(scope.split()):
+            raise RegistryError('Discord Chat & Voice permissions were not granted',403)
+        access = tokens.get('access_token','')
+        refresh = tokens.get('refresh_token',previous.get('refresh',''))
+        seconds = tokens.get('expires_in')
+        if (str(tokens.get('token_type','')).lower()!='bearer' or type(seconds) is not int or not 0<seconds<=86400*365
+                or not all(isinstance(v,str) and 0<len(v)<=16384 and all(33<=ord(c)<=126 for c in v) for v in (access,refresh))):
+            raise RegistryError('Invalid Discord authorization',401)
+        return {'client':self.config['discord'][0], 'access':access, 'refresh':refresh, 'expiry':int(time.time())+seconds,'scope':scope}
+
+    async def discord_session(self, request):
+        """Issue only a short-lived SDK access token to the approved account.
+
+        Refresh stays at the account authority. Serialize rotations and compare
+        the stored grant before committing an asynchronous refresh. Unlinking or
+        revoking staging during the request prevents token delivery.
+        """
+        self.require_origin(request)
+        if request.headers.get('Origin')!=self.origin:
+            raise RegistryError('Same-origin authorization required',403)
+        def read(db):
+            actor=session(db,request,mutate=True)
+            account=db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=?',(actor['id'],)).fetchone()[0]
+            rows=list(db.execute("SELECT subject,discord_grant FROM linked_identities WHERE account_id=? AND provider='discord'",(account,)))
+            if not rows: return account,None,None,'not_linked'
+            grants=[r for r in rows if r['discord_grant']]
+            if len(grants)!=1 or 'discord' not in self.config: return account,None,None,'consent_required'
+            return account,grants[0]['subject'],grants[0]['discord_grant'],'ready'
+        async with self.discord_refresh_lock:
+            account,subject,raw,status=self.transaction(read)
+            if status!='ready': return {'status':status}
+            try: grant=json.loads(raw)
+            except (ValueError,TypeError): raise RegistryError('Invalid stored Discord grant',503) from None
+            client,secret=self.config['discord']
+            if grant.get('client')!=client: return {'status':'consent_required'}
+            if grant['expiry']<=int(time.time())+300:
+                data={'client_id':client,'grant_type':'refresh_token','refresh_token':grant['refresh']}
+                if secret: data['client_secret']=secret
+                try:
+                    code,body=await self.request_http('POST',self.provider_endpoints['discord'][1],data=data)
+                    tokens=json.loads(body)
+                except Exception: raise RegistryError('Discord authorization refresh unavailable',503) from None
+                if code!=200:
+                    if code in (400,401) and isinstance(tokens,dict) and tokens.get('error')=='invalid_grant':
+                        def clear(db):
+                            db.execute("UPDATE linked_identities SET discord_grant='' WHERE account_id=? AND provider='discord' AND subject=? AND discord_grant=?",(account,subject,raw))
+                        self.transaction(clear)
+                        return {'status':'consent_required'}
+                    raise RegistryError('Discord authorization refresh unavailable',503)
+                updated=self.discord_grant(tokens,grant)
+                def commit(db):
+                    row=db.execute("SELECT discord_grant FROM linked_identities WHERE account_id=? AND provider='discord' AND subject=?",(account,subject)).fetchone()
+                    if not row or row[0]!=raw:
+                        raise RegistryError('Discord authorization changed; retry',409)
+                    db.execute("UPDATE linked_identities SET discord_grant=? WHERE account_id=? AND provider='discord' AND subject=?",(json.dumps(updated),account,subject))
+                self.transaction(commit)
+                grant=updated
+                if self.transaction(read)!=(account,subject,json.dumps(updated),'ready'):
+                    raise RegistryError('Discord authorization changed; retry',409)
+            return {'status':'ready','application_id':client,'subject':subject,'access_token':grant['access'],'expires_at':grant['expiry']}
+
+    async def verified_identity(self, name, code, verifier, *, comms_grant=None):
         _, token_url, info_url, _, subject_key, pkce = self.provider_endpoints[name]
         client, secret = self.config[name]
         data = dict(client_id=client,grant_type='authorization_code',
@@ -680,27 +804,10 @@ class FederationCore:
             status, body = await self.request_http('POST', token_url, data=data)
             if status != 200: raise RegistryError('Provider code rejected',401)
             tokens = json.loads(body)
+            if name == 'discord' and comms_grant is not None:
+                comms_grant.update(self.discord_grant(tokens))
             if name == 'apple':
-                import jwt
-                encoded = tokens.get('id_token','')
-                if not isinstance(encoded,str) or not encoded or len(encoded)>16384:
-                    raise RegistryError('Invalid provider identity',401)
-                status, body = await self.request_http('GET', info_url)
-                if status != 200: raise RegistryError('Provider keys unavailable',503)
-                keys = json.loads(body)['keys']
-                issuer = 'https://appleid.apple.com'
-                try:
-                    header = jwt.get_unverified_header(encoded)
-                    if header.get('alg') != 'RS256': raise RegistryError('Unexpected signing algorithm',401)
-                    key = next(k for k in keys if k.get('kid') == header.get('kid') and k.get('kty') == 'RSA')
-                    claims = jwt.decode(encoded,jwt.PyJWK.from_dict(key).key,algorithms=['RS256'],audience=client,issuer=issuer,options={'require':['exp','iat','sub','nonce']})
-                except (jwt.PyJWTError, StopIteration):
-                    raise RegistryError('Invalid provider identity',401) from None
-                if claims['nonce'] != verifier: raise RegistryError('Provider nonce mismatch',401)
-                subject = claims['sub']
-                if not isinstance(subject,str) or not subject or len(subject)>512:
-                    raise RegistryError('Invalid provider subject',401)
-                return profile_identity(name, subject, claims)
+                return await self.verify_apple_token(tokens.get('id_token',''), verifier, client)
             if name == 'cloudflare':
                 # Cloudflare code-only clients authorize API scopes, not an
                 # OIDC ID token. Never assume an openid grant or accept an
@@ -822,7 +929,7 @@ class FederationCore:
         name, _ = (await self.steam_profiles([subject]))[subject]
         return VerifiedIdentity(subject, name)
 
-    async def complete(self, request, name, pairs, *, native=False):
+    async def complete(self, request, name, pairs, *, native=False, apple_device=False):
         self.require_origin(request)
         query = dict(pairs)
         if len(query) != len(pairs):
@@ -839,7 +946,7 @@ class FederationCore:
             if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='native_federation_handoffs'").fetchone():
                 handoff = db.execute('SELECT * FROM native_federation_handoffs WHERE state=?',(state_digest,)).fetchone()
             if native:
-                if not handoff or handoff['status']!='launched' or handoff['expires']<=int(time.time()):
+                if not handoff or handoff['status']!=('apple-ready' if apple_device else 'launched') or handoff['expires']<=int(time.time()):
                     raise RegistryError('Native authorization expired or already used',401)
                 db.execute("UPDATE native_federation_handoffs SET status='verifying' WHERE state=?",(state_digest,))
             elif handoff:
@@ -884,13 +991,22 @@ class FederationCore:
                                    (user['id'],flow['session_version'],state_digest))
                 self.transaction(finish_resource)
                 return None
-            if name == 'steam':
+            comms_grant = {} if flow['resource']=='discord_comms' else None
+            if apple_device:
+                if name != 'apple': raise RegistryError('Invalid native Apple provider',401)
+                identity = await self.verify_apple_token(query.get('identity_token',''),flow['verifier'],APPLE_COMPANION_AUDIENCE)
+            elif name == 'steam':
                 identity = await self.steam_identity(await self.steam_subject(query,state))
             else:
                 code = query.get('code','')
                 if not code or len(code)>4096: raise RegistryError('Provider sign-in cancelled or invalid',401)
-                identity = await self.verified_identity(name,code,flow['verifier'])
+                if comms_grant is not None:
+                    identity = await self.verified_identity(name,code,flow['verifier'],comms_grant=comms_grant)
+                else:
+                    identity = await self.verified_identity(name,code,flow['verifier'])
             subject = identity.subject
+            if comms_grant is not None and (not re.fullmatch(r"[1-9][0-9]{16,19}",subject) or int(subject)>=2**64):
+                raise RegistryError("Invalid Discord SDK identity",401)
             def finish(db):
                 token = None
                 if native:
@@ -904,6 +1020,8 @@ class FederationCore:
                         raise RegistryError('Account changed during linking',409)
                     account = db.execute('SELECT account_id FROM ucreg_account_links WHERE user_id=?',(user['id'],)).fetchone()[0]
                     if existing and existing[0]!=account: raise RegistryError('Identity is already linked to another account',409)
+                    if comms_grant is not None and (not existing or existing[0]!=account):
+                        raise RegistryError('Authorize Chat & Voice using your already connected Discord identity',409)
                     if not existing: db.execute('INSERT INTO linked_identities(provider,subject,account_id) VALUES (?,?,?)',(name,subject,account))
                     user = db.execute('SELECT id,session_version FROM users WHERE id=?',(user['id'],)).fetchone()
                 else:
@@ -918,9 +1036,10 @@ class FederationCore:
                         # A disabled/deleted linked owner is not a new user.
                         if not user: raise RegistryError('Account access is unavailable',403)
                     else:
-                        if staging_mode(db):
+                        if staging_mode(db) and (production_mode(db) or not apple_device or flow.get('staging_invite')):
                             redeem_enrollment_invitation(db, flow.get('staging_invite',''))
                         user = provision_verified_user(db, name, subject)
+                        grant_invited_production_access(db, user['id'])
                     # Invitation authorizes membership, not staging access.
                     if not native:
                         token,csrf = secrets.token_hex(32),secrets.token_hex(32)
@@ -932,6 +1051,10 @@ class FederationCore:
                     profile_name=COALESCE(NULLIF(?, ''),profile_name),
                     profile_email=COALESCE(NULLIF(?, ''),profile_email)
                     WHERE provider=? AND subject=?""", (identity.name,identity.email,name,subject))
+                if comms_grant is not None:
+                    # Keep one active Comms identity per CinterForge account.
+                    db.execute("UPDATE linked_identities SET discord_grant='' WHERE account_id=? AND provider='discord'",(account,))
+                    db.execute("UPDATE linked_identities SET discord_grant=? WHERE account_id=? AND provider='discord' AND subject=?",(json.dumps(comms_grant),account,subject))
                 if native:
                     # No session token is minted for the external browser. The
                     # device must redeem its separate claim against this proof.
