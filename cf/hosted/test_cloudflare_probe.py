@@ -83,8 +83,6 @@ class SDKResponseHeaders:
     def get(self, key):
         return next((v for k, v in self.fields if k.lower() == key.lower()), None)
 
-    def append(self, key, value):
-        self.fields.append((key, value))
 
 
 class ReferenceTests(unittest.TestCase):
@@ -322,6 +320,17 @@ class ReferenceTests(unittest.TestCase):
             def get(self, key): return self.fields.get(key)
             def set(self, key, value): self.fields[key] = value
 
+        class NativeCookieHeaders(Headers):
+            def __init__(self):
+                super().__init__()
+                self.cookies = []
+            def set(self, key, value):
+                if key.lower() == 'set-cookie': self.cookies = [value]
+                super().set(key, value)
+            def append(self, key, value):
+                if key.lower() != 'set-cookie': raise AssertionError('Unexpected appended header')
+                self.cookies.append(value)
+
         class Chunk:
             def __init__(self, data): self.data=data; self.byteLength=len(data)
             def subarray(self, start, end): return Chunk(self.data[start:end])
@@ -366,7 +375,7 @@ class ReferenceTests(unittest.TestCase):
             'pyodide.ffi':SimpleNamespace(create_proxy=lambda fn:fn,JsException=BridgeError,to_js=lambda value,**kwargs:bytes(value) if isinstance(value,memoryview) else value),
             'js':SimpleNamespace(fetch=fetch,Headers=Headers,AbortSignal=SimpleNamespace(timeout=lambda ms:ms),
                 Request=SimpleNamespace(new=lambda *args: self.fail('Denied asset must not construct an upstream request')),
-                Response=SimpleNamespace(new=lambda body,init:SimpleNamespace(body=body,status=init['status'],headers=Headers())),Object=SimpleNamespace(fromEntries=dict))}
+                Response=SimpleNamespace(new=lambda body,init:SimpleNamespace(body=body,status=init['status'],headers=NativeCookieHeaders())),Object=SimpleNamespace(fromEntries=dict))}
         with patch.dict(sys.modules,bridge):
             worker=runpy.run_path(str(SERVER/'cf/hosted/cloudflare_worker_probe.py'))['Default']()
             worker.env=SimpleNamespace(APPLICATION_MODE='staging', STAGING_BUILD_SHA256='a'*64)
@@ -468,9 +477,19 @@ class ReferenceTests(unittest.TestCase):
             redirect=ingress('/api/v1/auth/callback/discord?state=fixture&code=fixture')
             self.assertEqual(redirect.status,303)
             self.assertEqual(redirect.headers.get('Location'),STAGING_ORIGIN+'/')
-            self.assertEqual([v for k,v in redirect.headers.fields if k.lower()=='set-cookie'],
+            self.assertEqual(redirect.headers.cookies,
                 ['session=fixture; Path=/; HttpOnly; Secure','flow=; Path=/api/v1/auth/; Max-Age=0; Secure'])
             self.assertEqual(redirect.headers.get('Strict-Transport-Security'),'max-age=31536000')
+            # Same response construction for local and hosted linking. The
+            # SDK stand-in deliberately has no append or set methods.
+            result={'status':200,'body':'{}','headers':{'Set-Cookie':'session=fixture','Cache-Control':'no-store'},
+                    'flow_cookie':'flow=fixture'}
+            local=worker.account_response(result)
+            self.assertEqual(local.headers.cookies,['session=fixture','flow=fixture'])
+            self.assertIsNone(local.headers.get('X-CinterForge-Staging-Build'))
+            hosted=worker.account_response(result,hosted=True)
+            self.assertEqual(hosted.headers.cookies,['session=fixture','flow=fixture'])
+            self.assertEqual(hosted.headers.get('X-CinterForge-Staging-Build'),'a'*64)
 
     def test_crypto_contract(self):
         # Run the same contract executed by the real Worker fixture, but do

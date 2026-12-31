@@ -166,7 +166,10 @@ def materialize(project, files, token, *, application=False, data=None, port=Non
             '(name = "ASSETS", service = "staging-assets")',
             f'(name = "STAGING_ADMIN_EMAIL", text = {json.dumps(staging_admin["email"])})',
             f'(name = "STAGING_ADMIN_PASSWORD", text = {json.dumps(staging_admin["password"])})',
-            '(name = "FEDERATION_SETTINGS", text = "{}")'])
+            # Synthetic provider settings exercise the real browser link start
+            # without exchanging any provider credentials or opening the network.
+            '(name = "FEDERATION_SETTINGS", text = '+json.dumps(json.dumps({
+                'CINTER_AUTH_STEAM_ENABLED':'1','CINTER_AUTH_DISCORD_CLIENT_ID':'123456789012345678'}))+')'])
     else:
         binding_rows.append(f'(name = "PROBE_TOKEN", text = {json.dumps(token)})')
         # The isolated fixture exercises the same browser routes without provider
@@ -433,6 +436,34 @@ def test_staging(worker_runtime, files, work, site, *, build_sha256, production=
             account, cookie = json_account('POST','/api/v1/auth/login',token,admin,origin)
             admin_headers = dict(origin,Cookie=cookie.split(';')[0],**{'X-CSRF-Token':account['csrf_token']})
             if '; Secure' not in cookie: raise RuntimeError('Staging cookie not Secure')
+            # Exercise authenticated link (not just anonymous login) through
+            # actual hosted ingress. Link start must reissue the session AND
+            # flow cookie independently, with no provider network access.
+            from cf.hosted.federation import FLOW_COOKIE
+            from cf.hosted.ucreg_core import COOKIE
+            from urllib.parse import parse_qs, urlsplit
+            providers = json.loads(check('/api/v1/auth/providers',200,admin_headers))
+            for provider in ('steam','discord'):
+                if provider not in providers['providers']:
+                    raise RuntimeError('Hosted federation fixture missing '+provider)
+                request_body = json.dumps({'provider':provider,'mode':'link',
+                                           'current_password':admin['password']}).encode()
+                status, body, fields = account_request('POST','/api/v1/auth/start',token,request_body,
+                    dict(admin_headers,**{'Content-Type':'application/json'}),response_headers=True)
+                if status != 200:
+                    raise RuntimeError(f'Hosted {provider} link start: HTTP {status}; expected 200')
+                cookies = [v for k,v in fields if k.lower()=='set-cookie']
+                if (len(cookies)!=2 or not all('; Secure' in c for c in cookies)
+                        or not any(c.startswith(COOKIE+'=') for c in cookies)
+                        or not any(c.startswith(FLOW_COOKIE+'=') for c in cookies)):
+                    raise RuntimeError('Hosted '+provider+' link start did not return separate secure session and flow cookies')
+                if dict((k.lower(),v) for k,v in fields).get('x-cinterforge-staging-build') != build_sha256:
+                    raise RuntimeError('Hosted link response lacks exact tested build fingerprint')
+                authorization = urlsplit(json.loads(body)['url'])
+                params = parse_qs(authorization.query)
+                redirect = params['openid.return_to' if provider=='steam' else 'redirect_uri'][0]
+                if urlsplit(redirect)._replace(query='',fragment='').geturl() != origin['Origin']+'/api/v1/auth/callback/'+provider:
+                    raise RuntimeError('Hosted '+provider+' link start returned an incorrect callback origin')
             if check('/terminal-games/index.html',200,admin_headers)!=(site/'terminal-games/index.html').read_bytes():
                 raise RuntimeError('Staged game shell mismatch')
             check('/api/initialize',200,admin_headers)

@@ -404,10 +404,23 @@ class Default(WorkerEntrypoint):
                   f'{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}', flush=True)
             result = AccountTransport.result({'error': f'Staging {phase} service unavailable'}, 503)
         result = StagingTransport.secure_result(result)
-        response = Response(result['body'], status=result['status'],
-                            headers=self.staging_headers(result['headers']))
-        if result.get('flow_cookie'):
-            response.headers.append('Set-Cookie', result['flow_cookie'])
+        return self.account_response(result, hosted=True)
+
+    def account_response(self, result, *, hosted=False):
+        headers = self.staging_headers(result['headers']) if hosted else result['headers']
+        if not result.get('flow_cookie'):
+            return Response(result['body'], status=result['status'], headers=headers)
+        # The Python SDK exposes HTTPMessageMapping, not JS Headers. Linking
+        # and callback responses must carry TWO independent Set-Cookie fields.
+        # Use the same scalar native response boundary as streamed assets;
+        # never fold cookie values or mutate the SDK mapping with JS methods.
+        from js import Response as JSResponse, Object
+        from pyodide.ffi import to_js
+        response = JSResponse.new(result['body'], to_js({'status':result['status']},
+                                                       dict_converter=Object.fromEntries))
+        for name, value in headers.items():
+            response.headers.set(name, value)
+        response.headers.append('Set-Cookie', result['flow_cookie'])
         return response
 
     async def fetch(self, request):
@@ -442,8 +455,5 @@ class Default(WorkerEntrypoint):
             stub = self.env.ACCOUNTS.getByName('local-accounts')
             target = path + ('?' + parts.query if parts.query else '')
             result = json.loads(await stub.dispatch(json.dumps([request.method, target, headers, payload])))
-            response = Response(result['body'], status=result['status'], headers=result['headers'])
-            if result.get('flow_cookie'):
-                response.headers.append('Set-Cookie',result['flow_cookie'])
-            return response
+            return self.account_response(result)
         return Response('Not found', status=404)
