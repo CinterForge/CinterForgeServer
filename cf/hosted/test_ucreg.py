@@ -2458,11 +2458,19 @@ class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
         forged = {'Origin':self.origin,'Content-Type':'application/json','X-Cinter-Probe':'secret',
                   'X-Cinter-Native-Federation':'client','X-Cinter-Browser-Origin':self.origin}
         for path in ('/bootstrap','/ready','/seed','/verify','/api/v1/auth/native/java-observation',
-                     '/api/v1/auth/native/claim','/api/v1/auth/native/launch','/api/v1/auth/callback/unknown','/api/v1/auth/callback/x/apple',
+                     '/api/v1/auth/callback/unknown','/api/v1/auth/callback/x/apple',
                      '/api/v1/auth/%6cogin'):
             for method in ('GET','POST'):
                 reply = await transport.hosted(method,self.origin+path,forged,'{}','192.0.2.10')
                 self.assertEqual(reply['status'],404,(path,reply))
+        for method, path in (('GET','/api/v1/auth/native/start'), ('GET','/api/v1/auth/native/claim'), ('POST','/api/v1/auth/native/launch')):
+            reply = await transport.hosted(method,self.origin+path,forged,'{}','192.0.2.10')
+            self.assertEqual(reply['status'],404,reply)
+        for method, path in (('POST','/api/v1/auth/native/claim'), ('GET','/api/v1/auth/native/launch')):
+            reply = await transport.hosted(method,self.origin+path,forged,'{}','192.0.2.10')
+            self.assertEqual(reply['status'],401,reply)
+        reply = await transport.hosted('POST',self.origin+'/api/v1/auth/native/start',dict(forged,Origin='https://evil.test'),'{}','192.0.2.10')
+        self.assertEqual(reply['status'],403,reply)
         for origin in ('http://staging.ucreg.io','https://ucreg.io','https://staging.ucreg.io.evil.test','https://staging.ucreg.io:443'):
             reply = await transport.hosted('GET',origin+'/api/v1/auth/providers',forged,'','192.0.2.10')
             self.assertEqual(reply['status'],404,reply)
@@ -2474,6 +2482,96 @@ class UCRegPrivateStagingPolicyTests(unittest.IsolatedAsyncioTestCase):
         reply = await transport.hosted('GET',self.origin+'/api/v1/registry/search',dict(forged,Authorization='Bearer '+'a'*64),'','192.0.2.10')
         self.assertEqual(reply['status'],403,reply)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)
+
+    async def test_companion_native_claim_uses_existing_staging_identity(self):
+        from cf.hosted.cloudflare_account import StagingTransport, COMPANION_RETURN, NATIVE_FLOW_COOKIE
+        from unittest.mock import AsyncMock
+        from urllib.parse import urlsplit, parse_qs
+        transport = StagingTransport(self.transaction, federation=self.federation)
+        same = {'Origin':self.origin,'Content-Type':'application/json'}
+        async def call(method, path, headers=None, body=None):
+            return await transport.hosted(method,self.origin+path,headers or {},
+                                          json.dumps(body) if body is not None else '', '192.0.2.43')
+        async def start(mode='login', headers=same):
+            reply = await call('POST','/api/v1/auth/native/start',headers,{'mode':mode,'provider':'discord'})
+            self.assertEqual(reply['status'],200,reply)
+            return json.loads(reply['body'])
+        async def launch(flow):
+            reply = await call('GET',flow['url'].removeprefix(self.origin))
+            self.assertEqual(reply['status'],303,reply)
+            proof = reply['headers']['Set-Cookie']
+            self.assertTrue(proof.startswith(NATIVE_FLOW_COOKIE+'='))
+            self.assertIn('; Secure',proof)
+            self.assertNotIn(flow['claim'],reply['headers']['Location'])
+            return parse_qs(urlsplit(reply['headers']['Location']).query)['state'][0], proof.split(';')[0]
+        async def claim(flow, headers=same, cancel=False):
+            return await call('POST','/api/v1/auth/native/claim',headers,{'claim':flow['claim'],'cancel':cancel})
+        async def complete(state, proof, subject):
+            with patch.object(self.federation,'verified_identity',new_callable=AsyncMock,return_value=VerifiedIdentity(subject,'Fixture','fixture@example.test')):
+                return await call('GET','/api/v1/auth/callback/discord?state='+state+'&code=synthetic',{'Cookie':proof})
+        # Create the user through the existing invited Web account flow.
+        subject = '123456789012345679'
+        web = await self.finish(await self.begin(self.invitation()),subject)
+        web_account = self.api.account_me(web)
+        denied = await call('POST','/api/v1/auth/native/start',same,{'provider':'discord','mode':'login','invitation':self.invitation()})
+        self.assertEqual(denied['status'],403,denied)
+        flow = await start()
+        self.assertEqual(json.loads((await claim(flow))['body'])['status'],'pending')
+        state, proof = await launch(flow)
+        self.assertEqual((await call('GET',flow['url'].removeprefix(self.origin)))['status'],401)
+        self.assertEqual((await complete(state,NATIVE_FLOW_COOKIE+'='+'a'*64,subject))['status'],401)
+        reply = await complete(state,proof,subject)
+        self.assertEqual(reply['status'],303,reply)
+        self.assertEqual(reply['headers']['Location'],COMPANION_RETURN)
+        self.assertNotIn(COOKIE+'=',reply['headers'].get('Set-Cookie',''))
+        self.assertNotIn(flow['claim'],json.dumps(reply))
+        self.assertEqual((await complete(state,proof,subject))['status'],401)
+        result = await claim(flow)
+        self.assertEqual(result['status'],200,result)
+        self.assertEqual(json.loads(result['body'])['status'],'complete')
+        self.assertIn('; Secure',result['headers']['Set-Cookie'])
+        mobile = {'Cookie':result['headers']['Set-Cookie'].split(';')[0]}
+        account = json.loads((await call('GET','/api/v1/accounts/me',mobile))['body'])
+        self.assertEqual(account['cinterforge_id'],web_account['cinterforge_id'])
+        self.assertIs(account['staging_access'],False)
+        self.assertEqual((await call('GET','/api/v1/registry/search',mobile))['status'],403)
+        self.assertEqual((await claim(flow))['status'],401)
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':True})
+        current = json.loads((await call('GET','/api/v1/accounts/me',mobile))['body'])
+        self.assertIs(current['staging_access'],True)
+        authenticated = dict(same,**mobile,**{'X-CSRF-Token':current['csrf_token']})
+        # Link another verified identity to that exact account, not a new account.
+        link = await start('link',authenticated)
+        state, proof = await launch(link)
+        other = '123456789012345680'
+        self.assertEqual((await complete(state,proof,other))['status'],303)
+        self.assertEqual((await claim(link))['status'],401) # not the originating session
+        linked = await claim(link,authenticated)
+        self.assertEqual(json.loads(linked['body'])['status'],'complete')
+        self.assertNotIn('Set-Cookie',linked['headers'])
+        self.assertEqual(len(json.loads((await call('GET','/api/v1/accounts/me',mobile))['body'])['connected_identities']),2)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+        # Normal Web sign-in remains independent of an abandoned native proof.
+        ordinary, state = await self.begin()
+        from cf.hosted.federation import FLOW_COOKIE
+        stale = proof+'; '+FLOW_COOKIE+'='+ordinary.cookies[FLOW_COOKIE]
+        response = await complete(state,stale,subject)
+        self.assertEqual(response['headers']['Location'],'/?account=1')
+        self.assertIn(COOKIE+'=',response['headers']['Set-Cookie'])
+        # A cancelled authorization cannot later establish a session.
+        cancelled = await start()
+        state, proof = await launch(cancelled)
+        self.assertEqual(json.loads((await claim(cancelled,cancel=True))['body'])['status'],'cancelled')
+        self.assertEqual((await complete(state,proof,subject))['status'],401)
+        # A new, uninvited native identity must not enroll itself.
+        unknown = await start()
+        state, proof = await launch(unknown)
+        self.assertEqual((await complete(state,proof,'123456789012345681'))['status'],303)
+        self.assertEqual((await claim(unknown))['status'],403)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM users').fetchone()[0],2)
+        # Revoke staging; the phone credential must no longer authorize data.
+        self.api.users(self.admin,{'action':'staging_access','id':account['id'],'allowed':False})
+        self.assertIn((await call('GET','/api/v1/registry/search',mobile))['status'],(401,403))
 
     async def test_hosted_rate_limit_survives_transport_restart(self):
         from cf.hosted.cloudflare_account import StagingTransport

@@ -21,7 +21,7 @@ from urllib.parse import urlencode, urlsplit
 from cf.hosted.ucreg_core import (COOKIE, SESSION_AGE, RegistryError, digest,
                                  session, session_by_digest, verify_password, migrate,
                                  federation_confirmation_recent, issue_session, provision_verified_user,
-                                 password_signin_available, staging_mode, require_staging_access, redeem_enrollment_invitation)
+                                 password_signin_available, staging_mode, redeem_enrollment_invitation)
 
 # Fixed providers: no caller-defined token/userinfo endpoints or issuer URLs.
 PROVIDERS = {
@@ -552,12 +552,12 @@ class FederationCore:
                 if session(db,request)['id']!=user['id']:
                     raise RegistryError('Account changed during linking',409)
             else:
-                try: session(db,request)
+                try: session(db,request,allow_pending=True)
                 except RegistryError as exc:
                     if exc.status!=401: raise
                 else: raise RegistryError('Account changed during sign-in',409)
                 token,csrf = secrets.token_hex(32),secrets.token_hex(32)
-                issue_session(db, token, user['id'], user['session_version'], csrf)
+                issue_session(db, token, user['id'], user['session_version'], csrf, allow_pending=staging_mode(db))
             db.execute('DELETE FROM native_federation_handoffs WHERE state=?',(row['state'],))
             return 'complete',token,None
         status,value,error_status = self.transaction(collect)
@@ -908,7 +908,7 @@ class FederationCore:
                     user = db.execute('SELECT id,session_version FROM users WHERE id=?',(user['id'],)).fetchone()
                 else:
                     try:
-                        if native: session_by_digest(db,handoff['original_session'])
+                        if native: session_by_digest(db,handoff['original_session'],allow_pending=True)
                         else: session(db,request,allow_pending=True)
                     except RegistryError as exc:
                         if exc.status != 401: raise
@@ -922,9 +922,7 @@ class FederationCore:
                             redeem_enrollment_invitation(db, flow.get('staging_invite',''))
                         user = provision_verified_user(db, name, subject)
                     # Invitation authorizes membership, not staging access.
-                    if native:
-                        require_staging_access(db, user['id'])
-                    else:
+                    if not native:
                         token,csrf = secrets.token_hex(32),secrets.token_hex(32)
                         issue_session(db, token, user['id'], user['session_version'], csrf, allow_pending=staging_mode(db))
                 # Refresh display metadata only after the verified link or

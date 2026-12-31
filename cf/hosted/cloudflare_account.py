@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlsplit, unquote
 
 from cf.hosted.accounts import AccountError, Accounts
 from cf.hosted.account_api import AccountAPI, JSON_ROUTES, MIGRATION_LIMIT, bootstrap_local, login, enroll_with_password
-from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode
+from cf.hosted.ucreg_core import COOKIE, SESSION_AGE, RegistryError, text_field, migrate, staging_mode, digest
 from cf.hosted.federation import FLOW_COOKIE, AGE, native_schema
 
 MAX_BODY = 1024 * 1024
@@ -37,6 +37,7 @@ def body_limit(path):
 HEADER_NAMES = ('Authorization', 'Cookie', 'Content-Type', 'X-CSRF-Token', 'Origin', 'X-Cinter-Browser-Origin', 'X-Cinter-Native-Federation')
 STAGING_ORIGIN = "https://staging.ucreg.io"
 NATIVE_FLOW_COOKIE = 'cinterforge_native_auth_flow'
+COMPANION_RETURN = 'cinterforge-companion://account/return'
 
 
 class AccountTransport:
@@ -123,13 +124,13 @@ class AccountTransport:
         except sqlite3.IntegrityError:
             return self.result({'error':'Conflicting or invalid record'},409)
 
-    async def dispatch_native_federation(self, method, target, headers, payload):
+    async def dispatch_native_federation(self, method, target, headers, payload, *, hosted=False):
         """Transport only; the shared core owns durable handoff and identity."""
         marker = headers.get('X-Cinter-Native-Federation')
         parts = urlsplit(target)
         try:
-            if self.federation is None or self.federation.origin != 'http://localhost:20380':
-                raise RegistryError('Local browser federation is unavailable',503)
+            if self.federation is None or self.federation.origin != (STAGING_ORIGIN if hosted else 'http://localhost:20380'):
+                raise RegistryError('Native browser federation is unavailable',503)
             if len(payload.encode('utf-8'))>MAX_BODY or len(parts.query)>16384:
                 raise RegistryError('Request too large',413)
             cookies = SimpleCookie()
@@ -148,13 +149,15 @@ class AccountTransport:
                     raise RegistryError('JSON request required',415)
                 body = json.loads(payload)
                 if not isinstance(body,dict): raise RegistryError('JSON object required')
-                if route==('POST','/api/v1/auth/start'):
+                if route==('POST','/api/v1/auth/native/start' if hosted else '/api/v1/auth/start'):
+                    if hosted and body.get('invitation'):
+                        raise RegistryError('Create invited accounts in the staging website first',403)
                     self.rate('native-federation-start',30,300)
                     return self.result(await self.federation.begin_native(request,body))
                 if route==('POST','/api/v1/auth/native/claim'):
                     status,token = self.federation.claim_native(request,body.get('claim'),cancel=body.get('cancel',False))
                     return self.result({'status':status},token=token)
-                if route==('POST','/api/v1/auth/native/java-observation'):
+                if not hosted and route==('POST','/api/v1/auth/native/java-observation'):
                     # Not in JSON_ROUTES: neither hosted/browser callers nor the
                     # native WebView can submit their own player name or UUID.
                     return self.result(self.api.observe_local_java(request,body))
@@ -174,8 +177,16 @@ class AccountTransport:
                 self.rate('native-federation-callback',60,300)
                 # Ignore external browser UCReg sessions and private headers.
                 request.cookies[FLOW_COOKIE] = cookies[NATIVE_FLOW_COOKIE].value if NATIVE_FLOW_COOKIE in cookies else ''
-                await self.federation.complete(request,parts.path.rsplit('/',1)[1],pairs,native=True)
-                response = self.result({'status':'complete'})
+                try:
+                    await self.federation.complete(request,parts.path.rsplit('/',1)[1],pairs,native=True)
+                except RegistryError:
+                    # Hosted callbacks have already matched the browser proof.
+                    # The claim, not the browser, delivers the saved failure.
+                    if not hosted:
+                        raise
+                response = self.result({'status':'complete'} if not hosted else {}, 303 if hosted else 200)
+                if hosted:
+                    response['headers']['Location'] = COMPANION_RETURN
                 response['headers']['Set-Cookie'] = f'{NATIVE_FLOW_COOKIE}=; Path=/api/v1/auth/; HttpOnly; SameSite=Lax; Max-Age=0'
                 return response
             raise RegistryError('Unsupported native authorization route',404)
@@ -254,13 +265,17 @@ class AccountTransport:
             return self.result({'error': 'Conflicting or invalid record'}, 409)
 
 
-# These are the only unauthenticated account routes. In particular the local
-# bootstrap, native Java observation and transport handoff are not public APIs.
+# Only the reviewed HTTPS account endpoints are admitted. Local bootstrap,
+# native Java observation and private host markers remain unavailable.
+# Companion handoff requires the same origin, one-use ticket and separate claim.
+STAGING_NATIVE = frozenset({('POST', '/api/v1/auth/native/start'),
+                            ('POST', '/api/v1/auth/native/claim'),
+                            ('GET', '/api/v1/auth/native/launch')})
 STAGING_PUBLIC = frozenset({('GET', '/api/v1/auth/providers'),
                             ('POST', '/api/v1/auth/login'),
                             ('POST', '/api/v1/auth/signup'),
                             ('POST', '/api/v1/auth/start')})
-STAGING_ROUTES = frozenset(JSON_ROUTES) | STAGING_PUBLIC | {('POST', '/api/v1/registry/bulk')}
+STAGING_ROUTES = frozenset(JSON_ROUTES) | STAGING_PUBLIC | STAGING_NATIVE | {('POST', '/api/v1/registry/bulk')}
 
 
 def staging_request(method, url, headers):
@@ -284,7 +299,7 @@ def staging_request(method, url, headers):
     if method == 'POST' and headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
         raise RegistryError('JSON request required', 415)
     # Ignore externally supplied X-Cinter-* headers and reject bearer tokens.
-    # The account session cookie is the hosted browser credential.
+    # The account session cookie is the canonical hosted credential.
     if headers.get('Authorization') is not None:
         raise RegistryError('Staging requires an approved tester session', 403)
     clean = {name: headers[name] for name in ('Cookie', 'Content-Type', 'Origin', 'X-CSRF-Token')
@@ -396,10 +411,12 @@ class StagingTransport(AccountTransport):
         super().__init__(transaction, federation=federation)
         if not transaction(staging_mode):
             raise RuntimeError('Staging requires an initialized staging ledger')
+        transaction(native_schema)
 
     def rate(self, endpoint, maximum, seconds):
         # These expensive endpoints are bounded by the durable edge-IP policy.
-        if endpoint not in ('login', 'federation-start', 'federation-callback', 'change_password', 'recover_account'):
+        if endpoint not in ('login', 'federation-start', 'federation-callback', 'change_password', 'recover_account', 'native-federation-start',
+                            'native-federation-launch', 'native-federation-callback'):
             super().rate(endpoint, maximum, seconds)
 
     def rate_client(self, method, path, client_ip):
@@ -409,6 +426,9 @@ class StagingTransport(AccountTransport):
         limits = {('POST', '/api/v1/auth/login'): ('login', 10),
                   ('POST', '/api/v1/auth/signup'): ('signup', 10),
                   ('POST', '/api/v1/auth/start'): ('start', 30),
+                  ('POST', '/api/v1/auth/native/start'): ('start', 30),
+                  ('POST', '/api/v1/auth/native/claim'): ('native-claim', 120),
+                  ('GET', '/api/v1/auth/native/launch'): ('native-launch', 60),
                   ('POST', '/api/v1/auth/password'): ('password', 10),
                   ('POST', '/api/v1/admin/recovery'): ('recovery', 10)}
         limit = limits.get((method, path))
@@ -442,12 +462,35 @@ class StagingTransport(AccountTransport):
         if not self.transaction(count):
             raise RegistryError('Too many requests; try again later', 429)
 
+    def native_return(self, target, headers):
+        # Select native return only with the original launch proof and state.
+        # An abandoned native cookie must not intercept ordinary web sign-in.
+        try:
+            pairs = parse_qsl(urlsplit(target).query, keep_blank_values=True, max_num_fields=64)
+            query = dict(pairs)
+            cookies = SimpleCookie()
+            cookies.load(headers.get('Cookie', ''))
+            state = query.get('state', '')
+            proof = cookies[NATIVE_FLOW_COOKIE].value if NATIVE_FLOW_COOKIE in cookies else ''
+            if len(query) != len(pairs) or not all(re.fullmatch('[A-Za-z0-9_-]{64}', v) for v in (state, proof)):
+                return False
+        except (CookieError, ValueError):
+            return False
+        return self.transaction(lambda db: db.execute('''SELECT 1 FROM native_federation_handoffs h
+            JOIN federation_flows f ON f.state=h.state WHERE h.state=? AND f.browser=?
+            AND f.provider=? AND h.status='launched' AND h.expires>? AND f.expires>?''',
+            (digest(state), digest(proof), urlsplit(target).path.rsplit('/',1)[-1], int(time.time()), int(time.time()))).fetchone() is not None)
+
     async def hosted(self, method, url, headers, payload, client_ip):
         try:
             target, clean = staging_request(method, url, headers)
             path = urlsplit(target).path
             self.rate_client(method, path, client_ip)
-            if (method, path) in STAGING_PUBLIC or path.startswith('/api/v1/auth/callback/'):
+            if (method, path) in STAGING_NATIVE or (path.startswith('/api/v1/auth/callback/') and self.native_return(target, clean)):
+                # Derive the transport marker only after public ingress validation.
+                clean['X-Cinter-Native-Federation'] = 'client' if method == 'POST' else 'browser'
+                result = await self.dispatch_native_federation(method, target, clean, payload, hosted=True)
+            elif (method, path) in STAGING_PUBLIC or path.startswith('/api/v1/auth/callback/'):
                 if path in ('/api/v1/auth/login','/api/v1/auth/signup'):
                     result = self.dispatch(method, target, clean, payload, hosted_enrollment=True)
                 else:
